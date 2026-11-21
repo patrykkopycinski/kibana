@@ -305,9 +305,9 @@ The goal is to give the user full traceability of what the agent read, what it u
 
 | Source | Status |
 |---|---|
-| Issue #<number> — <title> | ✅ Read |
-| Parent issue #<number> — <title> | ✅ Read / ⛔ No parent |
-| Sub-issue #<number> — <title> | ✅ Read |
+| Issue #<number> — <title> | ✅ Read / ⛔ Inaccessible |
+| Parent issue #<number> — <title> | ✅ Read / ⛔ No parent / ⛔ Inaccessible |
+| Sub-issue #<number> — <title> | ✅ Read / ⛔ Inaccessible |
 | PR #<number> — <title> | ✅ Read / ✅ Re-read (activity since plan published) / ✅ Re-read (level change to <VERBOSITY_LEVEL>) / ➖ Skipped (no activity since plan published) / ⚠️ Partially read (N files skipped — too large) / ⛔ Not found |
 | Figma — <file or node name> | ✅ Metadata read (N fetchable elements catalogued) / ✅ Metadata read + K opened PNGs for visual verification / ✅ Metadata read + K opened PNGs for visual verification (cap raised from 8 by user) / ✅ Metadata read (M of N children catalogued — narrowed by user selection) / ✅ Design context read (Figma Make — code-only; no screenshot support) / ✅ K opened PNGs (Slides — <node name>) / ✅ K opened PNGs (Slides — <node name>) (cap raised from 8 by user) / ✅ FigJam read / ⚠️ Screenshot budget reached (K PNGs opened — remaining scenarios verified from metadata only) / ⚠️ Screenshot budget reached (Slides link catalogued without screenshot; no Figma-derived context) / ⚠️ get_metadata budget reached (3 fetched — remaining Figma links not inspected; scenarios derived from non-Figma sources) / ⚠️ get_design_context budget reached (2 fetched — remaining escape-hatch calls skipped; affected scenarios fall back to metadata and any screenshot already gathered) / ⚠️ get_design_context budget reached (2 fetched — remaining Make links catalogued without design context) / ⚠️ Read with errors / ⚠️ Node not found in file / ⛔ Inaccessible |
 | Image — <url or description> | ✅ Analyzed / ⛔ Could not fetch |

@@ -97,7 +97,7 @@ Extract `fileKey` and `nodeId` from the URL, and route to the correct handler:
 
 ### Step 2 — Build the structural inventory with `get_metadata`
 
-For design-file URLs with a `nodeId`, call `get_metadata` **exactly once**. The response is an XML tree of the node and its descendants — every layer, name, type, and hierarchical relationship in one payload.
+For design-file URLs with a `nodeId`, call `get_metadata` **once per node**. The page-listing call from the Step 1 no-`node-id` rule is a separate call; both count against the [Step 5](#step-5--session-budget) cap. The response is an XML tree of the node and its descendants — every layer, name, type, and hierarchical relationship in one payload.
 
 From that XML, extract three lists and hold them as the "Figma inventory" for the link:
 
@@ -172,10 +172,10 @@ To keep the agent's context healthy across the rest of Step 1 (parent issue, sub
 
 | Tool | Default per-session cap | Rationale |
 |---|---|---|
-| `get_metadata` | 3 | 1 per Figma link on the target + 1 for the parent's link + 1 spare. Nested-container recursion is not counted here — it should not happen. |
+| `get_metadata` | 3 | The target's link, the parent's link, and 1 spare. Design links on sub-issues and linked GitHub issues count here too; if they exceed the cap, use the overage path. Nested-container recursion is not counted here — it should not happen. |
 | `get_screenshot` | 8 opened PNGs | Enough for the P0 flyout + a handful of P1 states + 1–2 error/empty states. The cap is on **opened PNGs** (the vision-token cost), not on `get_screenshot` calls that only returned a URL. |
 | `get_design_context` | 2 | The escape hatch above. If a plan needs more than 2, the plan is probably asserting on the wrong things. Figma Make links whose `get_design_context` call runs in [Step 4](#step-4--escape-hatch-get_design_context) (per the [phase map](#when-each-sub-step-runs-phase-map)) also count against this cap — a plan with more than 2 Make links must follow the overage path below. |
-| `get_figjam` | 1 per FigJam link | FigJam is background context. |
+| `get_figjam` | 3 | 1 call per FigJam link, up to 3. FigJam is background context. If a plan has more FigJam links, or the user declines, skip the extra boards and add a Known Limitations entry. |
 
 **These are hard caps by default** — the agent must not call a Figma MCP tool once its cap is reached. There is a single, explicit overage path so a legitimately large plan (very large multi-flyout epic, several linked Figma files) is not silently truncated:
 
@@ -280,6 +280,8 @@ Run this step **after** all issue-corpus members have been fetched (target issue
 
 Walk **every issue in the corpus** and extract every acceptance criterion — both explicit bullet points and implied requirements — into a single **flat acceptance criteria list** keyed by issue number. The list must include the target issue, the parent, every sub-issue, and every linked issue — not only sub-issues. Coverage Ratio and Step 2's consolidated checklist both depend on every issue's ACs being present and tagged.
 
+**Parent-only ACs.** Mark an AC that appears only in the parent issue as `parent-only`. A `parent-only` AC is context: it does not need a scenario, it never goes into the plan's *Acceptance Criteria* section, and it is out of scope for this plan. It loses the mark only when the target issue, a sub-issue, a linked issue or a linked PR restates it.
+
 **Origin tag** — assign exactly one to each AC entry:
 
 | Tag | When |
@@ -307,9 +309,12 @@ Find all PRs linked to the issue. Look in:
 For each PR found, fetch the description, review comments, and diff:
 
 ```
-gh pr view <number> --repo <owner>/<repo> --json number,title,body,comments,files
+gh pr view <number> --repo <owner>/<repo> --json number,title,body,comments,reviews,files
+gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments
 gh pr diff <number> --repo <owner>/<repo>
 ```
+
+`comments` holds only top-level comments; `gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments` returns the inline review comments.
 
 Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
 
@@ -318,7 +323,7 @@ Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
 | Max files | 20 per PR |
 | Priority order | Test files → UI components → feature flags / permissions → feature-related files |
 | Skip if | File diff > 500 lines (note filename was skipped) |
-| Always skip | Binary files, generated files (`*.snap`, `*.lock`, `*.min.js`, `*.gen.ts`, `*.gen.tsx`), translation files (`i18n`, `*.json`) |
+| Always skip | Binary files, generated files (`*.snap`, `*.lock`, `*.min.js`, `*.gen.ts`, `*.gen.tsx`), translation files (`i18n` directories, `translations/*.json`) |
 
 **Build the test coverage catalog.** For each test file found, extract: the test type (unit `*.test.ts`, integration, API integration, or e2e Cypress `*.cy.ts` / Scout), the file path, and the describe blocks and test names. Store this catalog — it will be used in Step 3 to populate automation coverage lines.
 

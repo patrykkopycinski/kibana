@@ -4,7 +4,7 @@ This file is a worked example of a correctly-formed test plan for a **UI feature
 
 > **This example is rendered at `VERBOSITY_LEVEL = standard`.** Do **not** copy the prose length of `Overview` / `Feature Background`, the four-bullet shape of `Assumptions`, or the itemised `**Automation coverage**:` lines when `VERBOSITY_LEVEL` is `lean` or `detailed`. Under `lean` / `detailed` the shape changes — follow [`output-formats.md` § Verbosity levels](output-formats.md#verbosity-levels) and the *Automation coverage rules* / *Source line rules* in [`output-formats.md` § Scenario format](output-formats.md#scenario-format), not the shape of this example. Everything else (section order, scenario Gherkin body, Execution block, Test Coverage Summary, Issue Clarity Assessment, footer) is level-independent and can be copied as-is.
 
-The example is **abbreviated** (6 scenarios, 2 feature areas) but **complete** — every required section is present, optional sections are omitted where the fictional issue does not warrant them, and all self-review checks pass. (Upgrade coverage does apply here — see *Known Limitations* — but the concrete scenarios are abbreviated for brevity.)
+The example is **abbreviated** (6 scenarios, 2 feature areas) but **complete** — every required section is present, optional sections are omitted where the fictional issue does not warrant them, and the self-review checks pass except for two gaps that *Known Limitations* states openly: the `@upgrade` scenarios and the error-handling scenario are left out for brevity. A real plan must include both, and its Scope must list upgrade.
 
 ---
 
@@ -55,7 +55,7 @@ Security analysts often need to record observations or hand-off context on an al
 
 **Out of scope:**
 - Editing an existing note (deferred — not in this issue)
-- Note export or reporting
+- Note export or reporting (not requested in this issue)
 - Notes on cases (separate feature)
 
 ## Terminology

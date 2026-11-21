@@ -81,7 +81,7 @@ The 1–5 rubric below applies to the **applicable dimensions only** (those not 
 |---|---|
 | 5 (no N/A) | Rubric applies as written. |
 | 4 (1 N/A — common for trivial fixes or telemetry-only changes) | Same thresholds, applied to 4 dimensions. |
-| 3 (2 N/A — typical purely-backend feature, UX/UI + Data & Roles both N/A) | Same thresholds, applied to 3 dimensions. Score 1 is only reachable via the AC tie-breaker (3+ ❌ requires three applicable dimensions to be ❌, impossible with 3 total unless all three fail). |
+| 3 (2 N/A — typical purely-backend feature, UX/UI + Data & Roles both N/A) | Same thresholds, applied to 3 dimensions. Score 1 is reachable when all three are ❌, or through the AC + Scope tie-breaker (both ❌). |
 | 2 (3 N/A) | Rare. Re-check whether some dimensions should be ⚠️ Partial rather than N/A before scoring. |
 
 The **AC tie-breaker** (AC ❌ → cap at 2; AC ❌ and Scope ❌ → 1) applies regardless of N/A — Acceptance Criteria is never N/A (see *The five dimensions* table above).
@@ -135,6 +135,8 @@ Apply this rubric **per issue** based on the dimension grades above. The rubric 
 **Tie-breakers:**
 - If the **Acceptance Criteria** dimension is ❌ Missing, the maximum per-issue score is capped at **2** — no exceptions.
 - If both **Acceptance Criteria** and **Scope** are ❌ Missing, the per-issue score is **1**.
+- If **Acceptance Criteria** is ⚠️ Partial, the maximum per-issue score is **3** (see *Reading the anchors*).
+- One ❌ Missing together with one or more ⚠️ Partial (no band above covers it): the score is **2**, unless the ≥6-AC floor of 3 applies.
 
 ---
 
@@ -273,9 +275,9 @@ The canonical markdown template is defined in [`output-formats.md`](output-forma
 
 | Issue | Type | Score | Critical gaps |
 |---|---|---|---|
-| #90001 (target) | Epic | 3/5 | UI flow not described; edge cases missing |
+| #90001 (target) | Epic | 2/5 | UI flow not described; edge cases missing |
 | #90002 (parent) | Parent epic | 4/5 | Roles/permissions implicit |
-| #90003 (sub) | Sub-issue | 4/5 | None |
+| #90003 (sub) | Sub-issue | 4/5 | Edge cases partial |
 | #90004 (sub) | Sub-issue | 2/5 | No numbered ACs, prose only |
 
 **Combined readability: 4/5** — Gaps in #90004 are covered by #90003's ACs when the set is read together.
@@ -306,9 +308,9 @@ For a fictional epic `#90001` about ES|QL inline UDFs with one parent and two su
 
 | Issue | Acceptance Criteria | Scope | UX/UI | Data & Roles | Edge cases | Score | Gaps |
 |---|---|---|---|---|---|---|---|
-| #90001 (target, epic) | ✅ | ✅ | ⚠️ | ⚠️ | ❌ | 3 | UI flow not described; edge cases missing |
-| #90002 (parent) | ✅ | ✅ | ✅ | ⚠️ | ⚠️ | 4 | Roles/permissions implicit |
-| #90003 (sub) | ✅ | ✅ | N/A (API change) | ✅ | ⚠️ | 4 | None significant |
+| #90001 (target, epic) | ✅ | ✅ | ⚠️ | ⚠️ | ❌ | 2 | UI flow not described; edge cases missing |
+| #90002 (parent) | ✅ | ✅ | ✅ | ⚠️ | ✅ | 4 | Roles/permissions implicit |
+| #90003 (sub) | ✅ | ✅ | N/A (API change) | ✅ | ⚠️ | 4 | Edge cases partial |
 | #90004 (sub) | ❌ | ⚠️ | N/A (API change) | ⚠️ | ❌ | 2 | No numbered ACs, prose only |
 
 Combined readability evaluation, re-reading the corpus as a single text:
@@ -319,9 +321,9 @@ Combined readability evaluation, re-reading the corpus as a single text:
 | Scope | ✅ | Target and parent both explicit |
 | UX/UI | ✅ | Parent #90002 has Figma node |
 | Data & Roles | ⚠️ | Mentioned but not enumerated by role anywhere |
-| Edge cases | ⚠️ | A few mentioned in #90003, none in others |
+| Edge cases | ✅ | Listed in #90002; partial in #90003 |
 
-→ Combined readability: **4/5** (two ⚠️ Partial, three ✅; passes the 4-band rule with one ⚠️ tolerance).
+→ Combined readability: **4/5** (one ⚠️ Partial, four ✅; the 4 band).
 
 Coverage Ratio computed at the end of Step 3: of 61 final scenarios, 38 were derivable from issue text alone (62%). The 23 PR-only scenarios broke down mostly into UI label text and telemetry field names not in any issue.
 

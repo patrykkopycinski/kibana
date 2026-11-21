@@ -47,12 +47,12 @@ The migration intake pipeline parses vendor rule sources to identify dependencie
 - Extend the resource identifier to detect `_FooBarSingle("...")` and `_FooBarMulti(dynamic([...]))`.
 - Extract every alias and emit it as a resource dependency with `type: 'lookup'`.
 - Preserve deterministic dedupe and ordering behaviour across all helpers.
-- Cover quote and whitespace variants for both new helpers.
+- Cover quote and whitespace variants for `_FooBarSingle`.
 - Verify non-regression of the existing `_FooBar(...)` extraction.
 
 **Out of scope:**
 - Upgrade / migration scenarios — no upgrade surface (pure parser: no persisted state, no schema, no config or navigation changes).
-- Runtime evaluation of alias variables not expressed as string literals.
+- Runtime evaluation of alias variables not expressed as string literals (the parser reads source text only).
 - Retrieval of watchlist content (this issue is dependency identification only).
 
 ## Assumptions
@@ -210,7 +210,7 @@ _If Fail or Blocked, reply to this comment with details (env, build, repro steps
 **Automated coverage notes:**
 - Unit tests (Jest) at `<path>/foobar_identifier.test.ts`.
 - Key existing test file: `foobar_identifier.test.ts` (8 tests covering `_FooBar(...)` only — used as partial coverage for the two regression / shared-behaviour scenarios in this plan).
-- Gaps: No tests yet exist for `_FooBarSingle` or `_FooBarMulti` — all 4 new-helper scenarios are uncovered until the implementation PR lands. No integration, API integration, or e2e tests apply — the parser is a pure unit-level function with no UI or API surface.
+- Gaps: No tests yet exist for `_FooBarSingle` or `_FooBarMulti` — the 4 new-helper scenarios with no existing coverage stay uncovered until the implementation PR lands; the regex-state scenario is covered only for `_FooBar(...)`. No integration, API integration, or e2e tests apply — the parser is a pure unit-level function with no UI or API surface.
 
 ## Test Execution Notes
 

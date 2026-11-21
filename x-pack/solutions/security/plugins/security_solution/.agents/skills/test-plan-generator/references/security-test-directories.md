@@ -249,7 +249,7 @@ These skills describe test file conventions, runner commands, authentication pat
 
 | Scenario | Convention | Example |
 |---|---|---|
-| Unit test | Co-located with source file | `alerts_table.tsx` → `alerts_table.test.ts` |
+| Unit test | Co-located with source file | `alerts_table.tsx` → `alerts_table.test.tsx` |
 | Jest integration test | Adjacent or in `__tests__/` | `my_hook.test.ts` with `jest.integration.config.js` |
 | Cypress spec | `*.cy.ts` inside `cypress/e2e/` | `rule_creation.cy.ts` |
 | Scout UI spec | `*.spec.ts` inside `test/scout/<namespace>/ui/` | `alerts_page.spec.ts` |

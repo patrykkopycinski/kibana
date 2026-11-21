@@ -12,6 +12,7 @@ These are the most frequent ways this skill produces low-quality output. Check a
 - [Ignoring dependency data lifecycle](#ignoring-dependency-data-lifecycle)
 - [UI-step Gherkin](#ui-step-gherkin)
 - [Overlooking sub-issue acceptance criteria](#overlooking-sub-issue-acceptance-criteria)
+- [Testing the parent epic instead of the issue](#testing-the-parent-epic-instead-of-the-issue)
 - [Overlooking PR artifacts](#overlooking-pr-artifacts)
 - [Known Limitations inconsistency](#known-limitations-inconsistency)
 - [Ignoring the Core rule](#ignoring-the-core-rule)
@@ -78,7 +79,15 @@ Checking only the high-level acceptance criteria from the parent issue while mis
 
 ❌ **Bad** — Producing a draft for an epic that walks only the 5 parent ACs and silently omits 8 sub-issue ACs found in sub-issue bodies.
 
-✅ **Good** — In Step 1, consolidate parent ACs + every sub-issue AC into a single numbered list. In Step 3, walk that list item by item and verify each is covered or excluded with a documented reason.
+✅ **Good** — In Step 1, consolidate the target issue's ACs + every sub-issue AC into a single numbered list, with parent ACs marked `parent-only`. In Step 3, walk that list item by item and verify each non-`parent-only` item is covered or excluded with a documented reason.
+
+## Testing the parent epic instead of the issue
+
+Writing scenarios or *Acceptance Criteria* entries for broader work described only in the parent issue. The parent explains why the issue exists; it does not widen what this plan tests.
+
+❌ **Bad** — The issue adds a schedule entry point; the parent epic also mentions a separate runs page and new badges, and the plan adds scenarios for both.
+
+✅ **Good** — The plan covers the schedule entry point only. Parent-only work stays out of the plan unless the issue, a sub-issue or a linked PR restates it.
 
 ## Overlooking PR artifacts
 

@@ -44,7 +44,9 @@ For each feature area in the plan, apply the testing types marked as **Required*
 | Settings / configuration | Required | Required | Required | Conditional | Conditional |
 | Permissions / RBAC | Required | Required | Recommended | Conditional | Rarely applicable |
 | Features with explicit limits | Required | Required | Required | Conditional | Conditional |
-| Dismissible / session UI elements | Required | Recommended | Rarely applicable | Required | Rarely applicable |
+| Dismissible / session UI elements | Required | Required | Rarely applicable | Required | Rarely applicable |
+
+*Rarely applicable* means **Conditional**: add the scenarios only when the sources show the condition; otherwise skip it without a Known Limitations note.
 
 If a required testing type has no applicable scenario for a given feature area — for example, a read-only display feature with no external API calls — note it explicitly in Known Limitations rather than leaving it uncovered silently.
 
@@ -85,7 +87,7 @@ Resolve the two placeholders below from the fetched file:
 - `PREVIOUS_MAJOR_LAST_MINOR` — the `version` of the highest-numbered entry with `branchType: "release"` whose major is exactly one less than `TARGET_VERSION`'s major (e.g. `8.19.19` when `TARGET_VERSION` is on the `9.x` line).
 - `CURRENT_MAJOR_LAST_MINOR` — the `version` of the highest-numbered entry with `branchType: "release"` whose major equals `TARGET_VERSION`'s major and whose minor is strictly less than `TARGET_VERSION`'s minor (e.g. `9.5.0` when `TARGET_VERSION` is `9.6`).
 
-If both remote and local fetches fail, or if either placeholder has no eligible entry in the file (e.g. `TARGET_VERSION` is the first minor of a new major cycle, so no `CURRENT_MAJOR_LAST_MINOR` exists yet), record the affected placeholder under *Assumptions* with a `⚠️` and ask the user to confirm before publishing — do not drop the scenario.
+If both remote and local fetches fail, or if either placeholder has no eligible entry in the file (e.g. `TARGET_VERSION` is the first minor of a new major cycle, so no `CURRENT_MAJOR_LAST_MINOR` exists yet), record the affected placeholder as a `⚠️` entry in *Known Limitations* (and under *Assumptions* with a `⚠️` at `standard` and `detailed`, per [`output-formats.md`](output-formats.md)) and ask the user to confirm before publishing — do not drop the scenario.
 
 ```gherkin
 @upgrade
@@ -129,7 +131,6 @@ For all others: use the templates below.
 @multi_space
 Scenario: Feature behaves correctly in a non-default space
   Given user is in a Kibana space other than the default space
-  And the feature flag is enabled
   When user performs the main action of the feature
   Then the behaviour is consistent with the default space
 
@@ -148,7 +149,6 @@ Scenario: Feature data is isolated between spaces
 @multi_tenant
 Scenario: Feature works correctly in a serverless environment
   Given user is on a serverless Kibana project
-  And the feature flag is enabled
   When user performs the main action of the feature
   Then the behaviour is equivalent to a self-managed deployment
 
@@ -234,4 +234,4 @@ Before finalizing priority, look up the owning team's critical-workflows map —
 - Write Gherkin blocks inside triple backtick code fences tagged as `gherkin`
 - Use `###` for feature section headers
 - Use `---` horizontal rules between feature sections
-- No emojis except for the `⚠️` assumption flag
+- No emojis except the `⚠️` assumption flag and the ones [`output-formats.md`](output-formats.md) requires (✅/❌/🚫, 🤖, 🧪, 📊)

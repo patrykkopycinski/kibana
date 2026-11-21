@@ -57,7 +57,7 @@ This file defines the required sections of a test plan, their order, and the con
 
 ## Acceptance Criteria
 
-[Numbered list, taken directly from the issue. Do not paraphrase — copy the criteria as stated, or note if they were inferred.]
+[Numbered list, taken directly from the issue. Do not paraphrase — copy the criteria as stated, or note if they were inferred. Never list criteria found only in the parent issue.]
 
 1. [Acceptance criterion from the issue]
 2. [Acceptance criterion from the issue]

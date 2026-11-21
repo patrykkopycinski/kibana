@@ -310,11 +310,11 @@ For each PR found, fetch the description, review comments, and diff:
 
 ```
 gh pr view <number> --repo <owner>/<repo> --json number,title,body,comments,reviews,files
-gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments
+gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments?per_page=100 --paginate
 gh pr diff <number> --repo <owner>/<repo>
 ```
 
-`comments` holds only top-level comments; `gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments` returns the inline review comments.
+`comments` holds only top-level comments; `gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments?per_page=100 --paginate` returns the inline review comments. `gh api` returns one 30-item page by default; without `--paginate` a PR with more inline comments than that is read only in part.
 
 Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
 

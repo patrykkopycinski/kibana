@@ -171,7 +171,7 @@ If no published comment exists (body starting with `<!-- test-plan-generated -->
 
 Read `x-pack/solutions/security/plugins/security_solution/.agents/tmp/test-plan-#<issue_number>.md` and post its contents to GitHub. Do not regenerate or modify the content. After posting, delete the local file.
 
-If the file does not exist: tell the user "No draft found for issue #1234. Run `generate test plan for issue #1234` first."
+If the file does not exist: tell the user "No draft found for issue #1234. Start the test-plan-generator skill with issue #1234 first."
 
 ---
 
@@ -327,7 +327,7 @@ For each scenario, cross-reference the test coverage catalog from Step 1 and wri
 8. Output the Sources Summary as defined in `references/output-formats.md`, **followed by the same Issue Clarity Assessment block** rendered in the chat (identical content to the one appended to the draft). **Then render the token usage line** using the values from sub-step 7 — on success emit `**Token usage:** input=X, output=Y, cache_create=W, cache_read=Z, **total=T**` (commas between fields, bold label and total); on failure emit `**Token usage:** not available for this session`. Never substitute `total=0`. **Then render the cost line** using `COST_LINE` from sub-step 7 — `**Estimated cost:** $<usd rounded to 2 decimals> (list price as of <pricing>)` (write `< $0.01` instead of the amount when `usd` is below 0.005), or `**Estimated cost:** not available for this session` when `COST_LINE` is unset. Never substitute `$0.00`.
 
 Tell the user:
-> Draft saved to `x-pack/solutions/security/plugins/security_solution/.agents/tmp/test-plan-#<issue_number>.md`. Review and edit it in your editor — ask me to adjust any section before publishing. When ready: `publish test plan for issue #<issue_number>`
+> Draft saved to `x-pack/solutions/security/plugins/security_solution/.agents/tmp/test-plan-#<issue_number>.md`. Review and edit it in your editor — ask me to adjust any section before publishing. When ready: start this skill again in publish mode: `publish test plan for issue #<issue_number>`
 > ⚠️ This file is temporary. Do not commit it — it is listed in the root `.gitignore` via the global `.agents/tmp/` pattern.
 
 ---

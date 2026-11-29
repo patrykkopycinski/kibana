@@ -31,7 +31,11 @@ import {
   stripTrailingSlash,
   probeHttp,
   isExportProfileImplicitLocal,
+  PROFILE_FLAG_NAMES,
+  readEvaluationsKbnProfile,
+  readTracingProfile,
   resolveDefaultJudgeConnectorId,
+  warnOnDeprecatedProfileFlags,
 } from './profiles';
 import { runScoutHook } from './scout_hook';
 import { resolveScoutTarget, type ScoutTarget } from './scout_target';
@@ -274,8 +278,8 @@ export const readConcurrencyFlag = (flagsReader: FlagsReader): string | undefine
 };
 
 export interface ResolvedProfileEnv {
-  datasetsProfile?: string;
-  exportProfile?: string;
+  evaluationsKbnProfile?: string;
+  tracingProfile?: string;
   profileEnvOverrides: Record<string, string>;
   /** Output of the suite's `scoutHook`, for both Scout and the Playwright run. */
   suiteScoutEnv: Record<string, string>;
@@ -287,32 +291,34 @@ export interface ResolveProfileEnvOverridesOptions {
   flagsReader: FlagsReader;
   profile?: string;
   suite?: EvalSuiteDefinition;
+  /** The arguments `flagsReader` was parsed from, used to spot deprecated flags. Defaults to the CLI's. */
+  argv?: readonly string[];
 }
 
 /**
- * The config a `scoutHook` reads: the datasets profile only. Suite secrets are credentials, like
- * `evaluationsKbn`, so an auto-selected export profile (e.g. `config.local.json`) must not replace them.
+ * The config a `scoutHook` reads: the evaluations-kbn profile only. Suite secrets are credentials, like
+ * `evaluationsKbn`, so an auto-selected tracing profile (e.g. `config.local.json`) must not replace them.
  * With `dev-vault`, a suite that declares a `vaultSecret` reads that secret instead of the general
  * config; file profiles keep passing the profile JSON, which holds any suite blocks itself. In CI,
  * `run_suite.sh` has already run the hook and forwards its input, so the CLI doesn't reread Vault.
  */
 export const loadScoutHookConfig = (
   repoRoot: string,
-  datasetsProfile: string | undefined,
+  evaluationsKbnProfile: string | undefined,
   suite: Pick<EvalSuiteDefinition, 'vaultSecret'> | undefined
 ): object => {
   const ciHookConfig = process.env.KBN_EVALS_SCOUT_HOOK_CONFIG_B64;
-  if (!datasetsProfile && ciHookConfig) {
+  if (!evaluationsKbnProfile && ciHookConfig) {
     try {
       return validateSuiteVaultConfig(JSON.parse(Buffer.from(ciHookConfig, 'base64').toString()));
     } catch {
       throw new Error('CI scout-hook config must encode a JSON object');
     }
   }
-  if (suite?.vaultSecret && isDevVaultProfile(datasetsProfile)) {
+  if (suite?.vaultSecret && isDevVaultProfile(evaluationsKbnProfile)) {
     return readSuiteSecretFromDevVault(suite.vaultSecret) ?? {};
   }
-  return loadVaultConfig(repoRoot, datasetsProfile) ?? {};
+  return loadVaultConfig(repoRoot, evaluationsKbnProfile) ?? {};
 };
 
 export const resolveProfileEnvOverrides = async ({
@@ -321,19 +327,21 @@ export const resolveProfileEnvOverrides = async ({
   flagsReader,
   profile,
   suite,
+  argv = process.argv.slice(2),
 }: ResolveProfileEnvOverridesOptions): Promise<ResolvedProfileEnv> => {
-  const datasetsProfile = flagsReader.string('datasets-profile') ?? profile;
-  const exportProfile =
-    flagsReader.string('export-profile') ?? profile ?? defaultExportProfile(repoRoot);
+  warnOnDeprecatedProfileFlags(flagsReader, log, argv);
+  const evaluationsKbnProfile = readEvaluationsKbnProfile(flagsReader) ?? profile;
+  const tracingProfile =
+    readTracingProfile(flagsReader) ?? profile ?? defaultExportProfile(repoRoot);
 
   const profileEnvOverrides: Record<string, string> = {
-    ...envFromDatasetsProfile(repoRoot, datasetsProfile),
-    ...envFromExportProfile(repoRoot, exportProfile, {
-      defaultTracingExporters: exportProfile === 'local',
+    ...envFromDatasetsProfile(repoRoot, evaluationsKbnProfile),
+    ...envFromExportProfile(repoRoot, tracingProfile, {
+      defaultTracingExporters: tracingProfile === 'local',
     }),
   };
 
-  if (!profile && isExportProfileImplicitLocal(flagsReader, exportProfile)) {
+  if (!profile && isExportProfileImplicitLocal(flagsReader, tracingProfile)) {
     const tracingEsUrl = profileEnvOverrides.TRACING_ES_URL;
 
     const tracingReachable = tracingEsUrl
@@ -342,8 +350,8 @@ export const resolveProfileEnvOverrides = async ({
 
     if (!tracingReachable) {
       log.warning(
-        `Export profile "local" was auto-selected but TRACING_ES_URL is not reachable (${tracingEsUrl}). ` +
-          'Continuing without external trace queries. To require export, pass --export-profile local.'
+        `Tracing profile "local" was auto-selected but TRACING_ES_URL is not reachable (${tracingEsUrl}). ` +
+          'Continuing without external trace queries. To require export, pass --tracing-profile local.'
       );
       delete profileEnvOverrides.TRACING_ES_URL;
       delete profileEnvOverrides.TRACING_ES_API_KEY;
@@ -351,10 +359,14 @@ export const resolveProfileEnvOverrides = async ({
   }
 
   const suiteScoutEnv = suite?.scoutHook
-    ? runScoutHook(repoRoot, suite.scoutHook, loadScoutHookConfig(repoRoot, datasetsProfile, suite))
+    ? runScoutHook(
+        repoRoot,
+        suite.scoutHook,
+        loadScoutHookConfig(repoRoot, evaluationsKbnProfile, suite)
+      )
     : {};
 
-  return { datasetsProfile, exportProfile, profileEnvOverrides, suiteScoutEnv };
+  return { evaluationsKbnProfile, tracingProfile, profileEnvOverrides, suiteScoutEnv };
 };
 
 /**
@@ -399,8 +411,8 @@ export interface EvalRunContext {
   projects: string[];
   profileEnvOverrides: Record<string, string>;
   suiteScoutEnv: Record<string, string>;
-  datasetsProfile?: string;
-  exportProfile?: string;
+  evaluationsKbnProfile?: string;
+  tracingProfile?: string;
   requiresEisCcm: boolean;
 }
 
@@ -455,7 +467,7 @@ export const resolveEvalRunContext = async ({
     }
   }
 
-  const { datasetsProfile, exportProfile, profileEnvOverrides, suiteScoutEnv } =
+  const { evaluationsKbnProfile, tracingProfile, profileEnvOverrides, suiteScoutEnv } =
     await resolveProfileEnvOverrides({
       repoRoot,
       log,
@@ -469,8 +481,8 @@ export const resolveEvalRunContext = async ({
     projects,
     profileEnvOverrides,
     suiteScoutEnv,
-    datasetsProfile,
-    exportProfile,
+    evaluationsKbnProfile,
+    tracingProfile,
     requiresEisCcm,
   };
 };
@@ -575,13 +587,13 @@ export const buildEvalRunArgs = ({
   if (profile) {
     runArgs.push('--profile', profile);
   }
-  const passedDatasetsProfile = flagsReader.string('datasets-profile');
-  const passedExportProfile = flagsReader.string('export-profile');
-  if (passedDatasetsProfile) {
-    runArgs.push('--datasets-profile', passedDatasetsProfile);
+  const passedEvaluationsKbnProfile = readEvaluationsKbnProfile(flagsReader);
+  const passedTracingProfile = readTracingProfile(flagsReader);
+  if (passedEvaluationsKbnProfile) {
+    runArgs.push('--evaluations-kbn-profile', passedEvaluationsKbnProfile);
   }
-  if (passedExportProfile) {
-    runArgs.push('--export-profile', passedExportProfile);
+  if (passedTracingProfile) {
+    runArgs.push('--tracing-profile', passedTracingProfile);
   }
 
   const grep = flagsReader.string('grep');
@@ -639,8 +651,7 @@ export const evalRunFlags: FlagOptions = {
     'space-ids',
     'grep',
     'profile',
-    'datasets-profile',
-    'export-profile',
+    ...PROFILE_FLAG_NAMES,
     'evaluations-kbn-url',
     'evaluations-kbn-api-key',
     'scout-arch',

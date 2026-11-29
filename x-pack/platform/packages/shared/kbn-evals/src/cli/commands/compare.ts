@@ -7,7 +7,7 @@
 
 import Fs from 'fs';
 import { createFlagError } from '@kbn/dev-cli-errors';
-import type { Command } from '@kbn/dev-cli-runner';
+import type { Command, FlagsReader } from '@kbn/dev-cli-runner';
 import { compareScores, pairScores, RepetitionPolicy } from '@kbn/evals-common';
 import type { BaselineExperiment } from '../../utils/evals_client';
 import { getSpaceIdsFromEnv } from '../../utils/space_ids';
@@ -15,6 +15,54 @@ import { buildExecutionCompareUrl } from '../../utils/evals_ui_url';
 import { createEvalsClientFromEnv, readSpaceIdsFlag } from '../run_helpers';
 import { formatCompareReport } from '../../utils/reporting/compare_report';
 import { formatMarkdownCompareReport } from '../../utils/reporting/compare_markdown_report';
+import type {
+  RegressionGateConfig,
+  RegressionGateVerdict,
+} from '../../utils/reporting/regression_gate';
+import {
+  evaluateRegressionGate,
+  inconclusiveVerdict,
+  validateRegressionGateConfig,
+} from '../../utils/reporting/regression_gate';
+
+const readNumberFlag = (flagsReader: FlagsReader, name: string): number => {
+  const value = Number(flagsReader.string(name));
+  if (!Number.isFinite(value)) {
+    throw createFlagError(`--${name} must be a number.`);
+  }
+  return value;
+};
+
+/** The regression gate from the `--gate-*` flags, or `undefined` when none are set. */
+const readRegressionGateFlags = (flagsReader: FlagsReader): RegressionGateConfig | undefined => {
+  const names = [
+    'gate-dataset',
+    'gate-evaluator',
+    'gate-min-drop',
+    'gate-alpha',
+    'gate-max-baseline-age-days',
+  ];
+  const missing = names.filter((name) => !flagsReader.string(name));
+  if (missing.length === names.length) {
+    return undefined;
+  }
+  if (missing.length > 0) {
+    throw createFlagError(`The --gate-* flags go together; missing --${missing.join(', --')}.`);
+  }
+  const gate = {
+    dataset: flagsReader.requiredString('gate-dataset'),
+    evaluator: flagsReader.requiredString('gate-evaluator'),
+    minAbsoluteDrop: readNumberFlag(flagsReader, 'gate-min-drop'),
+    alpha: readNumberFlag(flagsReader, 'gate-alpha'),
+    maxBaselineAgeDays: readNumberFlag(flagsReader, 'gate-max-baseline-age-days'),
+  };
+  // Out-of-range thresholds would produce wrong verdicts, e.g. an alpha of 2 flags noise.
+  const problems = validateRegressionGateConfig(gate);
+  if (problems.length > 0) {
+    throw createFlagError(`Invalid --gate-* flags: ${problems.join('; ')}.`);
+  }
+  return gate;
+};
 
 export const compareCmd: Command<void> = {
   name: 'compare',
@@ -38,6 +86,12 @@ export const compareCmd: Command<void> = {
     --space-ids        Spaces the experiments were run in (same value as "evals run")
     --repetition-policy  How repetitions of one example are compared: "mean" (default) or "median"
 
+  Regression gate (all gate flags together; see "regressionGate" in evals.suites.json):
+    --gate-dataset, --gate-evaluator      The gated (dataset, evaluator) slice
+    --gate-min-drop, --gate-alpha         A regression drops by at least this much with p below alpha
+    --gate-max-baseline-age-days          Older baselines make the verdict inconclusive
+    --verdict-output                      Write the verdict as JSON to this file
+
   Environment:
     EVAL_KBN_URL      Target Kibana URL (defaults to localhost)
     EVAL_KBN_API_KEY  API key for authenticating to the target Kibana
@@ -53,6 +107,12 @@ export const compareCmd: Command<void> = {
       'refresh-url',
       'space-ids',
       'repetition-policy',
+      'gate-dataset',
+      'gate-evaluator',
+      'gate-min-drop',
+      'gate-alpha',
+      'gate-max-baseline-age-days',
+      'verdict-output',
     ],
     help: `
       --baseline-branch  Branch to find the latest baseline experiment on
@@ -63,6 +123,12 @@ export const compareCmd: Command<void> = {
       --refresh-url      URL to include as a "Refresh Baseline" link in markdown output
       --space-ids        Spaces the experiments were run in
       --repetition-policy  "mean" (default) or "median" of each example's repetitions
+      --gate-dataset       Dataset name of the gated slice
+      --gate-evaluator     Evaluator name of the gated slice
+      --gate-min-drop      Smallest absolute drop that counts as a regression (e.g. 0.1)
+      --gate-alpha         Significance level for the gated slice (e.g. 0.05)
+      --gate-max-baseline-age-days  Baselines older than this make the verdict inconclusive
+      --verdict-output     Write the regression gate verdict as JSON to this file
     `,
   },
   run: async ({ log, flagsReader }) => {
@@ -88,6 +154,22 @@ export const compareCmd: Command<void> = {
       throw createFlagError('--repetition-policy must be "mean" or "median".');
     }
     const repetitionPolicy = parsedPolicy.data;
+
+    const regressionGate = readRegressionGateFlags(flagsReader);
+    const verdictOutputPath = flagsReader.string('verdict-output');
+    if (verdictOutputPath && !regressionGate) {
+      throw createFlagError('--verdict-output requires the --gate-* flags.');
+    }
+    if (regressionGate && !suiteId) {
+      // The baseline's age, which the gate checks, is looked up per suite.
+      throw createFlagError('The --gate-* flags require --suite.');
+    }
+    const writeVerdict = (verdict: RegressionGateVerdict) => {
+      log.info(`Regression gate: ${verdict.state} (${verdict.summary})`);
+      if (verdictOutputPath) {
+        Fs.writeFileSync(verdictOutputPath, JSON.stringify(verdict));
+      }
+    };
 
     const evalsClient = await createEvalsClientFromEnv(log, spaceIds);
 
@@ -146,6 +228,9 @@ export const compareCmd: Command<void> = {
         log.warning(
           `No baseline experiment found for suite ${suiteId} on branch ${baselineBranch}. Nothing to compare.`
         );
+        if (regressionGate) {
+          writeVerdict(inconclusiveVerdict(`no baseline on ${baselineBranch}`));
+        }
         return;
       }
 
@@ -187,7 +272,8 @@ export const compareCmd: Command<void> = {
           resolveIfNeeded(baselineExperimentId),
         ]);
 
-        if (format === 'markdown') {
+        // The regression gate needs the baseline's age, whatever the output format.
+        if (format === 'markdown' || regressionGate) {
           const baselineBaseId = baselineExperimentId.includes('::')
             ? baselineExperimentId.split('::')[0]
             : baselineExperimentId;
@@ -207,11 +293,19 @@ export const compareCmd: Command<void> = {
       evalsClient.getExperimentScores(baselineExperimentId, baselineFilter),
     ]);
 
+    // Inconclusive rather than a regression: a run without scores can't be told apart from an infra
+    // failure. A broken agent that still runs gets low scores, which the gate does catch.
     if (targetExperimentScores.length === 0) {
+      if (regressionGate) {
+        writeVerdict(inconclusiveVerdict('the PR run produced no scores'));
+      }
       throw new Error(`No scores found for experiment ID: ${targetExperimentId}`);
     }
 
     if (baselineExperimentScores.length === 0) {
+      if (regressionGate) {
+        writeVerdict(inconclusiveVerdict('the baseline has no scores'));
+      }
       throw new Error(`No scores found for experiment ID: ${baselineExperimentId}`);
     }
 
@@ -270,7 +364,21 @@ export const compareCmd: Command<void> = {
     const results = compareScores(pairs, repetitions);
     if (results.length === 0) {
       log.warning('No comparison results returned.');
+      if (regressionGate) {
+        writeVerdict(inconclusiveVerdict('no comparison results'));
+      }
       return;
+    }
+
+    const regressionGateVerdict = regressionGate
+      ? evaluateRegressionGate({
+          results,
+          gate: regressionGate,
+          baselineTimestamp: baselineMetadata?.timestamp,
+        })
+      : undefined;
+    if (regressionGateVerdict) {
+      writeVerdict(regressionGateVerdict);
     }
 
     if (format === 'markdown') {
@@ -301,6 +409,7 @@ export const compareCmd: Command<void> = {
         baselineBranch: baselineBranch ?? undefined,
         repetitionPolicy,
         rejectedSlices: rejectedNames,
+        regressionGateVerdict,
       });
 
       if (outputPath) {

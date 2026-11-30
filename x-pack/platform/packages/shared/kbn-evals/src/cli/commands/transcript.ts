@@ -44,14 +44,18 @@ const describeFailure = (reason: unknown): string => {
   return status ? `${status} ${message}` : message;
 };
 
-/** Runs `task` once more after a short wait when the first attempt fails with a transient error. */
+/**
+ * Runs `task` once more after a short wait when the first attempt fails with a transient error,
+ * waiting as long as the server asked (`retry-after`) when it did.
+ */
 const withOneRetry = async <T>(task: () => Promise<T>): Promise<T> => {
   try {
     return await task();
   } catch (error) {
     // 404s and parse failures are deterministic: retrying only delays the same failure.
-    if (!isRetryable(error).retry) throw error;
-    await sleep(RETRY_DELAY_MS);
+    const { retry, retryAfterMs } = isRetryable(error);
+    if (!retry) throw error;
+    await sleep(retryAfterMs ?? RETRY_DELAY_MS);
     return task();
   }
 };
@@ -239,9 +243,9 @@ export const transcriptCmd: Command<void> = {
         dataset = await withOneRetry(() => evalsClient.fetchDatasetById(datasetId));
       } catch (error) {
         progress.warning(
-          `Could not read dataset ${datasetId} (${
-            error instanceof Error ? error.message : String(error)
-          }); its expected answers are omitted.`
+          `Could not read dataset ${datasetId} (${describeFailure(
+            error
+          )}); its expected answers are omitted.`
         );
         continue;
       }

@@ -275,6 +275,33 @@ describe('transcriptCmd', () => {
       ).toEqual([]);
     });
 
+    it('waits for the retry-after the server names instead of the default delay', async () => {
+      jest.useFakeTimers();
+      let failed = false;
+      getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
+        if (!failed) {
+          failed = true;
+          // The message shape `parseRetryAfterMsFromMessage` reads: the server asks for 3 seconds.
+          throw Object.assign(new Error('Too Many Requests, retry after 3 seconds'), {
+            response: { status: 429 },
+          });
+        }
+        return storedDetails(`answer from ${experimentId}`);
+      });
+
+      const done = run(['exp-a', 'exp-b']);
+      // The default delay would have elapsed by now; the server's has not.
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
+      await jest.advanceTimersByTimeAsync(2000);
+      await done;
+
+      expect(getExperimentExampleDetails).toHaveBeenCalledTimes(5);
+      expect(
+        progressLines().filter((line) => line.includes('Could not read stored output'))
+      ).toEqual([]);
+    });
+
     it('does not retry a deterministic failure', async () => {
       getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
         if (experimentId === 'exp-a') {
@@ -504,9 +531,23 @@ describe('transcriptCmd', () => {
       await run(['exp-a', 'exp-b']);
 
       expect(progressLines()).toContain(
-        warnLine('Could not read dataset ds-1 (boom); its expected answers are omitted.')
+        warnLine('Could not read dataset ds-1 (400 boom); its expected answers are omitted.')
       );
       expect(stdout).toHaveBeenCalled();
+    });
+
+    it('names the HTTP status of a dataset read that fails with a server error', async () => {
+      fetchDatasetById.mockRejectedValue(
+        Object.assign(new Error('Internal Server Error'), { response: { status: 500 } })
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read dataset ds-1 (500 Internal Server Error); its expected answers are omitted.'
+        )
+      );
     });
 
     it('stringifies a non-Error dataset failure', async () => {
@@ -553,7 +594,7 @@ describe('transcriptCmd', () => {
       expect(progressLines()).toEqual([
         infoLine('Reading stored output for 4 example repetition(s)...'),
         infoLine('Reading 0 trace(s)...'),
-        warnLine('Could not read dataset ds-1 (boom); its expected answers are omitted.'),
+        warnLine('Could not read dataset ds-1 (400 boom); its expected answers are omitted.'),
       ]);
     });
   });

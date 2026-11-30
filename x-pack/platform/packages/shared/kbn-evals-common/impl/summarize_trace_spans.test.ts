@@ -266,4 +266,181 @@ describe('summarizeTraceSpans reasoning steps', () => {
     );
     expect(summary?.steps).toEqual([]);
   });
+
+  it('drops non-text, empty and non-string parts while keeping whitespace-only text', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, {
+          'gen_ai.output.messages': JSON.stringify([
+            {
+              finish_reason: 'tool_calls',
+              parts: [
+                toolCall,
+                null,
+                { type: 'image', content: 'x.png' },
+                { type: 'text', content: '' },
+                { type: 'text', content: 7 },
+                { type: 'text', content: '   ' },
+                { type: 'text', content: 'kept' },
+              ],
+            },
+          ]),
+        }),
+      ]),
+      SUBJECT
+    );
+
+    // Whitespace-only parts are kept by design (so joined words stay apart); the rest are dropped.
+    expect(summary?.steps).toEqual([{ type: 'reasoning', text: '   kept' }]);
+  });
+
+  it('skips a message whose parts are not an array without throwing', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, {
+          'gen_ai.output.messages': JSON.stringify([
+            { finish_reason: 'tool_calls', parts: 'not-an-array' },
+            { finish_reason: 'tool_calls', parts: [text('still read')] },
+          ]),
+        }),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.steps).toEqual([{ type: 'reasoning', text: 'still read' }]);
+  });
+});
+
+describe('summarizeTraceSpans tool trail', () => {
+  it('falls back to the span name when the tool name attribute is not a non-empty string', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span('execute_tool platform.core.search', 'a', 10, { 'gen_ai.tool.name': 'search' }),
+        span('execute_tool platform.core.alerts', 'b', 20, { 'gen_ai.tool.name': '' }),
+        span('execute_tool platform.core.findings', 'c', 30, { 'gen_ai.tool.name': 42 }),
+        span('execute_tool platform.core.cases', 'd', 40),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.toolIds).toEqual([
+      'search',
+      'platform.core.alerts',
+      'platform.core.findings',
+      'platform.core.cases',
+    ]);
+    expect(summary?.steps.map((step) => step.type)).toEqual(['tool', 'tool', 'tool', 'tool']);
+  });
+});
+
+describe('summarizeTraceSpans tokens and latency', () => {
+  const usage = (input: unknown, outputTokens: unknown) => ({
+    'gen_ai.usage.input_tokens': input,
+    'gen_ai.usage.output_tokens': outputTokens,
+  });
+
+  it('sums token usage over subject and helper chat spans, parsing numeric strings', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, usage('100', '20')),
+        span(`chat ${HELPER}`, 'b', 20, usage(50, 5)),
+        span(`chat ${SUBJECT}`, 'c', 30, usage(1, 2)),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.inputTokens).toBe(151);
+    expect(summary?.outputTokens).toBe(27);
+  });
+
+  it('ignores usage values that are not finite numbers, including NaN, Infinity and junk', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, usage('not a number', Number.NaN)),
+        span(
+          `chat ${SUBJECT}`,
+          'b',
+          20,
+          usage(Number.POSITIVE_INFINITY, -Number.POSITIVE_INFINITY)
+        ),
+        span(`chat ${SUBJECT}`, 'c', 30, usage({ tokens: 5 }, ['6'])),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.inputTokens).toBeUndefined();
+    expect(summary?.outputTokens).toBeUndefined();
+  });
+
+  it('adds to a running total once an earlier span reported usage', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, usage('junk', 'junk')),
+        span(`chat ${SUBJECT}`, 'b', 20, usage(10, 1)),
+        span(`chat ${SUBJECT}`, 'c', 30, usage(2, undefined)),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.inputTokens).toBe(12);
+    expect(summary?.outputTokens).toBe(1);
+  });
+
+  it('returns undefined for a trace without spans', () => {
+    const summary = summarizeTraceSpans(
+      { trace_id: 't', total_spans: 0, spans: [] } as unknown as GetTraceResponse,
+      SUBJECT
+    );
+
+    expect(summary).toBeUndefined();
+  });
+
+  it('falls back to the trace duration when every span has a parent inside the trace', () => {
+    // A cycle: each span's parent is also in the set, so no span is a root.
+    const summary = summarizeTraceSpans(
+      {
+        trace_id: 't',
+        total_spans: 2,
+        duration_ms: 100,
+        spans: [
+          { ...span(`chat ${SUBJECT}`, 'a', 10), parent_span_id: 'b', duration_ms: 10 },
+          { ...span(`chat ${SUBJECT}`, 'b', 20), parent_span_id: 'a', duration_ms: 20 },
+        ],
+      } as unknown as GetTraceResponse,
+      SUBJECT
+    );
+
+    expect(summary?.latencyMs).toBe(100);
+  });
+
+  it('uses the longest root span duration when there is more than one root', () => {
+    const summary = summarizeTraceSpans(
+      {
+        trace_id: 't',
+        total_spans: 3,
+        duration_ms: 100,
+        spans: [
+          { ...span('invoke_agent A', 'root-1', 0), parent_span_id: undefined, duration_ms: 30 },
+          { ...span('invoke_agent B', 'root-2', 0), parent_span_id: undefined, duration_ms: 45 },
+          { ...span(`chat ${SUBJECT}`, 'a', 10), parent_span_id: 'root-1', duration_ms: 900 },
+        ],
+      } as unknown as GetTraceResponse,
+      SUBJECT
+    );
+
+    expect(summary?.latencyMs).toBe(45);
+  });
+
+  it('ties equal start times in array order instead of moving either span', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'same-a', 10, output('stop', [text('first in array')])),
+        span(`chat ${SUBJECT}`, 'same-b', 10, output('stop', [text('second in array')])),
+      ]),
+      SUBJECT
+    );
+
+    // The last subject stop span in start order wins; with equal starts the array order holds.
+    expect(summary?.answer).toBe('second in array');
+  });
 });

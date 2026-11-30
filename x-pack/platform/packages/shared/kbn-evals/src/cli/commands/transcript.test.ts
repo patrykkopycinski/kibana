@@ -294,6 +294,77 @@ describe('transcriptCmd', () => {
       );
     });
 
+    it('reports a failed read without an HTTP status by its message alone', async () => {
+      getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+        scores: [score(experimentId, 'ex-1', 1, `trace-${experimentId}`)],
+        total: 1,
+        capped: false,
+      }));
+      getTrace.mockImplementation(async () => {
+        throw new Error('socket hang up');
+      });
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(log.warning).toHaveBeenCalledWith(
+        'Could not read 2 trace(s) (first failure: socket hang up); they are shown as unavailable.'
+      );
+    });
+
+    it('stringifies a non-Error rejection, so a failure is never reported as "[object Object]"', async () => {
+      getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
+        // A rejected promise with a non-Error reason, as a transport without an Error class yields.
+        if (experimentId === 'exp-b') return Promise.reject('plain failure');
+        return storedDetails(`answer from ${experimentId}`);
+      });
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(log.warning).toHaveBeenCalledWith(
+        'Could not read stored output for 2 repetition(s) (first failure: plain failure); falling back to traces.'
+      );
+    });
+
+    it('names the first detail failure when several reads fail differently', async () => {
+      getExperimentExampleDetails.mockImplementation(
+        async (experimentId: string, _datasetId: string, exampleId: string) => {
+          if (exampleId === 'ex-2')
+            throw Object.assign(new Error('rate limited'), { response: { status: 429 } });
+          return storedDetails(`answer from ${experimentId}`);
+        }
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(log.warning).toHaveBeenCalledWith(
+        'Could not read stored output for 2 repetition(s) (first failure: 429 rate limited); falling back to traces.'
+      );
+      expect(printed()).toContain('answer from exp-a');
+      expect(printed()).toContain('answer from exp-b');
+    });
+
+    it('stores a null output when the run produced none, and still reads the question from the detail', async () => {
+      getExperimentExampleDetails.mockImplementation(async () => ({
+        example: { input: null },
+        task: { output: null },
+      }));
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(log.warning).not.toHaveBeenCalledWith(
+        expect.stringContaining('Could not read stored output')
+      );
+      // A null input and output are read details, not failures: with nothing stored the report
+      // falls back to the scores API's `preview of ex-1` for the question.
+      expect(printed()).toContain('preview of ex-1');
+      // With no stored answer and no trace id, the answer and tools are unavailable.
+      expect(printed()).toContain('| Answer | unavailable | unavailable |');
+      expect(printed()).toContain('| Tools | unavailable | unavailable |');
+      expect(printed()).toContain(
+        '| Tokens (all models) | unavailable (no trace id) | unavailable (no trace id) |'
+      );
+    });
+
     it('warns when a trace has no chat span for the model it was scored under', async () => {
       getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
         scores: [score(experimentId, 'ex-1', 1, `trace-${experimentId}`)],
@@ -320,6 +391,24 @@ describe('transcriptCmd', () => {
       expect(log.warning).toHaveBeenCalledWith(
         '2 trace(s) have no chat span for the model they were scored under; their answers are unavailable.'
       );
+    });
+
+    it('treats a trace that was read but has no spans as unavailable, not as a mismatch', async () => {
+      getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+        scores: [score(experimentId, 'ex-1', 1, `trace-${experimentId}`)],
+        total: 1,
+        capped: false,
+      }));
+      // The default getTrace mock: a readable trace with zero spans.
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(getTrace).toHaveBeenCalledTimes(2);
+      expect(log.warning).not.toHaveBeenCalledWith(
+        expect.stringContaining('have no chat span for the model they were scored under')
+      );
+      expect(log.warning).not.toHaveBeenCalledWith(expect.stringContaining('Could not read'));
+      expect(printed()).toContain('unavailable (trace has no spans or could not be read)');
     });
 
     it('shows the tool trail of a readable trace when stored output is unavailable', async () => {

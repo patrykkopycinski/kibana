@@ -547,6 +547,34 @@ describe('transcript report', () => {
       expect(renderTranscriptMarkdown(report)).not.toContain('sorted by the largest');
       expect(renderTranscriptHtml(report)).not.toContain('sorted by the largest');
     });
+
+    it('puts the examples without a gap after the ones with a gap, in dataset order', () => {
+      // Insertion order matters for the comparator: the no-gap example is met first here, so the
+      // comparator also sees (has gap, no gap) pairs and must send the gap-less one last.
+      const a = experiment('exp-a', [
+        createScore({ experimentId: 'exp-a', exampleId: 'ex-3', score: 1 }),
+        createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+        createScore({ experimentId: 'exp-a', exampleId: 'ex-2', score: 0.5 }),
+      ]);
+      const b = experiment('exp-b', [
+        createScore({ experimentId: 'exp-b', exampleId: 'ex-1', score: 1 }),
+        createScore({ experimentId: 'exp-b', exampleId: 'ex-2', score: 0 }),
+      ]);
+      // ex-3 is scored by one experiment only, so it has no gap; ex-1 has a real gap of 0 and ex-2
+      // has 0.5. A zero gap still sorts ahead of "no gap".
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [a, b],
+        hydration: createHydration(),
+      });
+
+      expect(report.sorted).toBe(true);
+      expect(report.examples.map((example) => [example.exampleId, example.gap])).toEqual([
+        ['ex-2', 0.5],
+        ['ex-1', 0],
+        ['ex-3', undefined],
+      ]);
+    });
   });
 
   describe('answers', () => {
@@ -787,6 +815,97 @@ describe('transcript report', () => {
       expect(example.expected).toBe('The reference answer');
     });
 
+    it('renders an object input without a question-style key as pretty JSON', () => {
+      const doc = createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 });
+      doc.example.input = { alert: { id: 'a-1', severity: 'high' }, tags: ['sql'] };
+
+      const [example] = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [experiment('exp-a', [doc])],
+        hydration: createHydration(),
+      }).examples;
+
+      expect(example.question).toBe(JSON.stringify(doc.example.input, null, 2));
+      expect(example.question).toContain('"severity": "high"');
+    });
+
+    it('reads the question from whichever question-style key holds a string', () => {
+      const questionFor = (input: Record<string, unknown>): string => {
+        const doc = createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 });
+        doc.example.input = input;
+        return buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [experiment('exp-a', [doc])],
+          hydration: createHydration(),
+        }).examples[0].question;
+      };
+
+      // Later keys are ignored once an earlier one is a string, even if it is empty.
+      expect(questionFor({ input: 'second key', prompt: 'third key' })).toBe('second key');
+      expect(questionFor({ query: 'fourth key' })).toBe('fourth key');
+      // A non-string value in an earlier key does not count.
+      expect(questionFor({ question: 42, prompt: 'usable' })).toBe('usable');
+    });
+
+    it('shows an empty question when the input is null or absent, instead of the literal null', () => {
+      const questionFor = (input: unknown): string => {
+        const doc = createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 });
+        doc.example.input = input as typeof doc.example.input;
+        return buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [experiment('exp-a', [doc])],
+          hydration: createHydration(),
+        }).examples[0].question;
+      };
+
+      expect(questionFor(null)).toBe('');
+      expect(questionFor(undefined)).toBe('');
+    });
+
+    it('shows a string input verbatim', () => {
+      const doc = createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 });
+      doc.example.input = 'plain question' as unknown as typeof doc.example.input;
+
+      const [example] = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [experiment('exp-a', [doc])],
+        hydration: createHydration(),
+      }).examples;
+
+      expect(example.question).toBe('plain question');
+    });
+
+    it('treats a score document without a repetition index as repetition 0', () => {
+      const { repetition_index: _omitted, ...task } = createScore({
+        experimentId: 'exp-a',
+        exampleId: 'ex-1',
+        score: 1,
+      }).task;
+      const doc = {
+        ...createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+        task,
+      } as unknown as EvaluationScoreDocument;
+
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [experiment('exp-a', [doc])],
+        hydration: createHydration({
+          details: new Map([[detailKey('exp-a', 'ex-1'), output('Stored for repetition 0')]]),
+        }),
+      });
+
+      expect(report.examples[0].repetitions.map((r) => r.repetitionIndex)).toEqual([0]);
+      // The stored output is looked up under repetition 0, so the answer is read.
+      expect(report.examples[0].repetitions[0].cells[0]).toMatchObject({
+        repetitionIndex: 0,
+        answer: 'Stored for repetition 0',
+        answerSource: 'output',
+      });
+      expect(collectRepetitionRefs([experiment('exp-a', [doc])])).toEqual([
+        { experimentId: 'exp-a', datasetId: 'ds-1', exampleId: 'ex-1', repetitionIndex: 0 },
+      ]);
+    });
+
     describe('expected answer matching', () => {
       const datasetExamples = [
         { id: 'hash-a', input: { question: 'first' }, output: { expected: 'First' } },
@@ -817,6 +936,57 @@ describe('transcript report', () => {
         );
 
         expect(expected.get(exampleKey('ds-1', '0'))).toBe('match');
+      });
+
+      it('matches inputs that hold arrays and nested arrays whatever their key order', () => {
+        const { expected, byPosition } = expectedOutputsByExample(
+          'ds-1',
+          [
+            {
+              id: 'hash-a',
+              input: { tags: ['alert', 'triage'], filters: [{ k: 'a', v: 1 }] },
+              output: 'match',
+            },
+          ],
+          [
+            {
+              id: '0',
+              index: 0,
+              input: { filters: [{ v: 1, k: 'a' }], tags: ['alert', 'triage'] },
+            },
+          ]
+        );
+
+        expect(expected.get(exampleKey('ds-1', '0'))).toBe('match');
+        expect(byPosition.size).toBe(0);
+      });
+
+      it('keeps arrays ordered, so a reordered list is a different input', () => {
+        const { expected, byPosition } = expectedOutputsByExample(
+          'ds-1',
+          [{ id: 'hash-a', input: { tags: ['alert', 'triage'] }, output: 'match' }],
+          [{ id: '0', index: 0, input: { tags: ['triage', 'alert'] } }]
+        );
+
+        // Not the same input: only the position fallback can pair them.
+        expect([...expected.keys()]).toEqual([exampleKey('ds-1', '0')]);
+        expect([...byPosition]).toEqual([exampleKey('ds-1', '0')]);
+      });
+
+      it('gives an input with an undefined field its own key, distinct from the input without it', () => {
+        // stableStringify writes `undefined` out instead of dropping the field as JSON.stringify would.
+        const { expected, byPosition } = expectedOutputsByExample(
+          'ds-1',
+          [
+            { id: 'hash-a', input: { question: 'q' }, output: 'without field' },
+            { id: 'hash-b', input: { question: 'q', extra: undefined }, output: 'with field' },
+          ],
+          [{ id: '0', index: 0, input: { question: 'q', extra: undefined } }]
+        );
+
+        // The scored input matches hash-b by input, not hash-a by position.
+        expect(expected.get(exampleKey('ds-1', '0'))).toBe('with field');
+        expect(byPosition.size).toBe(0);
       });
 
       it('falls back to the hashed id, then reports a position-only match', () => {
@@ -1094,6 +1264,97 @@ describe('transcript report', () => {
       );
       expect(html).toContain('exp-&lt;a&gt;');
     });
+
+    it('renders "no run" for an experiment that lacks the repetition', () => {
+      const html = renderTranscriptHtml(
+        buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [
+            experiment('exp-a', [
+              createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+            ]),
+            experiment('exp-b', [
+              createScore({
+                experimentId: 'exp-b',
+                exampleId: 'ex-1',
+                score: 0,
+                repetitionIndex: 1,
+              }),
+            ]),
+          ],
+          hydration: createHydration(),
+        })
+      );
+
+      expect(html).toContain('<div class="cell"><h4>B</h4><p class="muted">no run</p></div></div>');
+      // Repetition 0 has no run for B; repetition 1 has no run for A.
+      expect(html.match(/<p class="muted">no run<\/p>/g)).toHaveLength(2);
+      expect(html).toContain('<h3>Repetition 1</h3>');
+    });
+
+    it('prints a dash for the model and the scores when the score document carries neither', () => {
+      const { model: _omitted, ...task } = createScore({
+        experimentId: 'exp-a',
+        exampleId: 'ex-1',
+        score: 1,
+      }).task;
+      const doc = {
+        ...createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+        task,
+      } as unknown as EvaluationScoreDocument;
+      doc.evaluator = { name: 'Factuality', score: null } as typeof doc.evaluator;
+
+      const html = renderTranscriptHtml(
+        buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [experiment('exp-a', [doc])],
+          hydration: createHydration(),
+        })
+      );
+
+      expect(html).toContain('<h4>A · -</h4>');
+      // A missing score renders as a dash per evaluator rather than an empty block.
+      expect(html).toContain('<div class="label">Scores</div><pre>Factuality: -</pre>');
+    });
+
+    it('prints a dash for the scores block of a cell that has no evaluators', () => {
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+          ]),
+        ],
+        hydration: createHydration(),
+      });
+      // buildCell always lists an evaluator per score document; a cell without any is still a
+      // valid TranscriptCell for the renderer.
+      const [cell] = report.examples[0].repetitions[0].cells;
+      expect(cell).toBeDefined();
+      report.examples[0].repetitions[0].cells[0] = { ...cell!, scores: [] };
+
+      const html = renderTranscriptHtml(report);
+
+      expect(html).toContain('<div class="label">Scores</div><pre>-</pre>');
+    });
+
+    it('shows "(none)" when the question and expected answer are both empty', () => {
+      const doc = createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 });
+      doc.example.input = undefined;
+
+      const html = renderTranscriptHtml(
+        buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [experiment('exp-a', [doc])],
+          hydration: createHydration(),
+        })
+      );
+
+      expect(html).toContain(
+        '<div class="label">Question</div><pre>(none)</pre>' +
+          '<div class="label">Expected</div><pre>(none)</pre>'
+      );
+    });
   });
 
   describe('evaluator names', () => {
@@ -1129,6 +1390,95 @@ describe('transcript report', () => {
   });
 
   describe('markdown', () => {
+    it('renders the experiment that lacks a repetition as "no run" in every row', () => {
+      // exp-b never ran repetition 0, so that cell is undefined.
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+          ]),
+          experiment('exp-b', [
+            createScore({ experimentId: 'exp-b', exampleId: 'ex-1', score: 0, repetitionIndex: 1 }),
+          ]),
+        ],
+        hydration: createHydration(),
+      });
+
+      const markdown = renderTranscriptMarkdown(report);
+
+      expect(report.examples[0].repetitions[0].cells.map((cell) => cell?.experimentId)).toEqual([
+        'exp-a',
+        undefined,
+      ]);
+      expect(markdown).toContain('| Model | model-x | - |');
+      expect(markdown).toContain('| Answer | unavailable | no run |');
+      expect(markdown).toContain('| Tools | unavailable | - |');
+      expect(markdown).toContain('| Tokens (all models) | unavailable (no trace id) | - |');
+      expect(markdown).toContain('| Scores | Factuality: 1.00 | - |');
+    });
+
+    it('marks a trace-sourced answer in the markdown answer cell', () => {
+      const markdown = renderTranscriptMarkdown(
+        buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [
+            experiment('exp-a', [
+              createScore({
+                experimentId: 'exp-a',
+                exampleId: 'ex-1',
+                score: 1,
+                traceId: 'trace-a',
+              }),
+            ]),
+          ],
+          hydration: createHydration({ traces: new Map([['trace-a', traceSummary()]]) }),
+        })
+      );
+
+      expect(markdown).toContain(
+        '| Answer | Answer from the trace<br><br>(answer read from the trace) |'
+      );
+    });
+
+    it('prints a dash for a token count the trace reported without its counterpart', () => {
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1, traceId: 'trace-a' }),
+          ]),
+        ],
+        hydration: createHydration({
+          traces: new Map([
+            ['trace-a', traceSummary({ inputTokens: 1200, outputTokens: undefined })],
+          ]),
+        }),
+      });
+
+      expect(renderTranscriptMarkdown(report)).toContain(
+        '| Tokens (all models) | in 1200 / out - |'
+      );
+
+      const withoutInput = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1, traceId: 'trace-a' }),
+          ]),
+        ],
+        hydration: createHydration({
+          traces: new Map([
+            ['trace-a', traceSummary({ inputTokens: undefined, outputTokens: 300 })],
+          ]),
+        }),
+      });
+
+      expect(renderTranscriptMarkdown(withoutInput)).toContain(
+        '| Tokens (all models) | in - / out 300 |'
+      );
+    });
+
     it('escapes angle brackets and ampersands in questions and expected answers', () => {
       const hostile = '<script>alert(1)</script> & more';
       const report = buildTranscriptReport({

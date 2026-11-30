@@ -32,8 +32,10 @@ export interface TraceSummary {
 const EXECUTE_TOOL_PREFIX = 'execute_tool ';
 const CHAT_PREFIX = 'chat ';
 
+/** A finite number; undefined for anything else, including a blank string, which reports no usage rather than zero. */
 const toNumber = (value: unknown): number | undefined => {
-  const parsed = typeof value === 'string' ? Number(value) : value;
+  const parsed =
+    typeof value === 'string' ? (value.trim() === '' ? undefined : Number(value)) : value;
   return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : undefined;
 };
 
@@ -45,20 +47,27 @@ interface OutputMessage {
   parts?: unknown;
 }
 
-/** Concatenated text parts (whitespace-only parts kept so words stay apart) of the messages that ended with `finishReason`; undefined for none or bad JSON. */
-const textOfMessages = (raw: unknown, finishReason: string): string | undefined => {
-  if (typeof raw !== 'string') return undefined;
+/**
+ * Concatenated text parts (whitespace-only parts kept so words stay apart) of the messages that
+ * ended with `finishReason`; `text` is undefined for none or bad JSON. `matched` says whether any
+ * message ended that way at all, so a stop message without text is told apart from no stop message.
+ */
+const textOfMessages = (
+  raw: unknown,
+  finishReason: string
+): { matched: boolean; text?: string } => {
+  if (typeof raw !== 'string') return { matched: false };
   let messages: unknown;
   try {
     messages = JSON.parse(raw);
   } catch {
-    return undefined;
+    return { matched: false };
   }
-  if (!Array.isArray(messages)) return undefined;
-  const text = (messages as OutputMessage[])
-    .filter(
-      (message) => message && typeof message === 'object' && message.finish_reason === finishReason
-    )
+  if (!Array.isArray(messages)) return { matched: false };
+  const matched = (messages as OutputMessage[]).filter(
+    (message) => message && typeof message === 'object' && message.finish_reason === finishReason
+  );
+  const text = matched
     .flatMap((message) => (Array.isArray(message.parts) ? message.parts : []))
     .filter(
       (part): part is { type: 'text'; content: string } =>
@@ -69,14 +78,16 @@ const textOfMessages = (raw: unknown, finishReason: string): string | undefined 
     )
     .map((part) => part.content)
     .join('');
-  return text.trim().length > 0 ? text : undefined;
+  return matched.length > 0
+    ? { matched: true, ...(text.trim().length > 0 ? { text } : {}) }
+    : { matched: false };
 };
 
-/** Text of a message that finished with `stop`; undefined for tool-call turns or bad JSON. */
-const finalTextOf = (raw: unknown): string | undefined => textOfMessages(raw, 'stop');
+/** Text of a message that finished with `stop`, and whether the output was such a message. */
+const finalTextOf = (raw: unknown) => textOfMessages(raw, 'stop');
 
 /** Narration text of a message that finished with `tool_calls`; undefined if blank or bad JSON. */
-const narrationOf = (raw: unknown): string | undefined => textOfMessages(raw, 'tool_calls');
+const narrationOf = (raw: unknown): string | undefined => textOfMessages(raw, 'tool_calls').text;
 
 /** `undefined` for a trace with no spans, so an empty trail never reads as "no tools called". */
 export const summarizeTraceSpans = (
@@ -124,9 +135,10 @@ export const summarizeTraceSpans = (
       if (output !== undefined) outputTokens = (outputTokens ?? 0) + output;
       if (isSubjectSpan(span.name)) {
         subjectChatSpans++;
-        // Spans are start-ordered, so the last subject `stop` span wins.
-        const text = finalTextOf(span.attributes?.['gen_ai.output.messages']);
-        if (text !== undefined) answer = text;
+        // Spans are start-ordered, so the last subject `stop` span wins. A stop span without
+        // text still is that last one: the earlier stop text was not the final answer.
+        const final = finalTextOf(span.attributes?.['gen_ai.output.messages']);
+        if (final.matched) answer = final.text;
         const narration = narrationOf(span.attributes?.['gen_ai.output.messages']);
         if (narration !== undefined) steps.push({ type: 'reasoning', text: narration });
       }

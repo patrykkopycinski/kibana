@@ -386,6 +386,29 @@ describe('summarizeTraceSpans tokens and latency', () => {
     expect(summary?.outputTokens).toBe(1);
   });
 
+  it('treats a blank usage string as unreported rather than as zero', () => {
+    const summary = summarizeTraceSpans(
+      trace([span(`chat ${SUBJECT}`, 'a', 10, usage('', '  '))]),
+      SUBJECT
+    );
+
+    expect(summary?.inputTokens).toBeUndefined();
+    expect(summary?.outputTokens).toBeUndefined();
+  });
+
+  it('ignores a blank usage string next to a reported one instead of adding zero', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, usage('12', '')),
+        span(`chat ${SUBJECT}`, 'b', 20, usage('', '7')),
+      ]),
+      SUBJECT
+    );
+
+    expect(summary?.inputTokens).toBe(12);
+    expect(summary?.outputTokens).toBe(7);
+  });
+
   it('returns undefined for a trace without spans', () => {
     const summary = summarizeTraceSpans(
       { trace_id: 't', total_spans: 0, spans: [] } as unknown as GetTraceResponse,
@@ -442,5 +465,32 @@ describe('summarizeTraceSpans tokens and latency', () => {
 
     // The last subject stop span in start order wins; with equal starts the array order holds.
     expect(summary?.answer).toBe('second in array');
+  });
+
+  it('leaves answer undefined when the last subject stop span has no text', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('draft')])),
+        span(`chat ${SUBJECT}`, 'b', 20, output('stop', [])),
+      ]),
+      SUBJECT
+    );
+
+    // The last stop span is the final answer, and it said nothing: the earlier text is not it.
+    expect(summary?.answer).toBeUndefined();
+    expect(summary?.subjectChatSpans).toBe(2);
+  });
+
+  it('keeps the last stop answer when a later subject span only called tools', () => {
+    const summary = summarizeTraceSpans(
+      trace([
+        span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the answer')])),
+        span(`chat ${SUBJECT}`, 'b', 20, output('tool_calls', [toolCall])),
+      ]),
+      SUBJECT
+    );
+
+    // A tool-call turn is not a stop span, so it does not replace the answer.
+    expect(summary?.answer).toBe('the answer');
   });
 });

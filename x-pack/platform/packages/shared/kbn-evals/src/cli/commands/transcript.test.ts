@@ -504,6 +504,8 @@ describe('transcriptCmd', () => {
         expect(message).toContain('no HTTP status');
         expect(message).toContain('ECONNREFUSED');
         expect(message).toContain('4 of 4 stored output read(s) failed');
+        // One read per repetition: a retry would make this 8.
+        expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
         expect(stdout).not.toHaveBeenCalled();
       });
 
@@ -713,7 +715,7 @@ describe('transcriptCmd', () => {
       expect(stdout).toHaveBeenCalledTimes(1);
     });
 
-    it('still warns and omits expected answers on a dataset 404 or a client error', async () => {
+    it('still warns and omits expected answers on a client error reading the dataset', async () => {
       fetchDatasetById.mockRejectedValue(
         Object.assign(new Error('Unprocessable Entity'), { response: { status: 422 } })
       );
@@ -724,6 +726,19 @@ describe('transcriptCmd', () => {
         warnLine(
           'Could not read dataset ds-1 (422 Unprocessable Entity); its expected answers are omitted.'
         )
+      );
+      expect(stdout).toHaveBeenCalledTimes(1);
+    });
+
+    it('still warns and omits expected answers when the dataset read is a 404', async () => {
+      fetchDatasetById.mockRejectedValue(
+        Object.assign(new Error('Not Found'), { response: { status: 404 } })
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(progressLines()).toContain(
+        warnLine('Could not read dataset ds-1 (404 Not Found); its expected answers are omitted.')
       );
       expect(stdout).toHaveBeenCalledTimes(1);
     });

@@ -133,9 +133,14 @@ Before saving the draft to `.agents/tmp/`, review every scenario in the test pla
 
 **Per-scenario checks:**
 - [ ] Describes behaviour and intent, not UI steps or button clicks
-- [ ] Tests exactly one thing — one `When` and one `Then` maximum
+- [ ] Tests exactly one thing — one `When` and one `Then` maximum (a `@workflow` scenario is exempt: see the next block)
 - [ ] Has a `Given` that establishes the pre-condition clearly
-- [ ] Has 7 steps or fewer (all `Given`, `When`, `Then`, `And` lines combined)
+- [ ] Has 7 steps or fewer (all `Given`, `When`, `Then`, `And` lines combined); a `@workflow` scenario may have up to 14
+
+**`@workflow` scenario checks** (the *End-to-end workflows* area, see `SKILL.md`):
+- [ ] There is one `@workflow` scenario per user-facing entry point with a journey of dependent actions, unless one journey fully contains another; with no such journey there is no *End-to-end workflows* area
+- [ ] Every step of the journey has its own line, in order: no line holds two actions, and no step is left out because another scenario tests it alone
+- [ ] The last `Then` checks the result again after a reload, on another surface, as another role, or in another space
 - [ ] Uses plain language — a non-technical person must understand it without knowing the codebase
 - [ ] Uses third person ("user", never "I")
 - [ ] Title is descriptive and unique — it conveys what is tested without reading the steps

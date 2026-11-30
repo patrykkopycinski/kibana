@@ -59,6 +59,8 @@ This file defines the required sections of a test plan, their order, and the con
 
 [Numbered list, taken directly from the issue. Do not paraphrase — copy the criteria as stated, or note if they were inferred. Never list criteria found only in the parent issue.]
 
+Open the section with one sentence naming where the items come from, for example: *"Copied from the issue's Design Requirements; items 6–7 come only from PR #N."* A copied criterion is the issue's wording, not a claim about the shipped behaviour. When the PR contradicts one, end that item with `⚠️ PR differs — see Known Limitations` so it cannot be read as expected behaviour. Scenarios for that item assert what the PR does, never the issue's wording: no scenario may expect behaviour the PR removed or changed.
+
 1. [Acceptance criterion from the issue]
 2. [Acceptance criterion from the issue]
 

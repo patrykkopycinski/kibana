@@ -188,6 +188,7 @@ Scenario: Feature handles remote cluster unavailability gracefully
 - Always use **third person**: "user", never "I"
 - Each scenario tests **one thing only** — one When/Then pair maximum
 - Maximum **7 steps** per scenario (Given + When + Then + And lines combined)
+- Exception: a `@workflow` scenario in the *End-to-end workflows* area walks a whole journey, one line per step, up to 14 steps (see `SKILL.md`)
 - Every scenario must have a **Given**
 - Use **plain, readable language** — non-technical people must understand it
 - **Describe behaviour and intent, not UI interactions** — write what the user achieves, not which buttons they click. `When user views the feature page` is correct. `When user clicks "Feature" in the submenu` is an anti-pattern.

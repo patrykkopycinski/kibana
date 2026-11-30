@@ -54,6 +54,7 @@ These checks compare sections of the draft against **each other**. They catch in
 | D7 | *Known Limitations* ↔ scenarios | Every scenario name cited in KL exists in the document; every gap described in KL is actually a gap | KL references a scenario name that does not exist; or KL claims coverage that no scenario provides |
 | D8 | Voice and detail level across scenarios | Scenarios in the same feature area use the same level of detail and the same vocabulary | One scenario uses precise component names while a sibling scenario uses *"the user clicks the button"*; mixed first-person and third-person |
 | D9 | *Test Execution Notes* ↔ *Test Scenarios* | Every scenario rendered in *Test Scenarios* appears verbatim under its priority in *Test Execution Notes*, and nothing else | A scenario was renamed late but *Test Execution Notes* still references the old name |
+| D10 | Scenario assertions are observable | Every `Then` checks something a user or API client can see, per the *Observable behaviour only* rule in `SKILL.md` Step 3. Tests that check helper or mock call counts, mock arguments, query text, snapshots or code structure are cited under *Automation coverage* of an observable scenario, never written as scenarios | A scenario whose `Then` asserts that a mocked client was called twice, or that a generated query string contains a clause |
 
 ---
 
@@ -73,6 +74,7 @@ These checks compare the draft against **the gathered context**, not against its
 | S7 | *Known Limitations* surfaces every source the agent could not access | Inaccessible Figma, missing Google Doc, external link not fetched, image not analysable — each appears with `⚠️` and a one-line note | An image fetch failed and the agent silently wrote scenarios from the surrounding alt text instead of flagging |
 | S8 | Pending work pattern is applied iff the target is an epic with unimplemented sub-issues | Forward-looking scenarios sit under *"Pending work — forward-looking gaps from open sub-issues"*; every Pending AC has `(Pending #N)`; non-epic targets do not use the pattern | Epic target with open sub-issues but no Pending work block; or non-epic target with a Pending work block |
 | S9 | Per-route claims in *Feature Background* match each route's own code | Every statement about what a route, handler or API checks or validates is verified against that route's own call in the PR diff. A sentence that names several routes is true for each of them, or is split | *"Create and update both enforce the caller's field limits"* when only create passes the request body to the validator and update calls it with defaults |
+| S10 | Parent-only criteria stay out of the plan | No *Acceptance Criteria* entry and no scenario exists only because of a criterion that appears solely in the parent issue (a `parent-only` AC from [`gathering-context.md`](gathering-context.md#acceptance-criterion-extraction-and-origin-tagging)), unless the target issue, a sub-issue, a linked issue or a linked PR restates it | The issue adds a schedule entry point; the parent epic also mentions a runs page, and the plan has a scenario for the runs page |
 
 ---
 

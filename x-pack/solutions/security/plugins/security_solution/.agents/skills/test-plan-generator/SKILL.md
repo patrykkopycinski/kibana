@@ -289,17 +289,20 @@ For each scenario, cross-reference the test coverage catalog from Step 1 and wri
 
 **Observable behaviour only.** Every `Then` must check something a user or API client can see: UI state, an API response, a stored document, an alert, a log line an operator reads. Never write a scenario that checks query or DSL text, snapshot output, helper call counts, mock arguments, hook dependencies, casts or switch branches, or how code is structured; unit tests own those. Cite such tests under *Automation coverage* of the observable scenario they support. If an implementation detail has no effect a user or client can see, leave it out of the plan.
 
-**End-to-end workflows.** After the single-behaviour scenarios, add one feature area named *End-to-end workflows* with 2–3 scenarios. Each one walks a whole user journey through the changed code in a single scenario: setup → the main action → a second action that depends on the first → the persisted or observable result (reload, another surface, another role or space). Pick the journeys the change can break, not new behaviour; every step must already be backed by a single-behaviour scenario or a source. Do not split a journey into separate scenarios.
+**End-to-end workflows.** When the sources show distinct user journeys that run through the changed code with dependent actions, add one feature area named *End-to-end workflows* after the single-behaviour scenarios. A feature with a single invocation or no dependent actions (a parser that returns a value, one endpoint call) gets no such section; do not invent journeys or repeat single-behaviour checks to fill it. Otherwise build it in two passes:
+
+1. **List the journeys.** For each user-facing entry point the change adds or modifies (a page, flyout, action, API route, upgrade or migration path) that has such a journey, write down the journey a user takes through it as a numbered list of steps: setup → the main action → each action that depends on the result of the one before → where the result is checked again (after a reload, on another surface, as another role, or in another space). Cover every such entry point; there is no minimum. Merge two journeys only when every step of one is already in the other. Pick journeys the change can break, not new behaviour; every step must already be backed by a single-behaviour scenario or a source.
+2. **Write one scenario per journey,** tagged `@workflow`, that walks every listed step in order: one `When` or `And` line per user action and one `Then` or `And` line per check. Never put two actions in one line, and never drop a step because a single-behaviour scenario already tests it: the chain is what this scenario tests. A `@workflow` scenario is exempt from the one-`When`/one-`Then` and 7-step limits and may have up to 14 steps. Do not split a journey into separate scenarios.
 
 ### Saving the draft
 
 1. Run the Gherkin self-review from `references/output-formats.md`.
 2. Review [`references/common-mistakes.md`](references/common-mistakes.md) and fix any issues found.
-   - **Gap scan of the diff.** Run these searches on every saved PR diff (`gh pr diff <n> > <tmp>/pr-<n>.diff`). For each hit that no scenario settles, add a `⚠️` entry to *Known Limitations* that names the file and says what is unverified:
+   - **Gap scan of the diff.** Run these searches on every PR diff saved in Step 1 (`<tmp>/<owner>__<repo>__<n>.diff`, see [`gathering-context.md`](references/gathering-context.md#pull-requests-and-test-coverage)); do not re-run `gh pr diff` without `--repo`. For each hit that no scenario settles, add a `⚠️` entry to *Known Limitations* that names the file and says what is unverified:
 
      | Search the diff for | Gap to flag |
      |---|---|
-     | deleted lines in `translations/*.json` | translations removed without replacements |
+     | deleted lines in `translations/*.json` (from the Step 1 translation scan of the unfiltered diff) | translations removed without replacements |
      | `size:`, `per_page`, `perPage`, `MAX_`, `limit`, `.slice(` on fetched data | results silently cut at a cap; no pagination |
      | `?? []`, `?? 0`, `\|\| []`, optional fields read from a response or saved object | missing data shown as empty; old records lacking a new field |
      | a read followed by a write of the same object without `version` / `if_seq_no` | concurrent edits overwrite each other |

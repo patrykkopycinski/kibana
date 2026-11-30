@@ -311,12 +311,12 @@ For each PR found, fetch the description, review comments, and diff:
 ```
 gh pr view <number> --repo <owner>/<repo> --json number,title,body,comments,reviews,files
 gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments?per_page=100 --paginate
-gh pr diff <number> --repo <owner>/<repo>
+gh pr diff <number> --repo <owner>/<repo> > <tmp>/<owner>__<repo>__<number>.diff
 ```
 
 `comments` holds only top-level comments; `gh api --method GET /repos/<owner>/<repo>/pulls/<number>/comments?per_page=100 --paginate` returns the inline review comments. `gh api` returns one 30-item page by default; without `--paginate` a PR with more inline comments than that is read only in part.
 
-Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
+Always pass `--repo`: `gh pr diff <number>` resolves against the current checkout, which may not be the linked PR's repository. Save the response under the repo-qualified name `<owner>__<repo>__<number>.diff` so a diff from another repository with the same number is never overwritten; Step 3's gap scan reuses these files. Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
 
 | Rule | Detail |
 |---|---|
@@ -324,6 +324,8 @@ Fall back to GitHub MCP if unavailable. Apply these limits to the diff:
 | Priority order | Test files → UI components → feature flags / permissions → feature-related files |
 | Skip if | File diff > 500 lines (note filename was skipped) |
 | Always skip | Binary files, generated files (`*.snap`, `*.lock`, `*.min.js`, `*.gen.ts`, `*.gen.tsx`), translation files (`i18n` directories, `translations/*.json`) |
+
+**Translation scan first.** Before applying the limits above, scan the full unfiltered diff for deleted lines in `translations/*.json`. The always-skip list drops these files, so Step 3's gap scan cannot find the deletions in the filtered diff. Record each file that loses keys; it is read for removals only, never for scenario content.
 
 **Build the test coverage catalog.** For each test file found, extract: the test type (unit `*.test.ts`, integration, API integration, or e2e Cypress `*.cy.ts` / Scout), the file path, and the describe blocks and test names. Store this catalog — it will be used in Step 3 to populate automation coverage lines.
 

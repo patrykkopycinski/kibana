@@ -402,39 +402,39 @@ describe('transcriptCmd', () => {
       expect(stdout).not.toHaveBeenCalled();
     });
 
-    it('stringifies a non-Error rejection, so a failure is never reported as "[object Object]"', async () => {
-      getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
-        // A rejected promise with a non-Error reason, as a transport without an Error class yields.
-        if (experimentId === 'exp-b') return Promise.reject('plain failure');
-        return storedDetails(`answer from ${experimentId}`);
+    it('names the failure first in read order, not the one that settled first or last', async () => {
+      // Two degraded failures whose settle order is the reverse of their read order: the read
+      // that is LAST in the list (exp-b ex-2) fails at once, the one that is FIRST (exp-a ex-1)
+      // fails only once the earlier reads have settled. The warning must name the first in read
+      // order, whichever way round they settled. Both are degraded kinds (a 404 and a 422); a
+      // failure with no status, a 401, a 5xx or a 429 that outlasts its retry ends the command.
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
       });
-
-      await run(['exp-a', 'exp-b']);
-
-      expect(progressLines()).toContain(
-        warnLine(
-          'Could not read stored output for 2 repetition(s) (first failure: plain failure); falling back to traces.'
-        )
-      );
-    });
-
-    it('names the first detail failure in read order when several reads fail differently', async () => {
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
-          // Two degraded failures of different kinds, at two positions: a 404 on the first
-          // experiment, a non-Error rejection on the second. The first failure in read order is
-          // the 404, whichever settled first. (A 429 that stays is fatal and has its own test; a
-          // 429 that clears on retry is no failure at all, so it cannot stand in for one here.)
-          if (exampleId !== 'ex-2') return storedDetails(`answer from ${experimentId}`);
-          if (experimentId === 'exp-a') {
+          if (exampleId === 'ex-1' && experimentId === 'exp-a') {
+            await firstHeld;
             throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
           }
-          return Promise.reject('plain failure');
+          if (exampleId === 'ex-2' && experimentId === 'exp-b') {
+            throw Object.assign(new Error('Unprocessable Entity'), { response: { status: 422 } });
+          }
+          return storedDetails(`answer from ${experimentId}`);
         }
       );
 
-      await run(['exp-a', 'exp-b']);
+      const done = Promise.resolve(run(['exp-a', 'exp-b'])).then(
+        () => undefined,
+        (error: Error) => error
+      );
+      // Let every read that can settle do so: only the held 404 is still pending.
+      await Promise.resolve();
+      releaseFirst();
+      const failure = await done;
 
+      expect(failure).toBeUndefined();
       expect(progressLines()).toContain(
         warnLine(
           'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
@@ -500,6 +500,30 @@ describe('transcriptCmd', () => {
         expect(fetchDatasetById).not.toHaveBeenCalled();
         expect(stdout).not.toHaveBeenCalled();
         expect(process.exitCode).toBeUndefined();
+      });
+
+      it('fails on a rejection that is not an Error, naming it rather than "[object Object]"', async () => {
+        // Nothing in the client rejects with a non-Error, but a rejection with no status and no
+        // Error shape is the least understood failure there is: it ends the command like any
+        // other read with no HTTP status, and the message still says what it was.
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2' && experimentId === 'exp-b') {
+              return Promise.reject('plain failure');
+            }
+            if (exampleId === 'ex-2') return Promise.reject({ code: 'no_error_class' });
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('stored output for exp-a example ex-2 repetition 0');
+        expect(message).toContain('(no HTTP status: [object Object])');
+        expect(message).toContain('2 of 4 stored output read(s) failed');
+        expect(message).not.toContain('undefined');
+        expect(getTrace).not.toHaveBeenCalled();
+        expect(stdout).not.toHaveBeenCalled();
       });
 
       it('fails on a 500 reading a trace', async () => {
@@ -790,15 +814,13 @@ describe('transcriptCmd', () => {
       expect(stdout).not.toHaveBeenCalled();
     });
 
-    it('stringifies a non-Error dataset failure', async () => {
+    it('fails on a dataset rejection that is not an Error, as one with no HTTP status', async () => {
       fetchDatasetById.mockRejectedValue('plain failure');
 
-      await run(['exp-a', 'exp-b']);
+      const message = await failureOf(['exp-a', 'exp-b']);
 
-      expect(progressLines()).toContain(
-        warnLine('Could not read dataset ds-1 (plain failure); its expected answers are omitted.')
-      );
-      expect(stdout).toHaveBeenCalledTimes(1);
+      expect(message).toContain('dataset ds-1 (no HTTP status: plain failure)');
+      expect(stdout).not.toHaveBeenCalled();
     });
 
     it('still warns and omits expected answers on a client error reading the dataset', async () => {

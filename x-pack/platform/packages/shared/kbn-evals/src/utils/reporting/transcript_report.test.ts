@@ -33,6 +33,8 @@ const createScore = ({
   evaluator = 'Factuality',
   traceId,
   datasetId = 'ds-1',
+  datasetName = 'Alert triage',
+  modelId = 'model-x',
   direction,
   kind,
 }: {
@@ -43,6 +45,8 @@ const createScore = ({
   evaluator?: string;
   traceId?: string | null;
   datasetId?: string;
+  datasetName?: string;
+  modelId?: string;
   direction?: 'maximize' | 'minimize' | 'neutral';
   kind?: 'llm' | 'code';
 }): EvaluationScoreDocument => ({
@@ -52,12 +56,12 @@ const createScore = ({
     id: exampleId,
     index: Number(exampleId.replace(/\D/g, '')) || 0,
     input: { question: `preview of ${exampleId}` },
-    dataset: { id: datasetId, name: 'Alert triage' },
+    dataset: { id: datasetId, name: datasetName },
   },
   task: {
     trace_id: traceId,
     repetition_index: repetitionIndex,
-    model: { id: 'model-x', family: 'x', provider: 'p' },
+    model: { id: modelId, family: 'x', provider: 'p' },
   },
   evaluator: {
     name: evaluator,
@@ -1391,38 +1395,70 @@ describe('transcript report', () => {
   });
 
   describe('html', () => {
-    it('escapes model text, questions and ids', () => {
-      const hostile = '<script>alert("x")</script> & \'quote\'';
+    it('escapes model text, questions, ids and every other field it renders', () => {
+      // Each field carries its own marker so that one unescaped site fails its own assertion and
+      // no other. The model's reply differs from the question: the answer helper treats a last
+      // message equal to the question as no reply, which would leave the answer cell untested.
+      const hostile = (marker: string) => `<b data-x="${marker}">&'${marker}'</b>`;
+      const escaped = (marker: string) =>
+        `&lt;b data-x=&quot;${marker}&quot;&gt;&amp;&#39;${marker}&#39;&lt;/b&gt;`;
+      const id = `exp-<${hostile('id')}>`;
+      const evaluator = `Fact<${hostile('evaluator')}>`;
+      type ScoreInput = Parameters<typeof createScore>[0];
+      const createScoreWith = (
+        overrides: Omit<ScoreInput, 'experimentId' | 'evaluator' | 'modelId' | 'datasetName'>
+      ) =>
+        createScore({
+          experimentId: id,
+          evaluator,
+          modelId: hostile('model'),
+          datasetName: hostile('dataset'),
+          ...overrides,
+        });
       const hydration = createHydration({
         details: new Map([
           [
-            detailKey('exp-<a>', 'ex-1'),
-            { input: { question: hostile }, output: { messages: [{ message: hostile }] } },
+            detailKey(id, 'ex-1'),
+            {
+              input: { question: hostile('question') },
+              output: {
+                steps: [{ type: 'tool_call', tool_id: hostile('tool') }],
+                messages: [{ message: hostile('question') }, { message: hostile('answer') }],
+              },
+            },
           ],
         ]),
-        expected: new Map([[exampleKey('ds-1', 'ex-1'), { expected: hostile }]]),
+        expected: new Map([[exampleKey('ds-1', 'ex-1'), { expected: hostile('expected') }]]),
       });
 
       const html = renderTranscriptHtml(
         buildTranscriptReport({
           droppedExamples: 0,
           experiments: [
-            experiment('exp-<a>', [
-              createScore({ experimentId: 'exp-<a>', exampleId: 'ex-1', score: 1 }),
+            experiment(id, [
+              createScoreWith({ exampleId: 'ex-1', score: 1 }),
+              createScoreWith({ exampleId: 'ex-1', score: 1, repetitionIndex: 1 }),
             ]),
           ],
           hydration,
+          sortEvaluator: evaluator,
         })
       );
 
-      expect(html).not.toContain('<script>');
-      expect(html).not.toContain('exp-<a>');
-      expect(html).toContain(
-        '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39;'
-      );
-      expect(html).toContain('exp-&lt;a&gt;');
+      for (const marker of [
+        'answer',
+        'tool',
+        'model',
+        'question',
+        'expected',
+        'id',
+        'dataset',
+        'evaluator',
+      ]) {
+        expect(html).toContain(escaped(marker));
+        expect(html).not.toContain(hostile(marker));
+      }
     });
-
     it('renders "no run" for an experiment that lacks the repetition', () => {
       const html = renderTranscriptHtml(
         buildTranscriptReport({

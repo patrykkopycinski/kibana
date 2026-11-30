@@ -579,6 +579,7 @@ describe('transcriptCmd', () => {
       it.each([
         ['undefined', undefined],
         ['a symbol', Symbol('no error class')],
+        ['a function', () => undefined],
       ])('fails on a rejection that is %s, as one with no HTTP status', async (_label, value) => {
         // isRetryable runs before the failure is classified and turns the rejection into a
         // message: a value JSON cannot describe must not surface as its own TypeError there.

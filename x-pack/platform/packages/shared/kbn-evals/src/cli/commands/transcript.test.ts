@@ -403,14 +403,17 @@ describe('transcriptCmd', () => {
     });
 
     it('names the failure first in read order, not the one that settled first or last', async () => {
-      // Three degraded failures with different statuses, made to settle in an order that shares no
-      // end with their read order. Reads are entered in read order, one experiment at a time; the
-      // first two failing reads are held open, and the third fails at once and settles first. The
-      // first is then released and settles second, and the second is released last and settles
-      // third. Read order: 404, 418, 422. Settle order: 422, 404, 418. So "first settled" names
-      // 422 and "last settled" names 418; only "first in read order" names 404. All three are
-      // degraded kinds; a failure with no status, a 401, a 5xx or a 429 that outlasts its retry
-      // ends the command instead.
+      // Three degraded failures, made to settle in an order that shares no end with their read
+      // order. A 404 is the only failure that degrades a stored-output read, so all three carry
+      // it, and each has a message of its own. Reads are entered in read order, one experiment at
+      // a time; the first two failing reads are held open, and the third fails at once and settles
+      // first. The first is then released and settles second, and the second is released last and
+      // settles third. Read order: first, second, third. Settle order: third, first, second. So
+      // "first settled" names the third and "last settled" names the second; only "first in read
+      // order" names the first. A failure with no status, any other client error, a 5xx or a 429
+      // that outlasts its retry ends the command instead.
+      // The settle order is asserted below as observed, so it does not rest on the concurrency
+      // limit: entering the third read while two are held needs at least three at a time.
       // A held read: resolves `entered` when the read starts, then waits for `release()`.
       const hold = () => {
         let release!: () => void;
@@ -425,21 +428,28 @@ describe('transcriptCmd', () => {
       };
       const firstHeld = hold();
       const lastHeld = hold();
+      const settled: string[] = [];
+      const notFound = (what: string) =>
+        Object.assign(new Error(`${what} output is missing`), { response: { status: 404 } });
+      const settle = (order: string, error: Error): never => {
+        settled.push(order);
+        throw error;
+      };
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
           const key = `${experimentId}/${exampleId}`;
           if (key === 'exp-a/ex-1') {
             firstHeld.markEntered();
             await firstHeld.gate;
-            throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
+            return settle('first', notFound('first'));
           }
           if (key === 'exp-a/ex-2') {
             lastHeld.markEntered();
             await lastHeld.gate;
-            throw Object.assign(new Error("I'm a teapot"), { response: { status: 418 } });
+            return settle('second', notFound('second'));
           }
           if (key === 'exp-b/ex-1') {
-            throw Object.assign(new Error('Unprocessable Entity'), { response: { status: 422 } });
+            return settle('third', notFound('third'));
           }
           return storedDetails(`answer from ${experimentId}`);
         }
@@ -449,7 +459,7 @@ describe('transcriptCmd', () => {
         () => undefined,
         (error: Error) => error
       );
-      // Both held reads are entered before either is released, so the 422 has settled first.
+      // Both held reads are entered before either is released, so the third has settled first.
       await Promise.all([firstHeld.entered, lastHeld.entered]);
       // Releasing a held read lets its rejection reach the report within the microtasks of this
       // turn; a timer is not one of them, so the second release cannot overtake the first.
@@ -458,10 +468,13 @@ describe('transcriptCmd', () => {
       lastHeld.release();
       const failure = await done;
 
+      // The premise of the assertion below, checked rather than assumed: the failures reached the
+      // report in the opposite order from the one they were read in, with no shared end.
+      expect(settled).toEqual(['third', 'first', 'second']);
       expect(failure).toBeUndefined();
       expect(progressLines()).toContain(
         warnLine(
-          'Could not read stored output for 3 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+          'Could not read stored output for 3 repetition(s) (first failure: 404 first output is missing); falling back to traces.'
         )
       );
       expect(printed()).toContain('answer from exp-b');
@@ -748,6 +761,43 @@ describe('transcriptCmd', () => {
 
         expect(message).toContain(
           'stored output for exp-a example ex-3 repetition 0 (HTTP 401: Unauthorized)'
+        );
+        expect(message).toContain('4 of 6 stored output read(s) failed');
+        expect(getTrace).not.toHaveBeenCalled();
+        expect(fetchDatasetById).not.toHaveBeenCalled();
+      });
+
+      it('fails on a stored output read the server rejects, as it does on a 401, not only on a 404', async () => {
+        // Only a 404 says that this one stored output does not exist. A 400, a 422 or any other
+        // client error rejects the request itself, so it rejects every repetition the same way,
+        // and degrading it would write a report in which every cell is unavailable.
+        getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+          scores: [
+            score(experimentId, 'ex-1', 1),
+            score(experimentId, 'ex-2', 0.5),
+            score(experimentId, 'ex-3', 0.5),
+          ],
+          total: 3,
+          capped: false,
+        }));
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2') {
+              throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
+            }
+            if (exampleId === 'ex-3') {
+              throw Object.assign(new Error('Unprocessable Entity'), {
+                response: { status: 422 },
+              });
+            }
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain(
+          'stored output for exp-a example ex-3 repetition 0 (HTTP 422: Unprocessable Entity)'
         );
         expect(message).toContain('4 of 6 stored output read(s) failed');
         expect(getTrace).not.toHaveBeenCalled();

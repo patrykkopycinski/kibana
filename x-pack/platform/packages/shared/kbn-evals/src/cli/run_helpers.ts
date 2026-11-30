@@ -42,7 +42,11 @@ import { resolveScoutTarget, type ScoutTarget } from './scout_target';
 import { readCachedEisConnectors } from './eis_connectors_cache';
 import { validateSuiteVaultConfig } from '../../scripts/vault/manage_secrets';
 import { parseSpaceIds } from '../utils/space_ids';
-import { EvalsClient, EVALS_PLUGIN_DISABLED_MESSAGE } from '../utils/evals_client';
+import {
+  EvalsClient,
+  EVALS_PLUGIN_DISABLED_MESSAGE,
+  UNKNOWN_SPACE_IDS_MESSAGE_PREFIX,
+} from '../utils/evals_client';
 import { getEvaluationsKbnClient } from '../utils/evaluations_kbn_client';
 import { getConcurrencyFromEnv, parseConcurrency } from '../utils/concurrency';
 import {
@@ -269,7 +273,14 @@ export const createEvalsClientFromEnv = async (
   try {
     await evalsClient.assertSpacesExist();
   } catch (error) {
-    throw createFlagError(error instanceof Error ? error.message : String(error));
+    // Only an unknown space id is a bad flag. A failure to read the spaces at all (a refused
+    // connection, a rejected API key, a timeout) keeps its own error, as one that happens while
+    // checking the plugin does: a flag error prints the flag's help, which points at the wrong
+    // cause and drops the original error's status and stack.
+    if (error instanceof Error && error.message.startsWith(UNKNOWN_SPACE_IDS_MESSAGE_PREFIX)) {
+      throw createFlagError(error.message);
+    }
+    throw error;
   }
 
   return evalsClient;

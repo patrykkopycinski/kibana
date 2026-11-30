@@ -759,6 +759,35 @@ describe('transcript report', () => {
       expect(cell).toMatchObject({ answer: '4', answerSource: 'output' });
     });
 
+    it('falls back to the trace when the input has a question key that is blank', () => {
+      // An empty or blank string is not a question, so the input has none to compare with and its
+      // other string values are compared instead, as for an input without a question-style key.
+      for (const blank of ['', '   ']) {
+        const hydration = createHydration({
+          details: new Map([
+            [
+              detailKey('exp-a', 'ex-1'),
+              {
+                input: { alert: 'Disk is full on host-7', question: blank },
+                output: {
+                  steps: [],
+                  messages: [{ message: 'Disk is full on host-7' }],
+                },
+              },
+            ],
+          ]),
+        });
+
+        const [cell] = buildTranscriptReport({
+          droppedExamples: 0,
+          experiments: [experiment('exp-a', scores)],
+          hydration,
+        }).examples[0].repetitions[0].cells;
+
+        expect(cell?.answerSource).not.toBe('output');
+      }
+    });
+
     it('falls back to the trace when the only stored message is the input it was given', () => {
       // Not every dataset asks a question in a `question` key. When the stored input is an object
       // without one, the text the run echoed as its first message is one of the input's own string

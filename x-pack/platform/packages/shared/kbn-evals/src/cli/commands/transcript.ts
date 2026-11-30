@@ -86,15 +86,24 @@ const describeDegradedFailure = (reason: unknown): string => {
  * request, a server error, a rate limit that is still in force after the one retry, or a failure
  * with no status at all (refused connection, timeout, a response that failed validation, or a
  * rejection that is not even an Error) would otherwise yield a complete report of "unavailable"
- * cells with exit code 0. Only a 404 or another 4xx is degraded: the report still shows what it
- * could read.
+ * cells with exit code 0.
+ *
+ * Only a 404 on a read that the report is made of (a stored output or a trace) degrades it: a 404
+ * says that this one thing does not exist. Any other client error (a 400, a 422) rejects the
+ * request itself, so it rejects every repetition the same way, and degrading it would write the
+ * report the fatal path exists to prevent.
+ *
+ * A dataset read only supplies the expected answers, so any client error on it degrades the report
+ * with a warning: the answers are still the ones that were read, and the report says which
+ * expected answers it omits.
  */
-const failureClass = (reason: unknown): 'fallback' | 'fatal' => {
+const failureClass = (reason: unknown, read: 'report' | 'dataset'): 'fallback' | 'fatal' => {
   const status = failureStatus(reason);
   if (status === undefined || status === 401 || status === 403 || status === 429) {
     return 'fatal';
   }
-  return status >= 500 ? 'fatal' : 'fallback';
+  if (status >= 500) return 'fatal';
+  return read === 'dataset' || status === 404 ? 'fallback' : 'fatal';
 };
 
 /** The error thrown for a fatal read: what step failed, which request, and how many. */
@@ -126,7 +135,7 @@ const throwIfFatal = <T>(
   results.forEach((result, index) => {
     if (result.status !== 'rejected') return;
     failed++;
-    if (failureClass(result.reason) === 'fatal') {
+    if (failureClass(result.reason, 'report') === 'fatal') {
       firstFatal ??= { reason: result.reason, subject: subject(items[index]) };
     }
   });
@@ -266,8 +275,8 @@ export const transcriptCmd: Command<void> = {
       )
     );
     // A 401 or a down server on every read would render as a complete report of "unavailable"
-    // cells, so those end the command before any further read; a 404 or a 4xx degrades to the
-    // trace.
+    // cells, so those end the command before any further read, as does any other failure but a
+    // 404; a 404 degrades to the trace.
     const detailFailures = throwIfFatal(
       'stored output',
       refs,
@@ -340,7 +349,7 @@ export const transcriptCmd: Command<void> = {
       try {
         dataset = await withOneRetry(() => evalsClient.fetchDatasetById(datasetId));
       } catch (error) {
-        if (failureClass(error) === 'fatal') {
+        if (failureClass(error, 'dataset') === 'fatal') {
           throw new FatalReadError('dataset', { reason: error, subject: datasetId }, 1, 1);
         }
         progress.warning(

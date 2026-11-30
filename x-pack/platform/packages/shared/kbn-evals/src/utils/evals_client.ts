@@ -126,6 +126,9 @@ export interface BaselineExperiment {
 export const EVALS_PLUGIN_DISABLED_MESSAGE =
   'The evals API is not available on the target Kibana. Ensure xpack.evals.enabled=true and xpack.evals.mode=full are set in the Kibana configuration; runtime mode loads no evals routes.';
 
+/** How `assertSpacesExist`'s own error starts: the one failure of the space check that is a bad flag. */
+export const UNKNOWN_SPACE_IDS_MESSAGE_PREFIX = 'Unknown space id(s): ';
+
 const SPACES_URL = '/api/spaces/space';
 // Serverless turns away a public api call that doesn't say which version it
 // was written against.
@@ -646,7 +649,7 @@ export class EvalsClient {
 
     if (unknownSpaceIds.length > 0) {
       throw new Error(
-        `Unknown space id(s): ${unknownSpaceIds.join(
+        `${UNKNOWN_SPACE_IDS_MESSAGE_PREFIX}${unknownSpaceIds.join(
           ', '
         )}. --space-ids must name spaces that exist on the target Kibana.`
       );

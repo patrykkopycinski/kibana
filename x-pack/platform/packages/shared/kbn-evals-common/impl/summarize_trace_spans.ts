@@ -51,19 +51,21 @@ interface OutputMessage {
  * Concatenated text parts (whitespace-only parts kept so words stay apart) of the messages that
  * ended with `finishReason`; `text` is undefined for none or bad JSON. `matched` says whether any
  * message ended that way at all, so a stop message without text is told apart from no stop message.
+ * `unreadable` says the output could not be read at all: it is not a string, not JSON or not an
+ * array, so it cannot say whether it was such a message.
  */
 const textOfMessages = (
   raw: unknown,
   finishReason: string
-): { matched: boolean; text?: string } => {
-  if (typeof raw !== 'string') return { matched: false };
+): { matched: boolean; unreadable?: boolean; text?: string } => {
+  if (typeof raw !== 'string') return { matched: false, unreadable: true };
   let messages: unknown;
   try {
     messages = JSON.parse(raw);
   } catch {
-    return { matched: false };
+    return { matched: false, unreadable: true };
   }
-  if (!Array.isArray(messages)) return { matched: false };
+  if (!Array.isArray(messages)) return { matched: false, unreadable: true };
   const matched = (messages as OutputMessage[]).filter(
     (message) => message && typeof message === 'object' && message.finish_reason === finishReason
   );
@@ -136,9 +138,11 @@ export const summarizeTraceSpans = (
       if (isSubjectSpan(span.name)) {
         subjectChatSpans++;
         // Spans are start-ordered, so the last subject `stop` span wins. A stop span without
-        // text still is that last one: the earlier stop text was not the final answer.
+        // text still is that last one: the earlier stop text was not the final answer. A span
+        // whose output cannot be read cannot say whether it was that last one either, so it ends
+        // the earlier text the same way: that text was a draft, not an answer the trace shows.
         const final = finalTextOf(span.attributes?.['gen_ai.output.messages']);
-        if (final.matched) answer = final.text;
+        if (final.matched || final.unreadable) answer = final.text;
         const narration = narrationOf(span.attributes?.['gen_ai.output.messages']);
         if (narration !== undefined) steps.push({ type: 'reasoning', text: narration });
       }

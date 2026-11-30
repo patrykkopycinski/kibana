@@ -420,22 +420,36 @@ describe('createEvalsClientFromEnv', () => {
   });
 
   it('turns a missing space into a flag error carrying the original message', async () => {
-    assertSpacesExist.mockRejectedValue(new Error('space "nope" does not exist'));
+    assertSpacesExist.mockRejectedValue(
+      new Error(
+        'Unknown space id(s): nope. --space-ids must name spaces that exist on the target Kibana.'
+      )
+    );
 
     const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
 
     expect(isFailError(error)).toBe(true);
     expect(error.showHelp).toBe(true);
-    expect(error.message).toBe('space "nope" does not exist');
+    expect(error.message).toBe(
+      'Unknown space id(s): nope. --space-ids must name spaces that exist on the target Kibana.'
+    );
   });
 
-  it('stringifies a non-Error rejection from the space check into a flag error', async () => {
-    assertSpacesExist.mockRejectedValue('no such space');
+  it('keeps the original error when the space check fails for a reason other than an unknown space', async () => {
+    assertSpacesExist.mockRejectedValue(
+      Object.assign(new Error('other side closed'), { code: 'ECONNRESET' })
+    );
 
     const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
 
-    expect(isFailError(error)).toBe(true);
-    expect(error.message).toBe('no such space');
+    expect(isFailError(error)).toBe(false);
+    expect(error).toMatchObject({ message: 'other side closed', code: 'ECONNRESET' });
+  });
+
+  it('keeps a rejection from the space check that is not an Error as what it is', async () => {
+    assertSpacesExist.mockRejectedValue('no such space');
+
+    await expect(createEvalsClientFromEnv(log, ['nope'])).rejects.toBe('no such space');
   });
 });
 

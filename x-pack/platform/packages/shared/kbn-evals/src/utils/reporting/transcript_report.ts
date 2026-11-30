@@ -287,6 +287,13 @@ const asText = (value: unknown): string => {
 
 const QUESTION_KEYS = ['question', 'input', 'prompt', 'query'];
 
+/** The input's question when it has one that says something: a blank string is not a question. */
+const questionKeyOf = (record: Record<string, unknown>): string | undefined =>
+  QUESTION_KEYS.find((candidate) => {
+    const value = record[candidate];
+    return typeof value === 'string' && value.trim().length > 0;
+  });
+
 const questionOf = (input: unknown): string => {
   if (!input || typeof input !== 'object') return asText(input);
   const record = input as Record<string, unknown>;
@@ -298,14 +305,14 @@ const questionOf = (input: unknown): string => {
  * Whether a stored message is the text the run was given, not something the model wrote. An input
  * that asks a question in one of its keys is compared with that question alone: a reply may repeat
  * any other string it was given. An input with no such key has no question to compare with, so the
- * run echoed one of its values as given, whichever it was.
+ * run echoed one of its values as given, whichever it was. A key that is empty or blank holds no
+ * question, so it does not count.
  */
 const isEchoedInput = (message: string, input: unknown): boolean => {
   if (!input || typeof input !== 'object') return message === questionOf(input);
   const record = input as Record<string, unknown>;
-  if (QUESTION_KEYS.some((key) => typeof record[key] === 'string')) {
-    return message === questionOf(input);
-  }
+  const key = questionKeyOf(record);
+  if (key) return message === record[key];
   // `===` against a string never matches a non-string value, so no type guard is needed here.
   return Object.values(record).some((value) => value === message);
 };

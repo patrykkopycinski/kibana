@@ -134,6 +134,26 @@ describe('summarizeTraceSpans answer extraction', () => {
     expect(summary?.answer).toBeUndefined();
   });
 
+  it('leaves answer undefined when the last subject stop span is unreadable, not the earlier draft', () => {
+    // An unreadable output cannot say whether it was the final answer, so it replaces the earlier
+    // stop text with nothing: that text was a draft of a reply that the trace cannot show.
+    const draft = span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the draft')]));
+    const unreadable = ['[{"role":"assistant",', '{"not":"an array"}', '42'];
+    for (const raw of unreadable) {
+      const summary = summarizeTraceSpans(
+        trace([draft, span(`chat ${SUBJECT}`, 'b', 20, { 'gen_ai.output.messages': raw })]),
+        SUBJECT
+      );
+      expect(summary?.answer).toBeUndefined();
+    }
+    // An output that is not a string at all is unreadable the same way.
+    const summary = summarizeTraceSpans(
+      trace([draft, span(`chat ${SUBJECT}`, 'b', 20, { 'gen_ai.output.messages': 42 })]),
+      SUBJECT
+    );
+    expect(summary?.answer).toBeUndefined();
+  });
+
   it('does not fall back to helper or other-model spans when no span matches the subject', () => {
     const summary = summarizeTraceSpans(
       trace([span(`chat ${HELPER}`, 'a', 10, output('stop', [text('helper text')]))]),

@@ -312,6 +312,34 @@ describe('transcriptCmd', () => {
       ).toEqual([]);
     });
 
+    it('does not wait longer than a few seconds when the server asks for an hour', async () => {
+      jest.useFakeTimers();
+      let failed = false;
+      getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
+        if (!failed) {
+          failed = true;
+          // A hostile or buggy server: honoured in full, this one read would hold its slot for an hour.
+          throw Object.assign(new Error('Too Many Requests, retry after 3600 seconds'), {
+            response: { status: 429 },
+          });
+        }
+        return storedDetails(`answer from ${experimentId}`);
+      });
+
+      const done = run(['exp-a', 'exp-b']);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
+      // Still waiting at the default delay; retried by the 5-second ceiling; not still waiting at 6.
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
+      await jest.advanceTimersByTimeAsync(1000);
+      await done;
+      expect(getExperimentExampleDetails).toHaveBeenCalledTimes(5);
+      expect(
+        progressLines().filter((line) => line.includes('Could not read stored output'))
+      ).toEqual([]);
+    });
+
     it('does not retry a deterministic failure', async () => {
       getExperimentExampleDetails.mockImplementation(async (experimentId: string) => {
         if (experimentId === 'exp-a') {
@@ -390,13 +418,17 @@ describe('transcriptCmd', () => {
       );
     });
 
-    it('names the first detail failure when several reads fail differently', async () => {
+    it('names the first detail failure in read order when several reads fail differently', async () => {
       jest.useFakeTimers();
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
-          if (exampleId === 'ex-2')
+          // Two different failures at two positions: a 429 on the first experiment, a 404 on the
+          // second. A 429 is retried once after a delay, which is why the timers advance first.
+          if (exampleId !== 'ex-2') return storedDetails(`answer from ${experimentId}`);
+          if (experimentId === 'exp-a') {
             throw Object.assign(new Error('rate limited'), { response: { status: 429 } });
-          return storedDetails(`answer from ${experimentId}`);
+          }
+          throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
         }
       );
 
@@ -404,6 +436,7 @@ describe('transcriptCmd', () => {
       await jest.advanceTimersByTimeAsync(1000);
       await done;
 
+      // The first failure in read order is the 429, not the 404 that failed later in the list.
       expect(progressLines()).toContain(
         warnLine(
           'Could not read stored output for 2 repetition(s) (first failure: 429 rate limited); falling back to traces.'
@@ -485,6 +518,31 @@ describe('transcriptCmd', () => {
 
         expect(message).toContain('trace trace-a (HTTP 500');
         expect(message).toContain('1 of 1 trace read(s) failed');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a stored output read whose response failed validation, as one with no HTTP status', async () => {
+        // A response the schema rejects arrives as an Error with no status: the command cannot
+        // tell a malformed body from a refused connection, so it stops rather than report every
+        // cell as "unavailable". The mock throws exactly what the client would.
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2') {
+              throw Object.assign(new Error('Invalid input: expected string, received number'), {
+                name: 'ZodError',
+              });
+            }
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('stored output');
+        expect(message).toContain('no HTTP status');
+        expect(message).toContain('expected string, received number');
+        expect(message).toContain('2 of 4 stored output read(s) failed');
+        expect(getTrace).not.toHaveBeenCalled();
         expect(stdout).not.toHaveBeenCalled();
       });
 

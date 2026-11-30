@@ -255,7 +255,18 @@ describe('compareCmd', () => {
 
   it('writes the regression gate verdict to stderr and to --verdict-output', async () => {
     const writeFileSync = jest.spyOn(Fs, 'writeFileSync').mockImplementation(() => undefined);
-    clientWith({ findLatestExperimentForBuild: jest.fn(async () => freshBaseline) });
+    // Every positional resolves to its own experiment, so the gate compares two different ones.
+    // The baseline's lookup is also where its age comes from, so it carries a fresh timestamp.
+    clientWith({
+      findLatestExperimentForBuild: jest.fn(async ({ baseExecutionId }) => ({
+        executionId: baseExecutionId.includes('::')
+          ? baseExecutionId
+          : `${baseExecutionId}::suite::model-x`,
+        timestamp: freshBaseline.timestamp,
+        gitCommitSha: null,
+        gitBranch: 'main',
+      })),
+    });
 
     await run([
       'exp-target',
@@ -276,6 +287,10 @@ describe('compareCmd', () => {
       'verdict.json',
     ]);
 
+    expect(getExperimentScores.mock.calls.map((call) => call[0])).toEqual([
+      'exp-target::suite::model-x',
+      'exp-baseline::suite::model-x',
+    ]);
     // Two paired examples are below the gate's minimum, which it reports as inconclusive.
     expect(progressLines()).toContain(
       infoLine('Regression gate: inconclusive (only 2 paired examples)')
@@ -284,6 +299,7 @@ describe('compareCmd', () => {
       state: 'inconclusive',
       summary: 'only 2 paired examples',
     });
+    expect(stdout).not.toHaveBeenCalledWith(expect.stringContaining('Regression gate'));
   });
 
   it('warns about the slices left out of a median comparison', async () => {

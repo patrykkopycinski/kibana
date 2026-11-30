@@ -308,7 +308,10 @@ export class EvalsClient {
     }
   }
 
-  /** Like `getExperimentScores`, but throws on failure and flags a read that reached `MAX_SCORES_PER_QUERY`. */
+  /**
+   * Like `getExperimentScores`, but throws on failure and flags a read that exceeded
+   * `MAX_SCORES_PER_QUERY`, meaning score documents exist that this read did not return.
+   */
   async getExperimentScoresWithTotal(
     experimentId: string,
     options?: GetExperimentFilters
@@ -324,7 +327,8 @@ export class EvalsClient {
     const { scores, total } = GetEvaluationExperimentScoresResponse.parse(
       getResponseData(response)
     );
-    return { scores, total, capped: Math.max(total, scores.length) >= MAX_SCORES_PER_QUERY };
+    // `>` and not `>=`: a result of exactly the cap is complete, so nothing is missing from it.
+    return { scores, total, capped: Math.max(total, scores.length) > MAX_SCORES_PER_QUERY };
   }
 
   async getTrace(traceId: string): Promise<GetTraceResponse> {

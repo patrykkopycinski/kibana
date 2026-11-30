@@ -34,6 +34,8 @@ import {
 
 const FETCH_CONCURRENCY = 4;
 const RETRY_DELAY_MS = 1000;
+/** The longest a retry waits when the server asked for more: a read must not stall the phase. */
+const MAX_RETRY_AFTER_MS = 5000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -118,7 +120,7 @@ const withOneRetry = async <T>(task: () => Promise<T>): Promise<T> => {
     // 404s and parse failures are deterministic: retrying only delays the same failure.
     const { retry, retryAfterMs } = isRetryable(error);
     if (!retry) throw error;
-    await sleep(retryAfterMs ?? RETRY_DELAY_MS);
+    await sleep(Math.min(retryAfterMs ?? RETRY_DELAY_MS, MAX_RETRY_AFTER_MS));
     return task();
   }
 };

@@ -11,7 +11,7 @@ import type { Command } from '@kbn/dev-cli-runner';
 import pLimit from 'p-limit';
 import { summarizeTraceSpans } from '@kbn/evals-common';
 import type { TraceSummary } from '@kbn/evals-common';
-import { isRetryable } from '../../utils/retry_utils';
+import { getStatusCode, isRetryable } from '../../utils/retry_utils';
 import { getSpaceIdsFromEnv } from '../../utils/space_ids';
 import { createEvalsClientFromEnv, createStderrLog, readSpaceIdsFlag } from '../run_helpers';
 import type {
@@ -40,19 +40,34 @@ const MAX_RETRY_AFTER_MS = 5000;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * HTTP status of a rejected request: the `response.status` shape the evals client's errors carry,
- * or the top-level `status` of a `KbnClientRequesterError`. `undefined` when no response arrived.
+ * HTTP status of a failed request, read from the same properties as the retry helper and the evals
+ * client (`status`, `statusCode`, `response.status`, `meta.status`), so the command classifies a
+ * 404 where the client looks for one. `undefined` when no response arrived. A rejection that is not
+ * an Error has no status whatever it carries: nothing can vouch for where that number came from.
  */
-const failureStatus = (reason: unknown): number | undefined => {
-  const error = reason as { response?: { status?: number }; status?: number } | undefined;
-  return error?.response?.status ?? error?.status;
+const failureStatus = (reason: unknown): number | undefined =>
+  reason instanceof Error ? getStatusCode(reason) : undefined;
+
+/**
+ * What a failed request said, as one line: an Error by its message, anything else by its JSON
+ * where that is possible, so a rejected object is named rather than rendered as "[object Object]".
+ */
+const failureMessage = (reason: unknown): string => {
+  if (reason instanceof Error) return reason.message;
+  if (typeof reason === 'object' && reason !== null) {
+    try {
+      return JSON.stringify(reason) ?? String(reason);
+    } catch {
+      return String(reason);
+    }
+  }
+  return String(reason);
 };
 
-/** Status and message of a rejected request, so a 401 or 500 is not mistaken for a 404. */
+/** Status and message of a failed request, so a 401 or 500 is not mistaken for a 404. */
 const describeFailure = (reason: unknown): string => {
-  const message = reason instanceof Error ? reason.message : String(reason);
   const status = failureStatus(reason);
-  return status ? `${status} ${message}` : message;
+  return status ? `${status} ${failureMessage(reason)}` : failureMessage(reason);
 };
 
 /**
@@ -64,7 +79,7 @@ const describeFailure = (reason: unknown): string => {
  * could read.
  */
 const failureClass = (reason: unknown): 'fallback' | 'fatal' => {
-  const status = reason instanceof Error ? failureStatus(reason) : undefined;
+  const status = failureStatus(reason);
   if (status === undefined || status === 401 || status === 403 || status === 429) {
     return 'fatal';
   }

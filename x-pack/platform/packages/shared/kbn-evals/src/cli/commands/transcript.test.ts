@@ -409,12 +409,18 @@ describe('transcriptCmd', () => {
       // order, whichever way round they settled. Both are degraded kinds (a 404 and a 422); a
       // failure with no status, a 401, a 5xx or a 429 that outlasts its retry ends the command.
       let releaseFirst!: () => void;
+      let markHeldEntered!: () => void;
+      // Resolves once the held read has been entered, so the test releases it only then.
+      const heldEntered = new Promise<void>((resolve) => {
+        markHeldEntered = resolve;
+      });
       const firstHeld = new Promise<void>((resolve) => {
         releaseFirst = resolve;
       });
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
           if (exampleId === 'ex-1' && experimentId === 'exp-a') {
+            markHeldEntered();
             await firstHeld;
             throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
           }
@@ -429,8 +435,10 @@ describe('transcriptCmd', () => {
         () => undefined,
         (error: Error) => error
       );
-      // Let every read that can settle do so: only the held 404 is still pending.
-      await Promise.resolve();
+      // The held 404 is entered only after every other read has started; the 422 was thrown on
+      // entry and has settled by now. Releasing the hold is what makes the first read in order
+      // settle, so it settles last by construction and not by an accident of queue order.
+      await heldEntered;
       releaseFirst();
       const failure = await done;
 
@@ -463,6 +471,28 @@ describe('transcriptCmd', () => {
       );
       expect(stdout).toHaveBeenCalledTimes(1);
       expect(printed()).toContain('answer from exp-a');
+    });
+
+    it('falls back to traces for a 404 that the client reports as statusCode, as for any other 404', async () => {
+      // The retry helper and the evals client read the status from `statusCode` too; the command
+      // classifies it the same way, so a missing stored output stays a degraded cell.
+      getExperimentExampleDetails.mockImplementation(
+        async (experimentId: string, _datasetId: string, exampleId: string) => {
+          if (exampleId === 'ex-1') {
+            throw Object.assign(new Error('Not Found'), { statusCode: 404 });
+          }
+          return storedDetails(`answer from ${experimentId}`);
+        }
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+        )
+      );
+      expect(stdout).toHaveBeenCalledTimes(1);
     });
 
     describe('fatal read failures', () => {
@@ -502,7 +532,7 @@ describe('transcriptCmd', () => {
         expect(process.exitCode).toBeUndefined();
       });
 
-      it('fails on a rejection that is not an Error, naming it rather than "[object Object]"', async () => {
+      it('fails on a rejection that is not an Error, naming what it was', async () => {
         // Nothing in the client rejects with a non-Error, but a rejection with no status and no
         // Error shape is the least understood failure there is: it ends the command like any
         // other read with no HTTP status, and the message still says what it was.
@@ -519,10 +549,54 @@ describe('transcriptCmd', () => {
         const message = await failureOf(['exp-a', 'exp-b']);
 
         expect(message).toContain('stored output for exp-a example ex-2 repetition 0');
-        expect(message).toContain('(no HTTP status: [object Object])');
+        expect(message).toContain('(no HTTP status: {"code":"no_error_class"})');
+        expect(message).not.toContain('[object Object]');
         expect(message).toContain('2 of 4 stored output read(s) failed');
         expect(message).not.toContain('undefined');
         expect(getTrace).not.toHaveBeenCalled();
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a rejection that is not an Error even when it carries an HTTP status', async () => {
+        // The status reader looks at four properties. A rejected object with one of them is still
+        // not an error anyone constructed: nothing vouches for that number, so it is no status.
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2' && experimentId === 'exp-b') {
+              return Promise.reject({ response: { status: 404 } });
+            }
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('stored output for exp-b example ex-2 repetition 0');
+        expect(message).toContain('(no HTTP status: {"response":{"status":404}})');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['undefined', undefined],
+        ['a symbol', Symbol('no error class')],
+      ])('fails on a rejection that is %s, as one with no HTTP status', async (_label, value) => {
+        // isRetryable runs before the failure is classified and turns the rejection into a
+        // message: a value JSON cannot describe must not surface as its own TypeError there.
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2' && experimentId === 'exp-b') return Promise.reject(value);
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toBe(
+          'Could not read stored output for exp-b example ex-2 repetition 0 ' +
+            `(no HTTP status: ${String(
+              value
+            )}). 1 of 4 stored output read(s) failed; no report was written.`
+        );
         expect(stdout).not.toHaveBeenCalled();
       });
 

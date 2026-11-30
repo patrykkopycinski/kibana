@@ -8,6 +8,7 @@
 import Fs from 'fs';
 import Os from 'os';
 import Path from 'path';
+import { isFailError } from '@kbn/dev-cli-errors';
 import { FlagsReader, getFlags } from '@kbn/dev-cli-runner';
 import { ToolingLog } from '@kbn/tooling-log';
 import {
@@ -389,6 +390,8 @@ describe('createEvalsClientFromEnv', () => {
 
     const error = await createEvalsClientFromEnv(log, undefined).catch((e) => e);
 
+    expect(isFailError(error)).toBe(true);
+    expect(error.showHelp).toBe(true);
     expect(error.message).toContain(EVALS_PLUGIN_DISABLED_MESSAGE);
     expect(error.message).toContain('Set EVAL_KBN_URL to a Kibana instance');
     expect(error.message).toContain('Set EVAL_KBN_API_KEY');
@@ -419,15 +422,20 @@ describe('createEvalsClientFromEnv', () => {
   it('turns a missing space into a flag error carrying the original message', async () => {
     assertSpacesExist.mockRejectedValue(new Error('space "nope" does not exist'));
 
-    await expect(createEvalsClientFromEnv(log, ['nope'])).rejects.toThrow(
-      'space "nope" does not exist'
-    );
+    const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
+
+    expect(isFailError(error)).toBe(true);
+    expect(error.showHelp).toBe(true);
+    expect(error.message).toBe('space "nope" does not exist');
   });
 
-  it('stringifies a non-Error rejection from the space check', async () => {
+  it('stringifies a non-Error rejection from the space check into a flag error', async () => {
     assertSpacesExist.mockRejectedValue('no such space');
 
-    await expect(createEvalsClientFromEnv(log, ['nope'])).rejects.toThrow('no such space');
+    const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
+
+    expect(isFailError(error)).toBe(true);
+    expect(error.message).toBe('no such space');
   });
 });
 

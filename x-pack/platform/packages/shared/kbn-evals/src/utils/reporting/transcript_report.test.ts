@@ -176,7 +176,7 @@ describe('transcript report', () => {
       );
     });
 
-    it('keeps the datasets in common even when each experiment has an example the other lacks', () => {
+    it('keeps only the examples both experiments scored when each has examples the other lacks', () => {
       const a = experiment('exp-a', [
         createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
         createScore({ experimentId: 'exp-a', exampleId: 'ex-2', score: 1 }),
@@ -187,13 +187,45 @@ describe('transcript report', () => {
       ]);
 
       const { experiments, droppedExamples } = filterToOverlappingExamples([a, b]);
-      const { examples } = buildTranscriptReport({
+      const report = buildTranscriptReport({
         experiments,
         droppedExamples,
         hydration: createHydration(),
       });
 
-      expect(examples.map((example) => example.exampleId)).toEqual(['ex-2']);
+      expect(report.examples.map((example) => example.exampleId)).toEqual(['ex-2']);
+      expect(droppedExamples).toBe(2);
+      expect(report.warnings).toContain(
+        '2 example(s) were not scored by every experiment and are left out.'
+      );
+    });
+
+    it('keeps only the examples every experiment scored, within a dataset the experiments share', () => {
+      // exp-a's ds-only-a/ex-1 and exp-b's ds-only-b/ex-1 share an example id but not a dataset, so
+      // neither is common; only ds-shared/ex-1, scored by both, is kept.
+      const a = experiment('exp-a', [
+        createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1, datasetId: 'ds-shared' }),
+        createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1, datasetId: 'ds-only-a' }),
+      ]);
+      const b = experiment('exp-b', [
+        createScore({ experimentId: 'exp-b', exampleId: 'ex-1', score: 1, datasetId: 'ds-shared' }),
+        createScore({ experimentId: 'exp-b', exampleId: 'ex-1', score: 1, datasetId: 'ds-only-b' }),
+      ]);
+
+      const { experiments, droppedExamples } = filterToOverlappingExamples([a, b]);
+      const report = buildTranscriptReport({
+        experiments,
+        droppedExamples,
+        hydration: createHydration(),
+      });
+
+      expect(report.examples.map(({ datasetId, exampleId }) => [datasetId, exampleId])).toEqual([
+        ['ds-shared', 'ex-1'],
+      ]);
+      expect(droppedExamples).toBe(2);
+      expect(report.warnings).toContain(
+        '2 example(s) were not scored by every experiment and are left out.'
+      );
     });
 
     it('throws when no example is scored by every experiment', () => {
@@ -568,6 +600,46 @@ describe('transcript report', () => {
       expect(renderTranscriptMarkdown(report)).toContain('1 example(s), in dataset order.');
       expect(renderTranscriptMarkdown(report)).not.toContain('sorted by the largest');
       expect(renderTranscriptHtml(report)).not.toContain('sorted by the largest');
+    });
+
+    it('keeps the requested evaluator and says once that nothing is sorted when no evaluator has gap coverage', () => {
+      // Factuality is scored by exp-a only and Relevance (a judge, so the higher-ranked fallback)
+      // by exp-b only: neither can sort anything, so there is no evaluator to fall back to and no
+      // "instead" to report, even though Relevance would otherwise outrank Factuality.
+      const a = experiment('exp-a', [
+        createScore({
+          experimentId: 'exp-a',
+          exampleId: 'ex-1',
+          score: 1,
+          evaluator: 'Factuality',
+        }),
+      ]);
+      const b = experiment('exp-b', [
+        createScore({
+          experimentId: 'exp-b',
+          exampleId: 'ex-1',
+          score: 0,
+          evaluator: 'Relevance',
+          direction: 'maximize',
+          kind: 'llm',
+        }),
+      ]);
+
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [a, b],
+        hydration: createHydration(),
+      });
+
+      expect(report.sortEvaluator).toBe('Factuality');
+      expect(report.sorted).toBe(false);
+      const sortWarnings = report.warnings.filter((warning) => /sort/i.test(warning));
+      expect(sortWarnings).toEqual([
+        'No example has a "Factuality" score in two or more experiments, so examples are not sorted by score gap.',
+      ]);
+      expect(
+        report.warnings.some((warning) => warning.includes('sorted by "Relevance" instead'))
+      ).toBe(false);
     });
 
     it('puts the examples without a gap after the ones with a gap, in dataset order', () => {

@@ -398,8 +398,9 @@ const sortTier = ({ isHigherBetter, isLlm, isUnitRange }: SortCandidate): number
 
 /**
  * The requested sort evaluator when some example has a score from 2+ experiments, otherwise the
- * best fallback: any evaluator with gap coverage first, then `sortTier`, then most examples with
- * gap coverage, then name.
+ * best fallback that has such coverage: `sortTier` first, then most examples with gap coverage,
+ * then name. When no evaluator has gap coverage there is nothing to fall back to, so the
+ * requested one is kept and the caller's "not sorted by score gap" warning says so.
  */
 const resolveSortEvaluator = (
   experiments: TranscriptExperiment[],
@@ -431,7 +432,7 @@ const resolveSortEvaluator = (
     return { sortEvaluator: requested };
   }
   const available = [...candidates.keys()].sort((a, b) => a.localeCompare(b));
-  const fallbackName = [...candidates.entries()]
+  const [fallback] = [...candidates.entries()]
     .map(([name, candidate]) => ({ name, candidate, coverage: gapCoverage(candidate) }))
     .sort(
       (a, b) =>
@@ -439,19 +440,19 @@ const resolveSortEvaluator = (
         sortTier(a.candidate) - sortTier(b.candidate) ||
         b.coverage - a.coverage ||
         a.name.localeCompare(b.name)
-    )[0].name;
-  // When the requested evaluator is the only candidate worth sorting by there is no fallback to
-  // report; the caller's "no example has a score in two or more experiments" warning covers it.
-  if (fallbackName === requested) {
+    );
+  // A fallback without gap coverage would sort nothing, so it is no fallback: the caller's "no
+  // example has a score in two or more experiments" warning covers the requested evaluator.
+  if (fallback.coverage === 0 || fallback.name === requested) {
     return { sortEvaluator: requested };
   }
   return {
-    sortEvaluator: fallbackName,
+    sortEvaluator: fallback.name,
     warning: `Sort evaluator "${requested}" ${
       requestedCandidate && requestedCandidate.scoredBy.size > 0
         ? 'has no example scored by 2+ experiments'
         : 'has no scores in these experiments'
-    }; sorted by "${fallbackName}" instead (available: ${available.join(', ')}).`,
+    }; sorted by "${fallback.name}" instead (available: ${available.join(', ')}).`,
   };
 };
 

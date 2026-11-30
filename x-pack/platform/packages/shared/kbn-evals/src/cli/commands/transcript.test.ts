@@ -67,6 +67,16 @@ describe('transcriptCmd', () => {
     return transcriptCmd.run({ log, flags, flagsReader } as never);
   };
 
+  /** The message `run` rejects with; the test fails if it resolves instead. */
+  const failureOf = async (argv: string[]): Promise<string> => {
+    const failure: unknown = await Promise.resolve(run(argv)).then(
+      () => undefined,
+      (error: Error) => error
+    );
+    if (!(failure instanceof Error)) throw new Error('run resolved instead of rejecting');
+    return failure.message;
+  };
+
   const printed = () => stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
 
   // Each line the stderr log writes is `<level tag> <message>\n`, so an assertion names both.
@@ -342,7 +352,7 @@ describe('transcriptCmd', () => {
       );
     });
 
-    it('reports a failed read without an HTTP status by its message alone', async () => {
+    it('fails on a trace read that got no HTTP status, naming the message alone', async () => {
       getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
         scores: [score(experimentId, 'ex-1', 1, `trace-${experimentId}`)],
         total: 1,
@@ -353,13 +363,15 @@ describe('transcriptCmd', () => {
         throw new Error('Unexpected token < in JSON at position 0');
       });
 
-      await run(['exp-a', 'exp-b']);
+      const message = await failureOf(['exp-a', 'exp-b']);
 
-      expect(progressLines()).toContain(
-        warnLine(
-          'Could not read 2 trace(s) (first failure: Unexpected token < in JSON at position 0); they are shown as unavailable.'
-        )
+      // No status means no response was understood, which is indistinguishable from a refused
+      // connection: fatal, and the message is reported without a status prefix.
+      expect(message).toContain(
+        'trace trace-exp-a (no HTTP status: Unexpected token < in JSON at position 0)'
       );
+      expect(message).toContain('2 of 2 trace read(s) failed');
+      expect(stdout).not.toHaveBeenCalled();
     });
 
     it('stringifies a non-Error rejection, so a failure is never reported as "[object Object]"', async () => {
@@ -379,6 +391,7 @@ describe('transcriptCmd', () => {
     });
 
     it('names the first detail failure when several reads fail differently', async () => {
+      jest.useFakeTimers();
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
           if (exampleId === 'ex-2')
@@ -387,7 +400,9 @@ describe('transcriptCmd', () => {
         }
       );
 
-      await run(['exp-a', 'exp-b']);
+      const done = run(['exp-a', 'exp-b']);
+      await jest.advanceTimersByTimeAsync(1000);
+      await done;
 
       expect(progressLines()).toContain(
         warnLine(
@@ -396,6 +411,132 @@ describe('transcriptCmd', () => {
       );
       expect(printed()).toContain('answer from exp-a');
       expect(printed()).toContain('answer from exp-b');
+    });
+
+    it('still warns and falls back to traces when a detail read is a 404', async () => {
+      getExperimentExampleDetails.mockImplementation(
+        async (experimentId: string, _datasetId: string, exampleId: string) => {
+          if (exampleId === 'ex-1') {
+            throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
+          }
+          return storedDetails(`answer from ${experimentId}`);
+        }
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+        )
+      );
+      expect(stdout).toHaveBeenCalledTimes(1);
+      expect(printed()).toContain('answer from exp-a');
+    });
+
+    describe('fatal read failures', () => {
+      it('fails on a 401 reading stored output, before any trace or dataset read', async () => {
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2') {
+              throw Object.assign(new Error('Unauthorized'), { response: { status: 401 } });
+            }
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('stored output');
+        expect(message).toContain('401');
+        expect(message).toContain('exp-a example ex-2');
+        expect(message).toContain('2 of 4 stored output read(s) failed');
+        expect(getTrace).not.toHaveBeenCalled();
+        expect(fetchDatasetById).not.toHaveBeenCalled();
+        expect(stdout).not.toHaveBeenCalled();
+        expect(process.exitCode).toBeUndefined();
+      });
+
+      it('fails on a 500 reading a trace', async () => {
+        getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+          scores: [score(experimentId, 'ex-1', 1, 'trace-a')],
+          total: 1,
+          capped: false,
+        }));
+        getTrace.mockRejectedValue(
+          Object.assign(new Error('Internal Server Error'), { response: { status: 500 } })
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('trace trace-a (HTTP 500');
+        expect(message).toContain('1 of 1 trace read(s) failed');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a network failure, saying there was no HTTP status', async () => {
+        getExperimentExampleDetails.mockRejectedValue(
+          Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+        );
+
+        // A refused connection is a transient signature, so each read waits before its one retry:
+        // fake timers keep that from spending a real second.
+        jest.useFakeTimers();
+        const done = failureOf(['exp-a', 'exp-b']);
+        await jest.advanceTimersByTimeAsync(1000);
+        const message = await done;
+
+        expect(message).toContain('stored output');
+        expect(message).toContain('no HTTP status');
+        expect(message).toContain('ECONNREFUSED');
+        expect(message).toContain('4 of 4 stored output read(s) failed');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a forbidden dataset read', async () => {
+        fetchDatasetById.mockRejectedValue(
+          Object.assign(new Error('Forbidden'), { response: { status: 403 } })
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('dataset ds-1 (HTTP 403');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('names the first fatal failure over an earlier degraded one', async () => {
+        // Three examples: ex-2's 404 only degrades, ex-3's 401 ends the command. The error names
+        // the fatal one in request order, whichever settled first.
+        getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+          scores: [
+            score(experimentId, 'ex-1', 1),
+            score(experimentId, 'ex-2', 0.5),
+            score(experimentId, 'ex-3', 0.5),
+          ],
+          total: 3,
+          capped: false,
+        }));
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2') {
+              throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
+            }
+            if (exampleId === 'ex-3') {
+              throw Object.assign(new Error('Unauthorized'), { response: { status: 401 } });
+            }
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain(
+          'stored output for exp-a example ex-3 repetition 0 (HTTP 401: 401 Unauthorized)'
+        );
+        expect(message).toContain('4 of 6 stored output read(s) failed');
+        expect(getTrace).not.toHaveBeenCalled();
+        expect(fetchDatasetById).not.toHaveBeenCalled();
+      });
     });
 
     it('stores a null output when the run produced none, and still reads the question from the detail', async () => {
@@ -536,18 +677,15 @@ describe('transcriptCmd', () => {
       expect(stdout).toHaveBeenCalled();
     });
 
-    it('names the HTTP status of a dataset read that fails with a server error', async () => {
+    it('fails on a dataset read that fails with a server error, naming the status', async () => {
       fetchDatasetById.mockRejectedValue(
         Object.assign(new Error('Internal Server Error'), { response: { status: 500 } })
       );
 
-      await run(['exp-a', 'exp-b']);
+      const message = await failureOf(['exp-a', 'exp-b']);
 
-      expect(progressLines()).toContain(
-        warnLine(
-          'Could not read dataset ds-1 (500 Internal Server Error); its expected answers are omitted.'
-        )
-      );
+      expect(message).toContain('dataset ds-1 (HTTP 500: 500 Internal Server Error)');
+      expect(stdout).not.toHaveBeenCalled();
     });
 
     it('stringifies a non-Error dataset failure', async () => {
@@ -558,6 +696,36 @@ describe('transcriptCmd', () => {
       expect(progressLines()).toContain(
         warnLine('Could not read dataset ds-1 (plain failure); its expected answers are omitted.')
       );
+      expect(stdout).toHaveBeenCalledTimes(1);
+    });
+
+    it('still warns and omits expected answers on a dataset 404 or a client error', async () => {
+      fetchDatasetById.mockRejectedValue(
+        Object.assign(new Error('Unprocessable Entity'), { response: { status: 422 } })
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read dataset ds-1 (422 Unprocessable Entity); its expected answers are omitted.'
+        )
+      );
+      expect(stdout).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies the top-level status a KbnClientRequesterError carries as fatal too', async () => {
+      // The real client's error has `status` on the error itself, not under `response`.
+      const unauthorized = Object.assign(
+        new Error('[GET /api/evals/datasets/ds-1] 401 Unauthorized -- {"statusCode":401}'),
+        { status: 401 }
+      );
+      fetchDatasetById.mockRejectedValue(unauthorized);
+
+      const message = await failureOf(['exp-a', 'exp-b']);
+
+      expect(message).toContain('dataset ds-1 (HTTP 401');
+      expect(stdout).not.toHaveBeenCalled();
     });
 
     it('warns when the dataset no longer exists', async () => {

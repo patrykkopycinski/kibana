@@ -37,11 +37,74 @@ const RETRY_DELAY_MS = 1000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * HTTP status of a rejected request: the `response.status` shape the evals client's errors carry,
+ * or the top-level `status` of a `KbnClientRequesterError`. `undefined` when no response arrived.
+ */
+const failureStatus = (reason: unknown): number | undefined => {
+  const error = reason as { response?: { status?: number }; status?: number } | undefined;
+  return error?.response?.status ?? error?.status;
+};
+
 /** Status and message of a rejected request, so a 401 or 500 is not mistaken for a 404. */
 const describeFailure = (reason: unknown): string => {
   const message = reason instanceof Error ? reason.message : String(reason);
-  const status = (reason as { response?: { status?: number } } | undefined)?.response?.status;
+  const status = failureStatus(reason);
   return status ? `${status} ${message}` : message;
+};
+
+/**
+ * Whether a failed read ends the command or degrades the report. An unauthenticated or forbidden
+ * request, a server error, or an Error with no status at all (refused connection, timeout, or a
+ * response that failed validation) would otherwise yield a complete report of "unavailable" cells
+ * with exit code 0. A 404, any other 4xx, and a non-Error rejection are degraded: the report
+ * still shows what it could read.
+ */
+const failureClass = (reason: unknown): 'fallback' | 'fatal' => {
+  if (!(reason instanceof Error)) return 'fallback';
+  const status = failureStatus(reason);
+  if (status === undefined || status === 401 || status === 403 || status >= 500) return 'fatal';
+  return 'fallback';
+};
+
+/** The error thrown for a fatal read: what step failed, which request, and how many. */
+class FatalReadError extends Error {
+  constructor(
+    step: string,
+    first: { reason: unknown; subject: string },
+    failed: number,
+    total: number
+  ) {
+    const status = failureStatus(first.reason);
+    const detail = status === undefined ? 'no HTTP status' : `HTTP ${status}`;
+    super(
+      `Could not read ${step} ${first.subject} (${detail}: ${describeFailure(first.reason)}). ` +
+        `${failed} of ${total} ${step} read(s) failed; no report was written.`
+    );
+    this.name = 'FatalReadError';
+  }
+}
+
+/** Throws when any settled result is a fatal failure; names the first one in request order. */
+const throwIfFatal = <T>(
+  step: string,
+  items: T[],
+  results: Array<PromiseSettledResult<unknown>>,
+  subject: (item: T) => string
+): number => {
+  let failed = 0;
+  let firstFatal: { reason: unknown; subject: string } | undefined;
+  results.forEach((result, index) => {
+    if (result.status !== 'rejected') return;
+    failed++;
+    if (failureClass(result.reason) === 'fatal') {
+      firstFatal ??= { reason: result.reason, subject: subject(items[index]) };
+    }
+  });
+  if (firstFatal) {
+    throw new FatalReadError(step, firstFatal, failed, items.length);
+  }
+  return failed;
 };
 
 /**
@@ -173,12 +236,19 @@ export const transcriptCmd: Command<void> = {
         )
       )
     );
-    let detailFailures = 0;
+    // A 401 or a down server on every read would render as a complete report of "unavailable"
+    // cells, so those end the command before any further read; a 404 or a 4xx degrades to the
+    // trace.
+    const detailFailures = throwIfFatal(
+      'stored output',
+      refs,
+      detailResults,
+      (ref) => `for ${ref.experimentId} example ${ref.exampleId} repetition ${ref.repetitionIndex}`
+    );
     let firstDetailFailure: string | undefined;
     detailResults.forEach((result, index) => {
       const key = repetitionKey(refs[index]);
       if (result.status === 'rejected') {
-        detailFailures++;
         firstDetailFailure ??= describeFailure(result.reason);
         details.set(key, null);
         return;
@@ -208,13 +278,12 @@ export const transcriptCmd: Command<void> = {
     const traceResults = await settleAll(traceIds, (traceId) =>
       withOneRetry(() => evalsClient.getTrace(traceId))
     );
-    let traceFailures = 0;
+    const traceFailures = throwIfFatal('trace', traceIds, traceResults, (traceId) => traceId);
     let firstTraceFailure: string | undefined;
     let modelMismatches = 0;
     traceResults.forEach((result, index) => {
       const traceId = traceIds[index];
       if (result.status === 'rejected') {
-        traceFailures++;
         firstTraceFailure ??= describeFailure(result.reason);
         traces.set(traceId, null);
         return;
@@ -242,6 +311,9 @@ export const transcriptCmd: Command<void> = {
       try {
         dataset = await withOneRetry(() => evalsClient.fetchDatasetById(datasetId));
       } catch (error) {
+        if (failureClass(error) === 'fatal') {
+          throw new FatalReadError('dataset', { reason: error, subject: datasetId }, 1, 1);
+        }
         progress.warning(
           `Could not read dataset ${datasetId} (${describeFailure(
             error

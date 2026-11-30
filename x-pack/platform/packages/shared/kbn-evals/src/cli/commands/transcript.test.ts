@@ -301,13 +301,14 @@ describe('transcriptCmd', () => {
         capped: false,
       }));
       getTrace.mockImplementation(async () => {
-        throw new Error('socket hang up');
+        // Not a transient signature, so no retry wait: this test is about the message alone.
+        throw new Error('Unexpected token < in JSON at position 0');
       });
 
       await run(['exp-a', 'exp-b']);
 
       expect(log.warning).toHaveBeenCalledWith(
-        'Could not read 2 trace(s) (first failure: socket hang up); they are shown as unavailable.'
+        'Could not read 2 trace(s) (first failure: Unexpected token < in JSON at position 0); they are shown as unavailable.'
       );
     });
 

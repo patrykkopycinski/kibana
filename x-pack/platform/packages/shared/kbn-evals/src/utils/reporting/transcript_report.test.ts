@@ -863,6 +863,7 @@ describe('transcript report', () => {
       };
 
       // Later keys are ignored once an earlier one is a string, even if it is empty.
+      expect(questionFor({ question: '', prompt: 'third key' })).toBe('');
       expect(questionFor({ input: 'second key', prompt: 'third key' })).toBe('second key');
       expect(questionFor({ query: 'fourth key' })).toBe('fourth key');
       // A non-string value in an earlier key does not count.

@@ -419,27 +419,25 @@ describe('transcriptCmd', () => {
     });
 
     it('names the first detail failure in read order when several reads fail differently', async () => {
-      jest.useFakeTimers();
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
-          // Two different failures at two positions: a 429 on the first experiment, a 404 on the
-          // second. A 429 is retried once after a delay, which is why the timers advance first.
+          // Two degraded failures of different kinds, at two positions: a 404 on the first
+          // experiment, a non-Error rejection on the second. The first failure in read order is
+          // the 404, whichever settled first. (A 429 that stays is fatal and has its own test; a
+          // 429 that clears on retry is no failure at all, so it cannot stand in for one here.)
           if (exampleId !== 'ex-2') return storedDetails(`answer from ${experimentId}`);
           if (experimentId === 'exp-a') {
-            throw Object.assign(new Error('rate limited'), { response: { status: 429 } });
+            throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
           }
-          throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
+          return Promise.reject('plain failure');
         }
       );
 
-      const done = run(['exp-a', 'exp-b']);
-      await jest.advanceTimersByTimeAsync(1000);
-      await done;
+      await run(['exp-a', 'exp-b']);
 
-      // The first failure in read order is the 429, not the 404 that failed later in the list.
       expect(progressLines()).toContain(
         warnLine(
-          'Could not read stored output for 2 repetition(s) (first failure: 429 rate limited); falling back to traces.'
+          'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
         )
       );
       expect(printed()).toContain('answer from exp-a');
@@ -518,6 +516,36 @@ describe('transcriptCmd', () => {
 
         expect(message).toContain('trace trace-a (HTTP 500');
         expect(message).toContain('1 of 1 trace read(s) failed');
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a 429 that is still rate limiting after the one retry', async () => {
+        // Every read is throttled twice: the server would not serve this command at all. One 429
+        // that clears on retry is a degraded read (see the retry tests); one that persists would
+        // otherwise print a report of "unavailable" cells and exit 0, like a 401 would.
+        jest.useFakeTimers();
+        getExperimentExampleDetails.mockRejectedValue(
+          Object.assign(new Error('Too Many Requests'), { response: { status: 429 } })
+        );
+
+        // The handler is attached in the same tick the command starts, so the rejection is never
+        // pending unhandled while the fake clock advances past the retry delay.
+        const done = Promise.resolve(run(['exp-a', 'exp-b'])).then(
+          () => undefined,
+          (error: Error) => error
+        );
+        // The default retry delay, which the 429 message does not override.
+        await jest.advanceTimersByTimeAsync(1000);
+        const failure = await done;
+        if (!(failure instanceof Error)) throw new Error('run resolved instead of rejecting');
+        const message = failure.message;
+
+        expect(message).toContain('stored output');
+        expect(message).toContain('HTTP 429');
+        expect(message).toContain('4 of 4 stored output read(s) failed');
+        // Each read was retried once before the command gave up: a retry still happens first.
+        expect(getExperimentExampleDetails).toHaveBeenCalledTimes(8);
+        expect(getTrace).not.toHaveBeenCalled();
         expect(stdout).not.toHaveBeenCalled();
       });
 

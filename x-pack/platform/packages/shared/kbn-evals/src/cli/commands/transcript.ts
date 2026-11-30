@@ -57,16 +57,18 @@ const describeFailure = (reason: unknown): string => {
 
 /**
  * Whether a failed read ends the command or degrades the report. An unauthenticated or forbidden
- * request, a server error, or an Error with no status at all (refused connection, timeout, or a
- * response that failed validation) would otherwise yield a complete report of "unavailable" cells
- * with exit code 0. A 404, any other 4xx, and a non-Error rejection are degraded: the report
- * still shows what it could read.
+ * request, a server error, a rate limit that is still in force after the one retry, or an Error
+ * with no status at all (refused connection, timeout, or a response that failed validation) would
+ * otherwise yield a complete report of "unavailable" cells with exit code 0. A 404, any other
+ * 4xx, and a non-Error rejection are degraded: the report still shows what it could read.
  */
 const failureClass = (reason: unknown): 'fallback' | 'fatal' => {
   if (!(reason instanceof Error)) return 'fallback';
   const status = failureStatus(reason);
-  if (status === undefined || status === 401 || status === 403 || status >= 500) return 'fatal';
-  return 'fallback';
+  if (status === undefined || status === 401 || status === 403 || status === 429) {
+    return 'fatal';
+  }
+  return status >= 500 ? 'fatal' : 'fallback';
 };
 
 /** The error thrown for a fatal read: what step failed, which request, and how many. */

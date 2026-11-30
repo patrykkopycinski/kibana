@@ -5,6 +5,7 @@
  * 2.0.
  */
 
+import Fs from 'fs';
 import { FlagsReader, getFlags } from '@kbn/dev-cli-runner';
 import { ToolingLog } from '@kbn/tooling-log';
 import type { EvaluationScoreDocument } from '@kbn/evals-common';
@@ -165,5 +166,141 @@ describe('compareCmd', () => {
       infoLine('Built 2 pairs with repetition policy "mean" (skipped 0 unpaired, 0 null scores).'),
       warnLine('Invalid Kibana URL for compare page link.'),
     ]);
+  });
+
+  // The evals client methods the baseline and build lookups use; a method left out rejects.
+  const clientWith = (methods: Record<string, unknown>) =>
+    (createEvalsClientFromEnv as jest.Mock).mockResolvedValue({
+      getExperimentScores,
+      ...methods,
+    });
+  const freshBaseline = {
+    executionId: 'baseline-full::suite::model-x',
+    timestamp: new Date().toISOString(),
+    gitCommitSha: null,
+    gitBranch: 'main',
+  };
+
+  it('appends the markdown report to --output instead of stdout and says where', async () => {
+    const appendFileSync = jest.spyOn(Fs, 'appendFileSync').mockImplementation(() => undefined);
+
+    await run(['exp-target', 'exp-baseline', '--format', 'markdown', '--output', 'report.md']);
+
+    expect(appendFileSync.mock.calls[0][0]).toBe('report.md');
+    expect(stdout).not.toHaveBeenCalled();
+    expect(progressLines()).toContain(infoLine('Markdown report appended to report.md'));
+  });
+
+  it('resolves base build ids given with --suite and keeps an unresolvable one raw', async () => {
+    clientWith({
+      findLatestExperimentForBuild: jest.fn(async ({ baseExecutionId }) =>
+        baseExecutionId === 'bk-target' ? { executionId: 'bk-target::suite::model-x' } : undefined
+      ),
+      findLatestBaselineExperiment: jest.fn(async () => undefined),
+    });
+
+    await run(['bk-target', 'bk-baseline', '--suite', 'suite']);
+
+    expect(progressLines()).toContain(
+      infoLine('Resolved experiment bk-target → bk-target::suite::model-x')
+    );
+    expect(progressLines()).toContain(
+      warnLine('Could not resolve experiment for base ID "bk-baseline"; using raw ID.')
+    );
+    expect(getExperimentScores).toHaveBeenCalledWith(
+      'bk-target::suite::model-x',
+      expect.objectContaining({ suiteId: 'suite' })
+    );
+  });
+
+  it('resolves the PR build id and compares against the latest baseline of a branch', async () => {
+    clientWith({
+      findLatestExperimentForBuild: jest.fn(async () => ({ executionId: 'pr-1::suite::model-x' })),
+      findLatestBaselineExperiment: jest.fn(async () => freshBaseline),
+    });
+
+    await run(['pr-1', '--baseline-branch', 'main', '--suite', 'suite', '--format', 'markdown']);
+
+    expect(progressLines()).toEqual(
+      expect.arrayContaining([
+        infoLine('Resolved PR experiment: pr-1 → pr-1::suite::model-x'),
+        infoLine(
+          'Looking up latest baseline experiment for suite "suite" on branch "main" (model: model-x)...'
+        ),
+        infoLine('Found baseline experiment: baseline-full::suite::model-x'),
+      ])
+    );
+    expect(printed()).toContain('baseline-full::suite::model-x');
+  });
+
+  it('keeps an unresolvable PR build id raw and warns when the branch has no baseline', async () => {
+    clientWith({
+      findLatestExperimentForBuild: jest.fn(async () => undefined),
+      findLatestBaselineExperiment: jest.fn(async () => undefined),
+    });
+
+    await run(['pr-1', '--baseline-branch', 'main', '--suite', 'suite']);
+
+    expect(progressLines()).toEqual(
+      expect.arrayContaining([
+        warnLine('Could not resolve base ID "pr-1"; using raw ID.'),
+        infoLine('Looking up latest baseline experiment for suite "suite" on branch "main"...'),
+        warnLine(
+          'No baseline experiment found for suite suite on branch main. Nothing to compare.'
+        ),
+      ])
+    );
+    expect(getExperimentScores).not.toHaveBeenCalled();
+  });
+
+  it('writes the regression gate verdict to stderr and to --verdict-output', async () => {
+    const writeFileSync = jest.spyOn(Fs, 'writeFileSync').mockImplementation(() => undefined);
+    clientWith({ findLatestExperimentForBuild: jest.fn(async () => freshBaseline) });
+
+    await run([
+      'exp-target',
+      'exp-baseline',
+      '--suite',
+      'suite',
+      '--gate-dataset',
+      'Alert triage',
+      '--gate-evaluator',
+      'Factuality',
+      '--gate-min-drop',
+      '0.05',
+      '--gate-alpha',
+      '0.05',
+      '--gate-max-baseline-age-days',
+      '30',
+      '--verdict-output',
+      'verdict.json',
+    ]);
+
+    // Two paired examples are below the gate's minimum, which it reports as inconclusive.
+    expect(progressLines()).toContain(
+      infoLine('Regression gate: inconclusive (only 2 paired examples)')
+    );
+    expect(JSON.parse(String(writeFileSync.mock.calls[0][1]))).toEqual({
+      state: 'inconclusive',
+      summary: 'only 2 paired examples',
+    });
+  });
+
+  it('warns about the slices left out of a median comparison', async () => {
+    // Latency scores are counts, outside [0, 1]: only that slice is left out of the medians.
+    getExperimentScores.mockImplementation(async (experimentId: string) => {
+      const target = experimentId === 'exp-target';
+      const latency = target ? 12 : 9;
+      return [
+        score(experimentId, 'ex-1', target ? 0.9 : 0.4),
+        { ...score(experimentId, 'ex-1', latency), evaluator: { name: 'Latency', score: latency } },
+      ];
+    });
+
+    await run(['exp-target', 'exp-baseline', '--repetition-policy', 'median']);
+
+    expect(progressLines()).toContain(
+      warnLine('Left out of the median comparison (score outside [0, 1]): Alert triage / Latency.')
+    );
   });
 });

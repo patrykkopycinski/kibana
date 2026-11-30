@@ -308,6 +308,28 @@ describe('transcript report', () => {
       );
     });
 
+    it('claims no fallback when the requested evaluator is the only candidate', () => {
+      // Factuality is scored by one experiment only and nothing else exists: the sort resolves to
+      // Factuality itself, so there is no "instead" to report.
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+          ]),
+        ],
+        hydration: createHydration(),
+      });
+
+      expect(report.sortEvaluator).toBe('Factuality');
+      expect(report.sorted).toBe(false);
+      expect(report.warnings.some((warning) => warning.includes('sorted by "'))).toBe(false);
+      // The one warning that applies: nothing can be sorted by gap.
+      expect(report.warnings).toEqual([
+        'No example has a "Factuality" score in two or more experiments, so examples are not sorted by score gap.',
+      ]);
+    });
+
     describe('when the requested sort evaluator has no scores', () => {
       interface EvaluatorSpec {
         name: string;

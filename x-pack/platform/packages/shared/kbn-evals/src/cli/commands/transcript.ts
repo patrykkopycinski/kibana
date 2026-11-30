@@ -223,7 +223,7 @@ export const transcriptCmd: Command<void> = {
     }
     if (modelMismatches > 0) {
       log.warning(
-        `${modelMismatches} trace(s) have no chat span for the model they were scored under; their answers are unavailable.`
+        `${modelMismatches} trace(s) have no chat span for the model they were scored under; their answers come from the stored task output where present, and are unavailable otherwise.`
       );
     }
 

@@ -389,8 +389,11 @@ describe('transcriptCmd', () => {
       await run(['exp-a', 'exp-b']);
 
       expect(log.warning).toHaveBeenCalledWith(
-        '2 trace(s) have no chat span for the model they were scored under; their answers are unavailable.'
+        '2 trace(s) have no chat span for the model they were scored under; their answers come from the stored task output where present, and are unavailable otherwise.'
       );
+      // The trace is only the fallback for answers: the stored output still shows.
+      expect(printed()).toContain('answer from exp-a');
+      expect(printed()).toContain('answer from exp-b');
     });
 
     it('treats a trace that was read but has no spans as unavailable, not as a mismatch', async () => {

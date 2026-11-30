@@ -28,7 +28,7 @@ import {
   VAULT_CONFIG_DIR,
 } from './profiles';
 import { isTTY, promptForConnector } from './prompts';
-import { EvalsClient } from '../utils/evals_client';
+import { EvalsClient, EVALS_PLUGIN_DISABLED_MESSAGE } from '../utils/evals_client';
 import { getEvaluationsKbnClient } from '../utils/evaluations_kbn_client';
 
 jest.mock('./profiles', () => ({
@@ -385,20 +385,35 @@ describe('createEvalsClientFromEnv', () => {
   });
 
   it('turns a disabled evals plugin into a flag error that names the env vars to set', async () => {
-    assertPluginEnabled.mockRejectedValue(new Error('evals plugin is disabled'));
+    assertPluginEnabled.mockRejectedValue(new Error(EVALS_PLUGIN_DISABLED_MESSAGE));
 
     const error = await createEvalsClientFromEnv(log, undefined).catch((e) => e);
 
-    expect(error.message).toContain('evals plugin is disabled');
+    expect(error.message).toContain(EVALS_PLUGIN_DISABLED_MESSAGE);
     expect(error.message).toContain('Set EVAL_KBN_URL to a Kibana instance');
     expect(error.message).toContain('Set EVAL_KBN_API_KEY');
     expect(assertSpacesExist).not.toHaveBeenCalled();
   });
 
-  it('stringifies a non-Error rejection from the plugin check', async () => {
+  it('rethrows a connection refusal as is, without the plugin-configuration hints', async () => {
+    const refusal = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5601'), {
+      code: 'ECONNREFUSED',
+    });
+    assertPluginEnabled.mockRejectedValue(refusal);
+
+    const error = await createEvalsClientFromEnv(log, undefined).catch((e) => e);
+
+    // The original error object, not a rewrapped one: its code and stack stay inspectable.
+    expect(error).toBe(refusal);
+    expect(error.message).not.toContain('xpack.evals.enabled');
+    expect(error.message).not.toContain('Set EVAL_KBN_API_KEY');
+    expect(assertSpacesExist).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a non-Error rejection from the plugin check untouched', async () => {
     assertPluginEnabled.mockRejectedValue('plain failure');
 
-    await expect(createEvalsClientFromEnv(log, undefined)).rejects.toThrow('plain failure');
+    await expect(createEvalsClientFromEnv(log, undefined)).rejects.toBe('plain failure');
   });
 
   it('turns a missing space into a flag error carrying the original message', async () => {

@@ -431,7 +431,7 @@ const resolveSortEvaluator = (
     return { sortEvaluator: requested };
   }
   const available = [...candidates.keys()].sort((a, b) => a.localeCompare(b));
-  const [fallback] = [...candidates.entries()]
+  const fallbackName = [...candidates.entries()]
     .map(([name, candidate]) => ({ name, candidate, coverage: gapCoverage(candidate) }))
     .sort(
       (a, b) =>
@@ -439,14 +439,19 @@ const resolveSortEvaluator = (
         sortTier(a.candidate) - sortTier(b.candidate) ||
         b.coverage - a.coverage ||
         a.name.localeCompare(b.name)
-    );
+    )[0].name;
+  // When the requested evaluator is the only candidate worth sorting by there is no fallback to
+  // report; the caller's "no example has a score in two or more experiments" warning covers it.
+  if (fallbackName === requested) {
+    return { sortEvaluator: requested };
+  }
   return {
-    sortEvaluator: fallback.name,
+    sortEvaluator: fallbackName,
     warning: `Sort evaluator "${requested}" ${
       requestedCandidate && requestedCandidate.scoredBy.size > 0
         ? 'has no example scored by 2+ experiments'
         : 'has no scores in these experiments'
-    }; sorted by "${fallback.name}" instead (available: ${available.join(', ')}).`,
+    }; sorted by "${fallbackName}" instead (available: ${available.join(', ')}).`,
   };
 };
 

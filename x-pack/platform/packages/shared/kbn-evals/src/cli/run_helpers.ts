@@ -42,7 +42,7 @@ import { resolveScoutTarget, type ScoutTarget } from './scout_target';
 import { readCachedEisConnectors } from './eis_connectors_cache';
 import { validateSuiteVaultConfig } from '../../scripts/vault/manage_secrets';
 import { parseSpaceIds } from '../utils/space_ids';
-import { EvalsClient } from '../utils/evals_client';
+import { EvalsClient, EVALS_PLUGIN_DISABLED_MESSAGE } from '../utils/evals_client';
 import { getEvaluationsKbnClient } from '../utils/evaluations_kbn_client';
 import { getConcurrencyFromEnv, parseConcurrency } from '../utils/concurrency';
 import {
@@ -244,13 +244,18 @@ export const createEvalsClientFromEnv = async (
   try {
     await evalsClient.assertPluginEnabled();
   } catch (error) {
-    throw createFlagError(
-      [
-        error instanceof Error ? error.message : String(error),
-        'Set EVAL_KBN_URL to a Kibana instance with xpack.evals.enabled=true and xpack.evals.mode=full.',
-        'Set EVAL_KBN_API_KEY when authenticating to a non-local target.',
-      ].join('\n')
-    );
+    // Only a disabled plugin gets the configuration hints. A connection refusal, a rejected API
+    // key or a TLS failure keeps its own error: the hint would point at the wrong cause.
+    if (error instanceof Error && error.message === EVALS_PLUGIN_DISABLED_MESSAGE) {
+      throw createFlagError(
+        [
+          error.message,
+          'Set EVAL_KBN_URL to a Kibana instance with xpack.evals.enabled=true and xpack.evals.mode=full.',
+          'Set EVAL_KBN_API_KEY when authenticating to a non-local target.',
+        ].join('\n')
+      );
+    }
+    throw error;
   }
 
   try {

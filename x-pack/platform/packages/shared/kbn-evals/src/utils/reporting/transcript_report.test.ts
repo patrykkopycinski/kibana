@@ -1601,6 +1601,33 @@ describe('transcript report', () => {
       expect(markdown).toContain('- **A**: `` exp-`a` ``');
     });
 
+    it('shows code in an answer literally, because the answer cell is plain text, not a code span', () => {
+      // GFM decodes entities in table-cell text but not inside code spans, so the answer must
+      // sit in plain text for `&lt;` to render as `<`. The cell wraps the answer in no backticks;
+      // were it ever moved into one, `List<String>` would show as `List&lt;String&gt;`.
+      const answer = 'Returns List<String> of a && b\nsecond line with <tag>';
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+          ]),
+        ],
+        hydration: createHydration({
+          details: new Map([[detailKey('exp-a', 'ex-1'), output(answer)]]),
+        }),
+      });
+
+      const row = renderTranscriptMarkdown(report)
+        .split('\n')
+        .find((line) => line.startsWith('| Answer |'));
+
+      expect(row).toBe(
+        '| Answer | Returns List&lt;String> of a &amp;&amp; b<br>second line with &lt;tag> |'
+      );
+      expect(row).not.toContain('`');
+    });
+
     it('renders a stable report', () => {
       const a = experiment('exp-a', [
         createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1, traceId: 'trace-a' }),

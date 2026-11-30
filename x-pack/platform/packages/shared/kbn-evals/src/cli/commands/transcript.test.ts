@@ -436,6 +436,20 @@ describe('transcriptCmd', () => {
 
     describe('fatal read failures', () => {
       it('fails on a 401 reading stored output, before any trace or dataset read', async () => {
+        // Every example carries a trace id, so the trace phase would read a trace if it ran.
+        getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+          scores: [
+            score(
+              experimentId,
+              'ex-1',
+              experimentId === 'exp-a' ? 1 : 0.2,
+              `trace-${experimentId}-1`
+            ),
+            score(experimentId, 'ex-2', 0.5, `trace-${experimentId}-2`),
+          ],
+          total: 2,
+          capped: false,
+        }));
         getExperimentExampleDetails.mockImplementation(
           async (experimentId: string, _datasetId: string, exampleId: string) => {
             if (exampleId === 'ex-2') {
@@ -479,8 +493,8 @@ describe('transcriptCmd', () => {
           Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
         );
 
-        // A refused connection is a transient signature, so each read waits before its one retry:
-        // fake timers keep that from spending a real second.
+        // A connection error has no HTTP status, which is fatal on the first read: no retry, no
+        // delay. (Fake timers stay, so a later change that made this retry cannot spend a second.)
         jest.useFakeTimers();
         const done = failureOf(['exp-a', 'exp-b']);
         await jest.advanceTimersByTimeAsync(1000);

@@ -412,8 +412,9 @@ describe('transcriptCmd', () => {
       // "first settled" names the third and "last settled" names the second; only "first in read
       // order" names the first. A failure with no status, any other client error, a 5xx or a 429
       // that outlasts its retry ends the command instead.
-      // The settle order is asserted below as observed, so it does not rest on the concurrency
-      // limit: entering the third read while two are held needs at least three at a time.
+      // This needs the command to run at least three reads at a time: the third is entered while
+      // the first two are held. `settled` below is checked before anything is released, so a lower
+      // limit fails here with that message instead of quietly testing another order.
       // A held read: resolves `entered` when the read starts, then waits for `release()`.
       const hold = () => {
         let release!: () => void;
@@ -459,8 +460,10 @@ describe('transcriptCmd', () => {
         () => undefined,
         (error: Error) => error
       );
-      // Both held reads are entered before either is released, so the third has settled first.
+      // Both held reads are entered before either is released, so the third has settled first. It
+      // must have: with fewer than three reads at a time it is still queued behind the held two.
       await Promise.all([firstHeld.entered, lastHeld.entered]);
+      expect(settled).toEqual(['third']);
       // Releasing a held read lets its rejection reach the report within the microtasks of this
       // turn; a timer is not one of them, so the second release cannot overtake the first.
       firstHeld.release();
@@ -580,6 +583,28 @@ describe('transcriptCmd', () => {
         expect(message).toContain('(no HTTP status: {"code":"no_error_class"})');
         expect(message).not.toContain('[object Object]');
         expect(message).toContain('2 of 4 stored output read(s) failed');
+        expect(message).not.toContain('undefined');
+        expect(getTrace).not.toHaveBeenCalled();
+        expect(stdout).not.toHaveBeenCalled();
+      });
+
+      it('fails on a rejection that cannot be serialized, naming what it was', async () => {
+        // An object `JSON.stringify` throws on (a cycle is the common way) still has a message:
+        // `String` of it. The reader is told it was an object and how it was named, which is all
+        // that can be known about a rejection nobody constructed.
+        const circular: Record<string, unknown> = { code: 'circular' };
+        circular.self = circular;
+        getExperimentExampleDetails.mockImplementation(
+          async (experimentId: string, _datasetId: string, exampleId: string) => {
+            if (exampleId === 'ex-2' && experimentId === 'exp-b') return Promise.reject(circular);
+            return storedDetails(`answer from ${experimentId}`);
+          }
+        );
+
+        const message = await failureOf(['exp-a', 'exp-b']);
+
+        expect(message).toContain('stored output for exp-b example ex-2 repetition 0');
+        expect(message).toContain('(no HTTP status: [object Object])');
         expect(message).not.toContain('undefined');
         expect(getTrace).not.toHaveBeenCalled();
         expect(stdout).not.toHaveBeenCalled();

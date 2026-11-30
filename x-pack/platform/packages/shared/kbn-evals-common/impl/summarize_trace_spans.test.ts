@@ -134,6 +134,30 @@ describe('summarizeTraceSpans answer extraction', () => {
     expect(summary?.answer).toBeUndefined();
   });
 
+  it('leaves answer undefined when the last subject stop span has malformed text parts', () => {
+    // Readable as a stop message, so it is known to be the final turn; that its text parts are not
+    // an array, or not text, only means it said nothing readable. It still ends the earlier text.
+    const malformed: Array<Record<string, unknown>> = [
+      { role: 'assistant', finish_reason: 'stop', parts: 'not an array' },
+      { role: 'assistant', finish_reason: 'stop', parts: 42 },
+      { role: 'assistant', finish_reason: 'stop', parts: [{ type: 'tool_call', content: 'x' }] },
+      { role: 'assistant', finish_reason: 'stop', parts: [{ type: 'text', content: 7 }] },
+    ];
+    for (const message of malformed) {
+      const summary = summarizeTraceSpans(
+        trace([
+          span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the draft')])),
+          span(`chat ${SUBJECT}`, 'b', 20, {
+            'gen_ai.output.messages': JSON.stringify([message]),
+          }),
+        ]),
+        SUBJECT
+      );
+      expect(summary?.answer).toBeUndefined();
+      expect(summary?.subjectChatSpans).toBe(2);
+    }
+  });
+
   it('keeps the last stop answer when a later subject span has no output to read', () => {
     // A span whose output is absent, not a string or not JSON is not known to be a stop span: it
     // may be a tool call whose output was not captured, or a span that carries usage only. It
@@ -497,20 +521,6 @@ describe('summarizeTraceSpans tokens and latency', () => {
 
     // The last subject stop span in start order wins; with equal starts the array order holds.
     expect(summary?.answer).toBe('second in array');
-  });
-
-  it('leaves answer undefined when the last subject stop span has no text', () => {
-    const summary = summarizeTraceSpans(
-      trace([
-        span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('draft')])),
-        span(`chat ${SUBJECT}`, 'b', 20, output('stop', [])),
-      ]),
-      SUBJECT
-    );
-
-    // The last stop span is the final answer, and it said nothing: the earlier text is not it.
-    expect(summary?.answer).toBeUndefined();
-    expect(summary?.subjectChatSpans).toBe(2);
   });
 
   it('keeps the last stop answer when a later subject span only called tools', () => {

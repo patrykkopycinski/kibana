@@ -93,9 +93,10 @@ const describeDegradedFailure = (reason: unknown): string => {
  * request itself, so it rejects every repetition the same way, and degrading it would write the
  * report the fatal path exists to prevent.
  *
- * A dataset read only supplies the expected answers, so any client error on it degrades the report:
+ * A dataset read only supplies the expected answers, so a client error on it degrades the report:
  * the answers are still the ones that were read, and the report says in a warning of its own which
- * expected answers it omits, so the file never shows an empty expected column without a reason.
+ * dataset's expected answers it omits, so the file never shows an expected column missing them
+ * without a reason.
  */
 const failureClass = (reason: unknown, read: 'report' | 'dataset'): 'fallback' | 'fatal' => {
   const status = failureStatus(reason);

@@ -294,12 +294,20 @@ const questionOf = (input: unknown): string => {
   return key ? (record[key] as string) : asText(input);
 };
 
-/** Whether a stored message is the text the run was given, not something the model wrote. */
+/**
+ * Whether a stored message is the text the run was given, not something the model wrote. An input
+ * that asks a question in one of its keys is compared with that question alone: a reply may repeat
+ * any other string it was given. An input with no such key has no question to compare with, so the
+ * run echoed one of its values as given, whichever it was.
+ */
 const isEchoedInput = (message: string, input: unknown): boolean => {
-  if (message === questionOf(input)) return true;
-  if (!input || typeof input !== 'object') return false;
+  if (!input || typeof input !== 'object') return message === questionOf(input);
+  const record = input as Record<string, unknown>;
+  if (QUESTION_KEYS.some((key) => typeof record[key] === 'string')) {
+    return message === questionOf(input);
+  }
   // `===` against a string never matches a non-string value, so no type guard is needed here.
-  return Object.values(input).some((value) => value === message);
+  return Object.values(record).some((value) => value === message);
 };
 
 const expectedOf = (output: unknown): string => {

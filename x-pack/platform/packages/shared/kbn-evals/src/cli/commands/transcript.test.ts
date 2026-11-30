@@ -404,12 +404,13 @@ describe('transcriptCmd', () => {
 
     it('names the failure first in read order, not the one that settled first or last', async () => {
       // Three degraded failures with different statuses, made to settle in an order that shares no
-      // end with their read order. Reads are entered in read order; the first and the third failing
-      // read are held open and released so that they settle second and third, while the second
-      // fails at once and settles first. Read order: 404, 422, 418. Settle order: 422, 404, 418.
-      // So "first settled" names 422 and "last settled" names 418; only "first in read order"
-      // names 404. All three are degraded kinds; a failure with no status, a 401, a 5xx or a 429
-      // that outlasts its retry ends the command instead.
+      // end with their read order. Reads are entered in read order, one experiment at a time; the
+      // first two failing reads are held open, and the third fails at once and settles first. The
+      // first is then released and settles second, and the second is released last and settles
+      // third. Read order: 404, 418, 422. Settle order: 422, 404, 418. So "first settled" names
+      // 422 and "last settled" names 418; only "first in read order" names 404. All three are
+      // degraded kinds; a failure with no status, a 401, a 5xx or a 429 that outlasts its retry
+      // ends the command instead.
       // A held read: resolves `entered` when the read starts, then waits for `release()`.
       const hold = () => {
         let release!: () => void;

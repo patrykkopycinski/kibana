@@ -71,9 +71,10 @@ const describeStatus = (reason: unknown): string => {
 };
 
 /**
- * A failed request's status and message for a warning that already says what was being read, so
- * a 401 or 500 is not mistaken for a 404. A message that names the status itself (`HTTP 401`)
- * uses `failureMessage` alone: the status is never stated twice.
+ * The status (when there is one) followed by the message, for a warning that names what was read
+ * (`Could not read stored output … (first failure: 404 Not Found)`) but not the status itself.
+ * A fatal message names the status in its own words, so it uses `describeStatus` and
+ * `failureMessage` separately and never this helper.
  */
 const describeDegradedFailure = (reason: unknown): string => {
   const status = failureStatus(reason);

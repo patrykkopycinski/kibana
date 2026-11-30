@@ -294,6 +294,14 @@ const questionOf = (input: unknown): string => {
   return key ? (record[key] as string) : asText(input);
 };
 
+/** Whether a stored message is the text the run was given, not something the model wrote. */
+const isEchoedInput = (message: string, input: unknown): boolean => {
+  if (message === questionOf(input)) return true;
+  if (!input || typeof input !== 'object') return false;
+  // `===` against a string never matches a non-string value, so no type guard is needed here.
+  return Object.values(input).some((value) => value === message);
+};
+
 const expectedOf = (output: unknown): string => {
   if (output && typeof output === 'object') {
     const { expected } = output as { expected?: unknown };
@@ -330,10 +338,12 @@ const buildCell = ({
 
   const stored = details?.output ?? undefined;
   // The stored messages carry no role, so the last one is the answer unless it is the question:
-  // a run that ended before the model replied leaves the question as that last message.
-  const question = questionOf(details?.input);
+  // a run that ended before the model replied leaves the question as that last message. The run
+  // echoes the input as it was given, so for an input that is not a single question string the
+  // echoed text is one of the input's own string values rather than the question as formatted here.
   const lastMessage = stored ? getFinalAssistantMessage(stored) : '';
-  const storedAnswer = lastMessage && lastMessage !== question ? lastMessage : '';
+  const storedAnswer =
+    lastMessage && !isEchoedInput(lastMessage, details?.input) ? lastMessage : '';
   const storedTools = stored
     ? getToolCallSteps(stored)
         .map((step) => step.tool_id)

@@ -64,8 +64,18 @@ const failureMessage = (reason: unknown): string => {
   return String(reason);
 };
 
-/** Status and message of a failed request, so a 401 or 500 is not mistaken for a 404. */
-const describeFailure = (reason: unknown): string => {
+/** How a failed request's status is named in a message: the number, or that there was none. */
+const describeStatus = (reason: unknown): string => {
+  const status = failureStatus(reason);
+  return status === undefined ? 'no HTTP status' : `HTTP ${status}`;
+};
+
+/**
+ * A failed request's status and message for a warning that already says what was being read, so
+ * a 401 or 500 is not mistaken for a 404. A message that names the status itself (`HTTP 401`)
+ * uses `failureMessage` alone: the status is never stated twice.
+ */
+const describeDegradedFailure = (reason: unknown): string => {
   const status = failureStatus(reason);
   return status ? `${status} ${failureMessage(reason)}` : failureMessage(reason);
 };
@@ -94,11 +104,10 @@ class FatalReadError extends Error {
     failed: number,
     total: number
   ) {
-    const status = failureStatus(first.reason);
-    const detail = status === undefined ? 'no HTTP status' : `HTTP ${status}`;
     super(
-      `Could not read ${step} ${first.subject} (${detail}: ${describeFailure(first.reason)}). ` +
-        `${failed} of ${total} ${step} read(s) failed; no report was written.`
+      `Could not read ${step} ${first.subject} (${describeStatus(first.reason)}: ${failureMessage(
+        first.reason
+      )}). ` + `${failed} of ${total} ${step} read(s) failed; no report was written.`
     );
     this.name = 'FatalReadError';
   }
@@ -268,7 +277,7 @@ export const transcriptCmd: Command<void> = {
     detailResults.forEach((result, index) => {
       const key = repetitionKey(refs[index]);
       if (result.status === 'rejected') {
-        firstDetailFailure ??= describeFailure(result.reason);
+        firstDetailFailure ??= describeDegradedFailure(result.reason);
         details.set(key, null);
         return;
       }
@@ -303,7 +312,7 @@ export const transcriptCmd: Command<void> = {
     traceResults.forEach((result, index) => {
       const traceId = traceIds[index];
       if (result.status === 'rejected') {
-        firstTraceFailure ??= describeFailure(result.reason);
+        firstTraceFailure ??= describeDegradedFailure(result.reason);
         traces.set(traceId, null);
         return;
       }
@@ -334,7 +343,7 @@ export const transcriptCmd: Command<void> = {
           throw new FatalReadError('dataset', { reason: error, subject: datasetId }, 1, 1);
         }
         progress.warning(
-          `Could not read dataset ${datasetId} (${describeFailure(
+          `Could not read dataset ${datasetId} (${describeDegradedFailure(
             error
           )}); its expected answers are omitted.`
         );

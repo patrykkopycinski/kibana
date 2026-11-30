@@ -403,28 +403,41 @@ describe('transcriptCmd', () => {
     });
 
     it('names the failure first in read order, not the one that settled first or last', async () => {
-      // Two degraded failures whose settle order is the reverse of their read order: the read
-      // that is LAST in the list (exp-b ex-2) fails at once, the one that is FIRST (exp-a ex-1)
-      // fails only once the earlier reads have settled. The warning must name the first in read
-      // order, whichever way round they settled. Both are degraded kinds (a 404 and a 422); a
-      // failure with no status, a 401, a 5xx or a 429 that outlasts its retry ends the command.
-      let releaseFirst!: () => void;
-      let markHeldEntered!: () => void;
-      // Resolves once the held read has been entered, so the test releases it only then.
-      const heldEntered = new Promise<void>((resolve) => {
-        markHeldEntered = resolve;
-      });
-      const firstHeld = new Promise<void>((resolve) => {
-        releaseFirst = resolve;
-      });
+      // Three degraded failures with different statuses, made to settle in an order that shares no
+      // end with their read order. Reads are entered in read order; the first and the third failing
+      // read are held open and released so that they settle second and third, while the second
+      // fails at once and settles first. Read order: 404, 422, 418. Settle order: 422, 404, 418.
+      // So "first settled" names 422 and "last settled" names 418; only "first in read order"
+      // names 404. All three are degraded kinds; a failure with no status, a 401, a 5xx or a 429
+      // that outlasts its retry ends the command instead.
+      // A held read: resolves `entered` when the read starts, then waits for `release()`.
+      const hold = () => {
+        let release!: () => void;
+        let markEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          markEntered = resolve;
+        });
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { entered, release, markEntered, gate };
+      };
+      const firstHeld = hold();
+      const lastHeld = hold();
       getExperimentExampleDetails.mockImplementation(
         async (experimentId: string, _datasetId: string, exampleId: string) => {
-          if (exampleId === 'ex-1' && experimentId === 'exp-a') {
-            markHeldEntered();
-            await firstHeld;
+          const key = `${experimentId}/${exampleId}`;
+          if (key === 'exp-a/ex-1') {
+            firstHeld.markEntered();
+            await firstHeld.gate;
             throw Object.assign(new Error('Not Found'), { response: { status: 404 } });
           }
-          if (exampleId === 'ex-2' && experimentId === 'exp-b') {
+          if (key === 'exp-a/ex-2') {
+            lastHeld.markEntered();
+            await lastHeld.gate;
+            throw Object.assign(new Error("I'm a teapot"), { response: { status: 418 } });
+          }
+          if (key === 'exp-b/ex-1') {
             throw Object.assign(new Error('Unprocessable Entity'), { response: { status: 422 } });
           }
           return storedDetails(`answer from ${experimentId}`);
@@ -435,20 +448,21 @@ describe('transcriptCmd', () => {
         () => undefined,
         (error: Error) => error
       );
-      // The held 404 is entered only after every other read has started; the 422 was thrown on
-      // entry and has settled by now. Releasing the hold is what makes the first read in order
-      // settle, so it settles last by construction and not by an accident of queue order.
-      await heldEntered;
-      releaseFirst();
+      // Both held reads are entered before either is released, so the 422 has settled first.
+      await Promise.all([firstHeld.entered, lastHeld.entered]);
+      // Releasing a held read lets its rejection reach the report within the microtasks of this
+      // turn; a timer is not one of them, so the second release cannot overtake the first.
+      firstHeld.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      lastHeld.release();
       const failure = await done;
 
       expect(failure).toBeUndefined();
       expect(progressLines()).toContain(
         warnLine(
-          'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+          'Could not read stored output for 3 repetition(s) (first failure: 404 Not Found); falling back to traces.'
         )
       );
-      expect(printed()).toContain('answer from exp-a');
       expect(printed()).toContain('answer from exp-b');
     });
 
@@ -732,7 +746,7 @@ describe('transcriptCmd', () => {
         const message = await failureOf(['exp-a', 'exp-b']);
 
         expect(message).toContain(
-          'stored output for exp-a example ex-3 repetition 0 (HTTP 401: 401 Unauthorized)'
+          'stored output for exp-a example ex-3 repetition 0 (HTTP 401: Unauthorized)'
         );
         expect(message).toContain('4 of 6 stored output read(s) failed');
         expect(getTrace).not.toHaveBeenCalled();
@@ -885,7 +899,7 @@ describe('transcriptCmd', () => {
 
       const message = await failureOf(['exp-a', 'exp-b']);
 
-      expect(message).toContain('dataset ds-1 (HTTP 500: 500 Internal Server Error)');
+      expect(message).toContain('dataset ds-1 (HTTP 500: Internal Server Error)');
       expect(stdout).not.toHaveBeenCalled();
     });
 

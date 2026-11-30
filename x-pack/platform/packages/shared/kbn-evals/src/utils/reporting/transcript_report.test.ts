@@ -735,6 +735,29 @@ describe('transcript report', () => {
       });
     });
 
+    it('falls back to the trace when the only stored message is the input it was given', () => {
+      // Not every dataset asks a question in a `question` key. When the stored input is an object
+      // without one, the text the run echoed as its first message is one of the input's own string
+      // values, and a run that ended before the model replied leaves it as the only message.
+      const alert = 'Rule "Elastic Defend - Malware" matched on host web-01 at 09:14';
+      const echoed: StoredExampleDetails = {
+        input: { alert },
+        output: { steps: [], messages: [{ message: alert }] },
+      };
+      const hydration = createHydration({
+        details: new Map([[detailKey('exp-a', 'ex-1'), echoed]]),
+        traces: new Map([['trace-a', traceSummary()]]),
+      });
+
+      const [cell] = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [experiment('exp-a', scores)],
+        hydration,
+      }).examples[0].repetitions[0].cells;
+
+      expect(cell).toMatchObject({ answer: 'Answer from the trace', answerSource: 'trace' });
+    });
+
     it('falls back to the trace when the stored output is missing', () => {
       const hydration = createHydration({
         details: new Map([[detailKey('exp-a', 'ex-1'), { input: null, output: null }]]),

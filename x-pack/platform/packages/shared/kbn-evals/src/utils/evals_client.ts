@@ -21,7 +21,9 @@ import {
   EVALS_EXPERIMENT_URL,
   EVALS_EXPERIMENTS_URL,
   EVALS_SCORES_URL,
+  EVALS_TRACE_URL,
   GetEvaluationDatasetResponse,
+  GetTraceResponse,
   GetEvaluationExperimentResponse,
   GetEvaluationExperimentDatasetExamplesResponse,
   GetEvaluationExperimentExampleDetailsResponse,
@@ -121,8 +123,11 @@ export interface BaselineExperiment {
 
 // A disabled plugin and runtime mode both leave the evals routes unregistered, so a 404 can't
 // tell them apart.
-const EVALS_PLUGIN_DISABLED_MESSAGE =
+export const EVALS_PLUGIN_DISABLED_MESSAGE =
   'The evals API is not available on the target Kibana. Ensure xpack.evals.enabled=true and xpack.evals.mode=full are set in the Kibana configuration; runtime mode loads no evals routes.';
+
+/** How `assertSpacesExist`'s own error starts: the one failure of the space check that is a bad flag. */
+export const UNKNOWN_SPACE_IDS_MESSAGE_PREFIX = 'Unknown space id(s): ';
 
 const SPACES_URL = '/api/spaces/space';
 // Serverless turns away a public api call that doesn't say which version it
@@ -306,6 +311,41 @@ export class EvalsClient {
     }
   }
 
+  /**
+   * Like `getExperimentScores`, but throws on failure and flags a read that reached
+   * `MAX_SCORES_PER_QUERY`. The scores route answers with `size: 10000` and reports `total` as
+   * the number it returned, so a cut-off read is one of exactly the cap: later examples may be
+   * missing from it, and the route cannot say whether they are.
+   */
+  async getExperimentScoresWithTotal(
+    experimentId: string,
+    options?: GetExperimentFilters
+  ): Promise<{ scores: EvaluationScoreDocument[]; total: number; capped: boolean }> {
+    const response = await this.kbnClient.request({
+      path: this.path(
+        EVALS_EXPERIMENT_SCORES_URL.replace('{experimentId}', encodeURIComponent(experimentId))
+      ),
+      method: 'GET',
+      query: buildExperimentQuery(options),
+      headers: VERSIONED_HEADERS,
+    });
+    const { scores, total } = GetEvaluationExperimentScoresResponse.parse(
+      getResponseData(response)
+    );
+    // `>=` and not `>`: the route never reports a total above the cap (see above), so a result of
+    // exactly the cap is the only shape a cut-off read takes.
+    return { scores, total, capped: Math.max(total, scores.length) >= MAX_SCORES_PER_QUERY };
+  }
+
+  async getTrace(traceId: string): Promise<GetTraceResponse> {
+    const response = await this.kbnClient.request({
+      path: this.path(EVALS_TRACE_URL.replace('{traceId}', encodeURIComponent(traceId))),
+      method: 'GET',
+      headers: VERSIONED_HEADERS,
+    });
+    return GetTraceResponse.parse(getResponseData(response));
+  }
+
   /** Reads complete per-example score evidence from the run's home Space. */
   async getExperimentDatasetExamples(
     experimentId: string,
@@ -332,7 +372,8 @@ export class EvalsClient {
     experimentId: string,
     datasetId: string,
     exampleId: string,
-    repetitionIndex: number
+    repetitionIndex: number,
+    options?: Pick<GetExperimentFilters, 'executionId'>
   ): Promise<GetEvaluationExperimentExampleDetailsResponse> {
     const response = await this.kbnClient.request({
       path: this.path(
@@ -345,6 +386,7 @@ export class EvalsClient {
           .replace('{repetitionIndex}', String(repetitionIndex))
       ),
       method: 'GET',
+      ...(options?.executionId ? { query: buildExperimentQuery(options) } : {}),
       headers: VERSIONED_HEADERS,
     });
     return GetEvaluationExperimentExampleDetailsResponse.parse(getResponseData(response));
@@ -375,7 +417,8 @@ export class EvalsClient {
     return UpsertEvaluationDatasetResponse.parse(getResponseData(response)).dataset_id;
   }
 
-  private async fetchDatasetById(datasetId: string): Promise<DatasetWithId | null> {
+  /** Reads a dataset, with its examples, by the id score documents carry. `null` when unknown. */
+  async fetchDatasetById(datasetId: string): Promise<DatasetWithId | null> {
     try {
       const response = await this.kbnClient.request({
         path: this.path(EVALS_DATASET_URL.replace('{datasetId}', encodeURIComponent(datasetId))),
@@ -606,7 +649,7 @@ export class EvalsClient {
 
     if (unknownSpaceIds.length > 0) {
       throw new Error(
-        `Unknown space id(s): ${unknownSpaceIds.join(
+        `${UNKNOWN_SPACE_IDS_MESSAGE_PREFIX}${unknownSpaceIds.join(
           ', '
         )}. --space-ids must name spaces that exist on the target Kibana.`
       );

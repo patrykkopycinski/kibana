@@ -49,7 +49,10 @@ function sleep(ms: number): Promise<void> {
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   try {
-    return JSON.stringify(error);
+    // JSON.stringify returns undefined (not a string) for undefined, symbols and functions.
+    const json = JSON.stringify(error);
+    if (json !== undefined) return json;
+    return typeof error === 'symbol' ? error.toString() : String(error);
   } catch {
     return String(error);
   }
@@ -99,7 +102,7 @@ function computeDelayMs({
 
 const RETRYABLE_SERVER_STATUSES = new Set<number>([502, 503, 504]);
 
-function isRetryable(error: any): { retry: boolean; retryAfterMs?: number } {
+export function isRetryable(error: any): { retry: boolean; retryAfterMs?: number } {
   const status = getStatusCode(error);
   const message = toErrorMessage(error);
   const retryAfterMs = parseRetryAfterMsFromMessage(message);

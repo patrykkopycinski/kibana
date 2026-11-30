@@ -8,11 +8,13 @@
 import Fs from 'fs';
 import Os from 'os';
 import Path from 'path';
+import { isFailError } from '@kbn/dev-cli-errors';
 import { FlagsReader, getFlags } from '@kbn/dev-cli-runner';
 import { ToolingLog } from '@kbn/tooling-log';
 import {
   buildEvalRunArgs,
   buildEvalRunEnv,
+  createEvalsClientFromEnv,
   evalRunFlags,
   loadScoutHookConfig,
   readConcurrencyFlag,
@@ -27,6 +29,8 @@ import {
   VAULT_CONFIG_DIR,
 } from './profiles';
 import { isTTY, promptForConnector } from './prompts';
+import { EvalsClient, EVALS_PLUGIN_DISABLED_MESSAGE } from '../utils/evals_client';
+import { getEvaluationsKbnClient } from '../utils/evaluations_kbn_client';
 
 jest.mock('./profiles', () => ({
   ...jest.requireActual('./profiles'),
@@ -39,6 +43,15 @@ jest.mock('./prompts', () => ({
   ...jest.requireActual('./prompts'),
   isTTY: jest.fn(),
   promptForConnector: jest.fn(),
+}));
+
+jest.mock('../utils/evals_client', () => ({
+  ...jest.requireActual('../utils/evals_client'),
+  EvalsClient: jest.fn(),
+}));
+
+jest.mock('../utils/evaluations_kbn_client', () => ({
+  getEvaluationsKbnClient: jest.fn(),
 }));
 
 const mockedLoadVaultConfig = jest.mocked(loadVaultConfig);
@@ -299,6 +312,144 @@ describe('resolveEvaluationConnectorId', () => {
 
     await expect(resolve([], undefined, 'dev-vault')).resolves.toBe(DEFAULT_JUDGE);
     expect(promptForConnector).not.toHaveBeenCalled();
+  });
+});
+
+describe('createEvalsClientFromEnv', () => {
+  const originalEnv = { url: process.env.EVAL_KBN_URL, apiKey: process.env.EVAL_KBN_API_KEY };
+  const evaluationsKbnClient = { evaluations: 'kbn-client' };
+  const assertPluginEnabled = jest.fn();
+  const assertSpacesExist = jest.fn();
+  let log: ToolingLog;
+
+  const restore = (name: 'EVAL_KBN_URL' | 'EVAL_KBN_API_KEY', value: string | undefined) => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
+
+  beforeEach(() => {
+    delete process.env.EVAL_KBN_URL;
+    delete process.env.EVAL_KBN_API_KEY;
+    log = new ToolingLog();
+    jest.spyOn(log, 'warning').mockImplementation(() => true);
+    assertPluginEnabled.mockReset().mockResolvedValue(undefined);
+    assertSpacesExist.mockReset().mockResolvedValue(undefined);
+    jest
+      .mocked(getEvaluationsKbnClient)
+      .mockReset()
+      .mockReturnValue(evaluationsKbnClient as never);
+    jest
+      .mocked(EvalsClient)
+      .mockReset()
+      .mockImplementation(
+        () => ({ assertPluginEnabled, assertSpacesExist } as unknown as EvalsClient)
+      );
+  });
+
+  afterEach(() => {
+    restore('EVAL_KBN_URL', originalEnv.url);
+    restore('EVAL_KBN_API_KEY', originalEnv.apiKey);
+  });
+
+  it('builds the client from EVAL_KBN_URL and EVAL_KBN_API_KEY and passes the spaces on', async () => {
+    process.env.EVAL_KBN_URL = 'https://kbn.example';
+    process.env.EVAL_KBN_API_KEY = 'secret-key';
+
+    const client = await createEvalsClientFromEnv(log, ['team-a']);
+
+    expect(getEvaluationsKbnClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        log,
+        evaluationsKbnUrl: 'https://kbn.example',
+        evaluationsKbnApiKey: 'secret-key',
+      })
+    );
+    expect(EvalsClient).toHaveBeenCalledWith(evaluationsKbnClient, log, { spaceIds: ['team-a'] });
+    expect(client).toBe(jest.mocked(EvalsClient).mock.results[0].value);
+    expect(assertPluginEnabled).toHaveBeenCalledTimes(1);
+    expect(assertSpacesExist).toHaveBeenCalledTimes(1);
+    expect(log.warning).not.toHaveBeenCalled();
+  });
+
+  it('warns that it is defaulting to the local Kibana when EVAL_KBN_URL is unset', async () => {
+    await createEvalsClientFromEnv(log, undefined);
+
+    expect(log.warning).toHaveBeenCalledWith(
+      'EVAL_KBN_URL not set; defaulting to http://elastic:changeme@localhost:5601.'
+    );
+    expect(getEvaluationsKbnClient).toHaveBeenCalledWith(
+      expect.objectContaining({ evaluationsKbnUrl: undefined, evaluationsKbnApiKey: undefined })
+    );
+  });
+
+  it('turns a disabled evals plugin into a flag error that names the env vars to set', async () => {
+    assertPluginEnabled.mockRejectedValue(new Error(EVALS_PLUGIN_DISABLED_MESSAGE));
+
+    const error = await createEvalsClientFromEnv(log, undefined).catch((e) => e);
+
+    expect(isFailError(error)).toBe(true);
+    expect(error.showHelp).toBe(true);
+    expect(error.message).toContain(EVALS_PLUGIN_DISABLED_MESSAGE);
+    expect(error.message).toContain('Set EVAL_KBN_URL to a Kibana instance');
+    expect(error.message).toContain('Set EVAL_KBN_API_KEY');
+    expect(assertSpacesExist).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a connection refusal as is, without the plugin-configuration hints', async () => {
+    const refusal = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5601'), {
+      code: 'ECONNREFUSED',
+    });
+    assertPluginEnabled.mockRejectedValue(refusal);
+
+    const error = await createEvalsClientFromEnv(log, undefined).catch((e) => e);
+
+    // The original error object, not a rewrapped one: its code and stack stay inspectable.
+    expect(error).toBe(refusal);
+    expect(error.message).not.toContain('xpack.evals.enabled');
+    expect(error.message).not.toContain('Set EVAL_KBN_API_KEY');
+    expect(assertSpacesExist).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a non-Error rejection from the plugin check untouched', async () => {
+    assertPluginEnabled.mockRejectedValue('plain failure');
+
+    await expect(createEvalsClientFromEnv(log, undefined)).rejects.toBe('plain failure');
+  });
+
+  it('turns a missing space into a flag error carrying the original message', async () => {
+    assertSpacesExist.mockRejectedValue(
+      new Error(
+        'Unknown space id(s): nope. --space-ids must name spaces that exist on the target Kibana.'
+      )
+    );
+
+    const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
+
+    expect(isFailError(error)).toBe(true);
+    expect(error.showHelp).toBe(true);
+    expect(error.message).toBe(
+      'Unknown space id(s): nope. --space-ids must name spaces that exist on the target Kibana.'
+    );
+  });
+
+  it('keeps the original error when the space check fails for a reason other than an unknown space', async () => {
+    assertSpacesExist.mockRejectedValue(
+      Object.assign(new Error('other side closed'), { code: 'ECONNRESET' })
+    );
+
+    const error = await createEvalsClientFromEnv(log, ['nope']).catch((e) => e);
+
+    expect(isFailError(error)).toBe(false);
+    expect(error).toMatchObject({ message: 'other side closed', code: 'ECONNRESET' });
+  });
+
+  it('keeps a rejection from the space check that is not an Error as what it is', async () => {
+    assertSpacesExist.mockRejectedValue('no such space');
+
+    await expect(createEvalsClientFromEnv(log, ['nope'])).rejects.toBe('no such space');
   });
 });
 

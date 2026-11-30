@@ -289,6 +289,19 @@ describe('compareScores', () => {
       'ds2|A',
     ]);
   });
+
+  it('returns at least one result for every non-empty set of pairs', () => {
+    // `compare` throws before this when no pair was found, and relies on this to skip a guard for
+    // an empty result: every pair lands in a group, so a non-empty input cannot group to nothing.
+    const { pairs, repetitions } = pairScores(
+      [createMockScore({ exampleId: 'ex-1', score: 1 })],
+      [createMockScore({ exampleId: 'ex-1', score: 0 })],
+      'mean'
+    );
+
+    expect(pairs.length).toBeGreaterThan(0);
+    expect(compareScores(pairs, repetitions).length).toBeGreaterThan(0);
+  });
 });
 
 describe('compareScores (grouping, means and direction)', () => {

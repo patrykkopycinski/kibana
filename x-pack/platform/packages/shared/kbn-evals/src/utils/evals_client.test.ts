@@ -366,7 +366,9 @@ describe('EvalsClient', () => {
       );
     });
 
-    it('does not flag a result of exactly MAX_SCORES_PER_QUERY, which is complete', async () => {
+    // The scores route answers with `size: 10000` and reports `total` as the number it returned,
+    // so a result of exactly the cap is the only shape a cut-off read can take.
+    it('flags a result of exactly MAX_SCORES_PER_QUERY, which may have been cut off', async () => {
       const kbnClient = createMockKbnClient();
       const scores = [createScoreDocument('example-1')];
       kbnClient.request.mockResolvedValue(asKbnResponse({ scores, total: MAX_SCORES_PER_QUERY }));
@@ -374,21 +376,21 @@ describe('EvalsClient', () => {
 
       await expect(client.getExperimentScoresWithTotal('experiment-123')).resolves.toMatchObject({
         total: MAX_SCORES_PER_QUERY,
-        capped: false,
+        capped: true,
       });
     });
 
-    it('flags a result with more scores than MAX_SCORES_PER_QUERY, which was cut off', async () => {
+    it('does not flag a result one below MAX_SCORES_PER_QUERY, which is complete', async () => {
       const kbnClient = createMockKbnClient();
       const scores = [createScoreDocument('example-1')];
       kbnClient.request.mockResolvedValue(
-        asKbnResponse({ scores, total: MAX_SCORES_PER_QUERY + 1 })
+        asKbnResponse({ scores, total: MAX_SCORES_PER_QUERY - 1 })
       );
       const client = new EvalsClient(kbnClient, createLog());
 
       await expect(client.getExperimentScoresWithTotal('experiment-123')).resolves.toMatchObject({
-        total: MAX_SCORES_PER_QUERY + 1,
-        capped: true,
+        total: MAX_SCORES_PER_QUERY - 1,
+        capped: false,
       });
     });
 

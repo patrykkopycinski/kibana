@@ -329,12 +329,12 @@ describe('transcriptCmd', () => {
       const done = run(['exp-a', 'exp-b']);
       await jest.advanceTimersByTimeAsync(1000);
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
-      // Still waiting at the default delay; retried by the 5-second ceiling; not still waiting at 6.
+      // Still waiting at the 4-second mark; retried by the 5-second ceiling.
       await jest.advanceTimersByTimeAsync(3000);
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
       await jest.advanceTimersByTimeAsync(1000);
-      await done;
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(5);
+      await done;
       expect(
         progressLines().filter((line) => line.includes('Could not read stored output'))
       ).toEqual([]);

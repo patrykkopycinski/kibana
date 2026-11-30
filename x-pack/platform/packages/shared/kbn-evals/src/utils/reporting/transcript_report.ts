@@ -14,7 +14,10 @@ export const DEFAULT_SORT_EVALUATOR = 'Factuality';
 export interface TranscriptExperiment {
   experimentId: string;
   scores: EvaluationScoreDocument[];
-  /** True when the scores read reached the scores API cap, so later examples may be missing. */
+  /**
+   * True when the scores read reached the scores API cap, so later examples may be missing.
+   * The route reports `total` as the number of scores it returned, so this cannot be known.
+   */
   capped: boolean;
 }
 
@@ -326,7 +329,11 @@ const buildCell = ({
   const trace: TraceStatus = !traceId ? 'none' : traceSummary ? 'available' : 'unavailable';
 
   const stored = details?.output ?? undefined;
-  const storedAnswer = stored ? getFinalAssistantMessage(stored) : '';
+  // The stored messages carry no role, so the last one is the answer unless it is the question:
+  // a run that ended before the model replied leaves the question as that last message.
+  const question = questionOf(details?.input);
+  const lastMessage = stored ? getFinalAssistantMessage(stored) : '';
+  const storedAnswer = lastMessage && lastMessage !== question ? lastMessage : '';
   const storedTools = stored
     ? getToolCallSteps(stored)
         .map((step) => step.tool_id)
@@ -478,7 +485,7 @@ export const buildTranscriptReport = ({
       (experiment) =>
         `Experiment ${experiment.experimentId} reached the ${MAX_SCORES_PER_QUERY.toLocaleString(
           'en-US'
-        )}-score-document cap of the scores API; examples beyond it are missing from this report.`
+        )}-score-document cap of the scores API; examples beyond it may be missing from this report.`
     );
 
   if (droppedExamples > 0) {

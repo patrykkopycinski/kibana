@@ -309,8 +309,10 @@ export class EvalsClient {
   }
 
   /**
-   * Like `getExperimentScores`, but throws on failure and flags a read that exceeded
-   * `MAX_SCORES_PER_QUERY`, meaning score documents exist that this read did not return.
+   * Like `getExperimentScores`, but throws on failure and flags a read that reached
+   * `MAX_SCORES_PER_QUERY`. The scores route answers with `size: 10000` and reports `total` as
+   * the number it returned, so a cut-off read is one of exactly the cap: later examples may be
+   * missing from it, and the route cannot say whether they are.
    */
   async getExperimentScoresWithTotal(
     experimentId: string,
@@ -327,8 +329,9 @@ export class EvalsClient {
     const { scores, total } = GetEvaluationExperimentScoresResponse.parse(
       getResponseData(response)
     );
-    // `>` and not `>=`: a result of exactly the cap is complete, so nothing is missing from it.
-    return { scores, total, capped: Math.max(total, scores.length) > MAX_SCORES_PER_QUERY };
+    // `>=` and not `>`: the route never reports a total above the cap (see above), so a result of
+    // exactly the cap is the only shape a cut-off read takes.
+    return { scores, total, capped: Math.max(total, scores.length) >= MAX_SCORES_PER_QUERY };
   }
 
   async getTrace(traceId: string): Promise<GetTraceResponse> {

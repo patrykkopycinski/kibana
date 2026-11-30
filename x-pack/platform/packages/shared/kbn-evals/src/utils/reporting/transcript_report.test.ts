@@ -701,6 +701,36 @@ describe('transcript report', () => {
       });
     });
 
+    it('falls back to the trace when the stored output records no reply', () => {
+      // The answer helper takes the last stored message, and the stored messages carry no role:
+      // a run that ended before the model replied leaves the question as that last message.
+      const noReply: StoredExampleDetails = {
+        input: { question: 'Full question text?' },
+        output: {
+          steps: [{ type: 'tool_call', tool_id: 'platform.core.search' }],
+          messages: [{ message: 'Full question text?' }],
+        },
+      };
+      const hydration = createHydration({
+        details: new Map([[detailKey('exp-a', 'ex-1'), noReply]]),
+        traces: new Map([['trace-a', traceSummary()]]),
+      });
+
+      const [cell] = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [experiment('exp-a', scores)],
+        hydration,
+      }).examples[0].repetitions[0].cells;
+
+      expect(cell).toMatchObject({
+        answer: 'Answer from the trace',
+        answerSource: 'trace',
+        // The stored output still recorded the tool call, so it remains the authority on tools.
+        toolTrail: ['platform.core.search'],
+        toolTrailSource: 'output',
+      });
+    });
+
     it('falls back to the trace when the stored output is missing', () => {
       const hydration = createHydration({
         details: new Map([[detailKey('exp-a', 'ex-1'), { input: null, output: null }]]),
@@ -1302,6 +1332,25 @@ describe('transcript report', () => {
   });
 
   describe('cap warning', () => {
+    it('does not claim that examples are missing, because the scores API cannot report that', () => {
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment(
+            'exp-a',
+            [createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 })],
+            true
+          ),
+        ],
+        hydration: createHydration(),
+      });
+
+      const warning = report.warnings.find((line) => line.includes('exp-a'));
+      expect(warning).toContain('reached the');
+      expect(warning).toMatch(/may be missing/);
+      expect(warning).not.toMatch(/are missing/);
+    });
+
     it('names every experiment that hit the scores API cap', () => {
       const report = buildTranscriptReport({
         droppedExamples: 0,

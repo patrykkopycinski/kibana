@@ -364,14 +364,8 @@ export const compareCmd: Command<void> = {
       );
     }
 
+    // One result per (dataset, evaluator) slice, and at least one pair was checked above.
     const results = compareScores(pairs, repetitions);
-    if (results.length === 0) {
-      progress.warning('No comparison results returned.');
-      if (regressionGate) {
-        writeVerdict(inconclusiveVerdict('no comparison results'));
-      }
-      return;
-    }
 
     const regressionGateVerdict = regressionGate
       ? evaluateRegressionGate({

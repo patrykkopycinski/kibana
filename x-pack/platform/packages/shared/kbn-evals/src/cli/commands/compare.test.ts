@@ -42,6 +42,7 @@ describe('compareCmd', () => {
   };
   const getExperimentScores = jest.fn();
   let log: ToolingLog;
+  let stderr: jest.SpyInstance;
   let stdout: jest.SpyInstance;
 
   const restore = (name: 'EVAL_SPACE_IDS' | 'EVAL_KBN_URL', value: string | undefined) => {
@@ -53,18 +54,30 @@ describe('compareCmd', () => {
   };
 
   const run = (argv: string[]) => {
-    const flagsReader = new FlagsReader(getFlags(argv, compareCmd.flags));
-    return compareCmd.run({ log, flagsReader } as never);
+    const flags = getFlags(argv, compareCmd.flags);
+    const flagsReader = new FlagsReader(flags);
+    return compareCmd.run({ log, flags, flagsReader } as never);
   };
 
   const printed = () => stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+
+  // Each line the stderr log writes is `<level tag> <message>\n`, so an assertion names both.
+  const progressLines = () =>
+    stderr.mock.calls
+      .map(([chunk]) =>
+        String(chunk)
+          .replace(/\x1b\[[0-9;]*m/g, '')
+          .trimEnd()
+      )
+      .filter((line) => line !== '');
+  const infoLine = (message: string) => ` info ${message}`;
+  const warnLine = (message: string) => ` warn ${message}`;
 
   beforeEach(() => {
     delete process.env.EVAL_SPACE_IDS;
     delete process.env.EVAL_KBN_URL;
     log = new ToolingLog();
-    jest.spyOn(log, 'info').mockImplementation(() => true);
-    jest.spyOn(log, 'warning').mockImplementation(() => true);
+    stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
     getExperimentScores
@@ -108,7 +121,7 @@ describe('compareCmd', () => {
   it('compares two experiment ids directly and prints a markdown report', async () => {
     await run(['exp-target', 'exp-baseline', '--format', 'markdown']);
 
-    expect(createEvalsClientFromEnv).toHaveBeenCalledWith(log, undefined);
+    expect(createEvalsClientFromEnv).toHaveBeenCalledWith(expect.any(ToolingLog), undefined);
     // Both experiments are read with no suite filter in direct mode.
     expect(getExperimentScores).toHaveBeenCalledWith('exp-target', undefined);
     expect(getExperimentScores).toHaveBeenCalledWith('exp-baseline', undefined);
@@ -117,8 +130,8 @@ describe('compareCmd', () => {
     expect(markdown).toContain('exp-target');
     expect(markdown).toContain('exp-baseline');
     // The paired comparison ran for real: both examples were paired.
-    expect(log.info).toHaveBeenCalledWith(
-      expect.stringContaining('Built 2 pairs with repetition policy "mean"')
+    expect(progressLines()).toContainEqual(
+      expect.stringMatching(/^ info Built 2 pairs with repetition policy "mean"/)
     );
   });
 
@@ -128,5 +141,29 @@ describe('compareCmd', () => {
     );
 
     expect(createEvalsClientFromEnv).not.toHaveBeenCalled();
+  });
+
+  it('keeps stdout to the markdown report alone and sends progress and warnings to stderr', async () => {
+    // A Kibana URL that is not a URL makes the command warn while it builds the report.
+    process.env.EVAL_KBN_URL = 'not a url';
+
+    await run(['exp-target', 'exp-baseline', '--format', 'markdown']);
+
+    // stdout: the report and nothing else, in a single write.
+    expect(stdout).toHaveBeenCalledTimes(1);
+    const report = printed();
+    expect(report).toContain('exp-target');
+    expect(report).toContain('exp-baseline');
+    expect(report.endsWith('\n')).toBe(true);
+    expect(report).not.toContain('overlapping dataset');
+    expect(report).not.toContain('Built 2 pairs');
+    expect(report).not.toContain('Invalid Kibana URL');
+
+    // stderr: the progress lines and the warning, each at its own level.
+    expect(progressLines()).toEqual([
+      infoLine('Found 1 overlapping dataset(s).'),
+      infoLine('Built 2 pairs with repetition policy "mean" (skipped 0 unpaired, 0 null scores).'),
+      warnLine('Invalid Kibana URL for compare page link.'),
+    ]);
   });
 });

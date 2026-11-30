@@ -9,8 +9,8 @@ import Fs from 'fs';
 import Path from 'path';
 import inquirer from 'inquirer';
 import { createFlagError } from '@kbn/dev-cli-errors';
-import type { FlagOptions, FlagsReader } from '@kbn/dev-cli-runner';
-import type { ToolingLog } from '@kbn/tooling-log';
+import type { FlagOptions, Flags, FlagsReader } from '@kbn/dev-cli-runner';
+import { ToolingLog, pickLevelFromFlags } from '@kbn/tooling-log';
 import { KbnClient } from '@kbn/kbn-client';
 import { resolveEvalSuites, type EvalSuiteDefinition } from './suites';
 import {
@@ -219,6 +219,14 @@ export const readSpaceIdsFlag = (flagsReader: FlagsReader): string[] | undefined
 };
 
 const DEFAULT_EVAL_KBN_URL = 'http://elastic:changeme@localhost:5601';
+
+/**
+ * A log for progress and warnings that writes to stderr, at the level the CLI's `--quiet`,
+ * `--verbose` etc. flags chose. A command whose report goes to stdout logs through this, so
+ * `node scripts/evals <cmd> ... > report.md` captures the report and nothing else.
+ */
+export const createStderrLog = (flags: Flags): ToolingLog =>
+  new ToolingLog({ level: pickLevelFromFlags(flags), writeTo: process.stderr });
 
 /**
  * An `EvalsClient` for the Kibana named by `EVAL_KBN_URL` / `EVAL_KBN_API_KEY`, after checking

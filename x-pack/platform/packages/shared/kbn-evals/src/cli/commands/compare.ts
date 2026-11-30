@@ -12,7 +12,7 @@ import { compareScores, pairScores, RepetitionPolicy } from '@kbn/evals-common';
 import type { BaselineExperiment } from '../../utils/evals_client';
 import { getSpaceIdsFromEnv } from '../../utils/space_ids';
 import { buildExecutionCompareUrl } from '../../utils/evals_ui_url';
-import { createEvalsClientFromEnv, readSpaceIdsFlag } from '../run_helpers';
+import { createEvalsClientFromEnv, createStderrLog, readSpaceIdsFlag } from '../run_helpers';
 import { formatCompareReport } from '../../utils/reporting/compare_report';
 import { formatMarkdownCompareReport } from '../../utils/reporting/compare_markdown_report';
 import type {
@@ -131,7 +131,10 @@ export const compareCmd: Command<void> = {
       --verdict-output     Write the regression gate verdict as JSON to this file
     `,
   },
-  run: async ({ log, flagsReader }) => {
+  run: async ({ log, flags, flagsReader }) => {
+    // Progress and warnings go to stderr: a markdown report redirected from stdout must not
+    // contain them. The terminal report is itself logged, so it stays on `log`.
+    const progress = createStderrLog(flags);
     const positionals = flagsReader.getPositionals();
     const baselineBranch = flagsReader.string('baseline-branch');
     const suiteId = flagsReader.string('suite');
@@ -165,13 +168,13 @@ export const compareCmd: Command<void> = {
       throw createFlagError('The --gate-* flags require --suite.');
     }
     const writeVerdict = (verdict: RegressionGateVerdict) => {
-      log.info(`Regression gate: ${verdict.state} (${verdict.summary})`);
+      progress.info(`Regression gate: ${verdict.state} (${verdict.summary})`);
       if (verdictOutputPath) {
         Fs.writeFileSync(verdictOutputPath, JSON.stringify(verdict));
       }
     };
 
-    const evalsClient = await createEvalsClientFromEnv(log, spaceIds);
+    const evalsClient = await createEvalsClientFromEnv(progress, spaceIds);
 
     let targetExperimentId: string;
     let baselineExperimentId: string;
@@ -198,10 +201,10 @@ export const compareCmd: Command<void> = {
           baseExecutionId: targetExperimentId,
         });
         if (resolved) {
-          log.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
+          progress.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
           targetExperimentId = resolved.executionId;
         } else {
-          log.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
+          progress.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
         }
       }
 
@@ -211,7 +214,7 @@ export const compareCmd: Command<void> = {
         ? targetExperimentId.split('::').pop()
         : undefined;
 
-      log.info(
+      progress.info(
         `Looking up latest baseline experiment for suite "${suiteId}" on branch "${baselineBranch}"${
           taskModelId ? ` (model: ${taskModelId})` : ''
         }...`
@@ -225,7 +228,7 @@ export const compareCmd: Command<void> = {
       });
 
       if (!baselineMetadata) {
-        log.warning(
+        progress.warning(
           `No baseline experiment found for suite ${suiteId} on branch ${baselineBranch}. Nothing to compare.`
         );
         if (regressionGate) {
@@ -235,7 +238,7 @@ export const compareCmd: Command<void> = {
       }
 
       baselineExperimentId = baselineMetadata.executionId;
-      log.info(`Found baseline experiment: ${baselineExperimentId}`);
+      progress.info(`Found baseline experiment: ${baselineExperimentId}`);
     } else {
       [targetExperimentId, baselineExperimentId] = positionals;
       if (!targetExperimentId || !baselineExperimentId) {
@@ -260,10 +263,10 @@ export const compareCmd: Command<void> = {
             baseExecutionId: id,
           });
           if (resolved) {
-            log.info(`Resolved experiment ${id} → ${resolved.executionId}`);
+            progress.info(`Resolved experiment ${id} → ${resolved.executionId}`);
             return resolved.executionId;
           }
-          log.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
+          progress.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
           return id;
         };
 
@@ -326,7 +329,7 @@ export const compareCmd: Command<void> = {
       throw new Error('No overlapping datasets found between the two experiments.');
     }
 
-    log.info(`Found ${overlappingDatasetIds.length} overlapping dataset(s).`);
+    progress.info(`Found ${overlappingDatasetIds.length} overlapping dataset(s).`);
 
     const overlappingDatasetSet = new Set(overlappingDatasetIds);
     const filteredTargetScores = targetExperimentScores.filter((score) =>
@@ -352,18 +355,18 @@ export const compareCmd: Command<void> = {
       throw new Error('No paired scores found between the two experiments.');
     }
 
-    log.info(
+    progress.info(
       `Built ${pairs.length} pairs with repetition policy "${repetitionPolicy}" (skipped ${skippedMissingPairs} unpaired, ${skippedNullScores} null scores).`
     );
     if (rejectedSlices.length > 0) {
-      log.warning(
+      progress.warning(
         `Left out of the median comparison (score outside [0, 1]): ${rejectedNames.join(', ')}.`
       );
     }
 
     const results = compareScores(pairs, repetitions);
     if (results.length === 0) {
-      log.warning('No comparison results returned.');
+      progress.warning('No comparison results returned.');
       if (regressionGate) {
         writeVerdict(inconclusiveVerdict('no comparison results'));
       }
@@ -393,7 +396,7 @@ export const compareCmd: Command<void> = {
           })
         : undefined;
       if (effectiveKibanaUrl && !comparePageUrl) {
-        log.warning('Invalid Kibana URL for compare page link.');
+        progress.warning('Invalid Kibana URL for compare page link.');
       }
 
       const markdown = formatMarkdownCompareReport({
@@ -414,7 +417,7 @@ export const compareCmd: Command<void> = {
 
       if (outputPath) {
         Fs.appendFileSync(outputPath, markdown + '\n\n');
-        log.info(`Markdown report appended to ${outputPath}`);
+        progress.info(`Markdown report appended to ${outputPath}`);
       } else {
         process.stdout.write(markdown + '\n');
       }

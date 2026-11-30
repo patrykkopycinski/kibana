@@ -56,23 +56,36 @@ describe('transcriptCmd', () => {
   const findLatestExperimentForBuild = jest.fn();
 
   let log: ToolingLog;
+  let stderr: jest.SpyInstance;
   let stdout: jest.SpyInstance;
   let tmpDir: string;
   const originalSpaceIds = process.env.EVAL_SPACE_IDS;
 
   const run = (argv: string[]) => {
-    const flagsReader = new FlagsReader(getFlags(argv, transcriptCmd.flags));
-    return transcriptCmd.run({ log, flagsReader } as never);
+    const flags = getFlags(argv, transcriptCmd.flags);
+    const flagsReader = new FlagsReader(flags);
+    return transcriptCmd.run({ log, flags, flagsReader } as never);
   };
 
   const printed = () => stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+
+  // Each line the stderr log writes is `<level tag> <message>\n`, so an assertion names both.
+  const progressLines = () =>
+    stderr.mock.calls
+      .map(([chunk]) =>
+        String(chunk)
+          .replace(/\x1b\[[0-9;]*m/g, '')
+          .trimEnd()
+      )
+      .filter((line) => line !== '');
+  const infoLine = (message: string) => ` info ${message}`;
+  const warnLine = (message: string) => ` warn ${message}`;
 
   beforeEach(() => {
     delete process.env.EVAL_SPACE_IDS;
     tmpDir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'transcript-command-test-'));
     log = new ToolingLog();
-    jest.spyOn(log, 'info').mockImplementation(() => true);
-    jest.spyOn(log, 'warning').mockImplementation(() => true);
+    stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
     getExperimentScoresWithTotal.mockReset().mockImplementation(async (experimentId: string) => ({
@@ -129,11 +142,11 @@ describe('transcriptCmd', () => {
 
     it('passes --space-ids to the client, falling back to EVAL_SPACE_IDS', async () => {
       await run(['exp-a', 'exp-b', '--space-ids', 'team-a']);
-      expect(createEvalsClientFromEnv).toHaveBeenLastCalledWith(log, ['team-a']);
+      expect(createEvalsClientFromEnv).toHaveBeenLastCalledWith(expect.any(ToolingLog), ['team-a']);
 
       process.env.EVAL_SPACE_IDS = 'team-b';
       await run(['exp-a', 'exp-b']);
-      expect(createEvalsClientFromEnv).toHaveBeenLastCalledWith(log, ['team-b']);
+      expect(createEvalsClientFromEnv).toHaveBeenLastCalledWith(expect.any(ToolingLog), ['team-b']);
     });
   });
 
@@ -167,7 +180,7 @@ describe('transcriptCmd', () => {
 
       expect(Fs.readFileSync(outputPath, 'utf8')).toContain('answer from exp-a');
       expect(stdout).not.toHaveBeenCalled();
-      expect(log.info).toHaveBeenCalledWith(`Transcript report written to ${outputPath}`);
+      expect(progressLines()).toContain(infoLine(`Transcript report written to ${outputPath}`));
     });
   });
 
@@ -182,7 +195,9 @@ describe('transcriptCmd', () => {
         suiteId: 'suite',
         baseExecutionId: 'bk-1',
       });
-      expect(log.info).toHaveBeenCalledWith('Resolved experiment bk-1 → bk-1::suite::model-x');
+      expect(progressLines()).toContain(
+        infoLine('Resolved experiment bk-1 → bk-1::suite::model-x')
+      );
       expect(getExperimentScoresWithTotal).toHaveBeenCalledWith('bk-1::suite::model-x', {
         suiteId: 'suite',
         executionId: 'bk-1::suite::model-x',
@@ -203,8 +218,8 @@ describe('transcriptCmd', () => {
     it('warns and keeps the raw id when a base build id resolves to nothing', async () => {
       await run(['bk-1', 'bk-2', '--suite', 'suite']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not resolve experiment for base ID "bk-1"; using raw ID.'
+      expect(progressLines()).toContain(
+        warnLine('Could not resolve experiment for base ID "bk-1"; using raw ID.')
       );
       expect(getExperimentScoresWithTotal).toHaveBeenCalledWith('bk-1', expect.any(Object));
     });
@@ -231,8 +246,10 @@ describe('transcriptCmd', () => {
       await run(['exp-a', 'exp-b']);
 
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read stored output for 4 repetition(s) (first failure: 404 not found); falling back to traces.'
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 4 repetition(s) (first failure: 404 not found); falling back to traces.'
+        )
       );
       expect(printed()).not.toContain('answer from exp-a');
     });
@@ -253,9 +270,9 @@ describe('transcriptCmd', () => {
       await done;
 
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(5);
-      expect(log.warning).not.toHaveBeenCalledWith(
-        expect.stringContaining('Could not read stored output')
-      );
+      expect(
+        progressLines().filter((line) => line.includes('Could not read stored output'))
+      ).toEqual([]);
     });
 
     it('does not retry a deterministic failure', async () => {
@@ -269,8 +286,10 @@ describe('transcriptCmd', () => {
       await run(['exp-a', 'exp-b']);
 
       expect(getExperimentExampleDetails).toHaveBeenCalledTimes(4);
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 2 repetition(s) (first failure: 404 Not Found); falling back to traces.'
+        )
       );
     });
 
@@ -288,9 +307,11 @@ describe('transcriptCmd', () => {
 
       expect(getTrace).toHaveBeenCalledTimes(1);
       expect(getTrace).toHaveBeenCalledWith('trace-shared');
-      expect(log.info).toHaveBeenCalledWith('Reading 1 trace(s)...');
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read 1 trace(s) (first failure: 404 Not Found); they are shown as unavailable.'
+      expect(progressLines()).toContain(infoLine('Reading 1 trace(s)...'));
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read 1 trace(s) (first failure: 404 Not Found); they are shown as unavailable.'
+        )
       );
     });
 
@@ -307,8 +328,10 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read 2 trace(s) (first failure: Unexpected token < in JSON at position 0); they are shown as unavailable.'
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read 2 trace(s) (first failure: Unexpected token < in JSON at position 0); they are shown as unavailable.'
+        )
       );
     });
 
@@ -321,8 +344,10 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read stored output for 2 repetition(s) (first failure: plain failure); falling back to traces.'
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 2 repetition(s) (first failure: plain failure); falling back to traces.'
+        )
       );
     });
 
@@ -337,8 +362,10 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read stored output for 2 repetition(s) (first failure: 429 rate limited); falling back to traces.'
+      expect(progressLines()).toContain(
+        warnLine(
+          'Could not read stored output for 2 repetition(s) (first failure: 429 rate limited); falling back to traces.'
+        )
       );
       expect(printed()).toContain('answer from exp-a');
       expect(printed()).toContain('answer from exp-b');
@@ -352,9 +379,9 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).not.toHaveBeenCalledWith(
-        expect.stringContaining('Could not read stored output')
-      );
+      expect(
+        progressLines().filter((line) => line.includes('Could not read stored output'))
+      ).toEqual([]);
       // A null input and output are read details, not failures: with nothing stored the report
       // falls back to the scores API's `preview of ex-1` for the question.
       expect(printed()).toContain('preview of ex-1');
@@ -389,8 +416,10 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        '2 trace(s) have no chat span for the model they were scored under; their answers come from the stored task output where present, and are unavailable otherwise.'
+      expect(progressLines()).toContain(
+        warnLine(
+          '2 trace(s) have no chat span for the model they were scored under; their answers come from the stored task output where present, and are unavailable otherwise.'
+        )
       );
       // The trace is only the fallback for answers: the stored output still shows.
       expect(printed()).toContain('answer from exp-a');
@@ -408,10 +437,12 @@ describe('transcriptCmd', () => {
       await run(['exp-a', 'exp-b']);
 
       expect(getTrace).toHaveBeenCalledTimes(2);
-      expect(log.warning).not.toHaveBeenCalledWith(
-        expect.stringContaining('have no chat span for the model they were scored under')
-      );
-      expect(log.warning).not.toHaveBeenCalledWith(expect.stringContaining('Could not read'));
+      expect(
+        progressLines().filter((line) =>
+          line.includes('have no chat span for the model they were scored under')
+        )
+      ).toEqual([]);
+      expect(progressLines().filter((line) => line.includes('Could not read'))).toEqual([]);
       expect(printed()).toContain('unavailable (trace has no spans or could not be read)');
     });
 
@@ -472,8 +503,8 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read dataset ds-1 (boom); its expected answers are omitted.'
+      expect(progressLines()).toContain(
+        warnLine('Could not read dataset ds-1 (boom); its expected answers are omitted.')
       );
       expect(stdout).toHaveBeenCalled();
     });
@@ -483,8 +514,8 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Could not read dataset ds-1 (plain failure); its expected answers are omitted.'
+      expect(progressLines()).toContain(
+        warnLine('Could not read dataset ds-1 (plain failure); its expected answers are omitted.')
       );
     });
 
@@ -493,9 +524,37 @@ describe('transcriptCmd', () => {
 
       await run(['exp-a', 'exp-b']);
 
-      expect(log.warning).toHaveBeenCalledWith(
-        'Dataset ds-1 was not found; its expected answers are omitted.'
+      expect(progressLines()).toContain(
+        warnLine('Dataset ds-1 was not found; its expected answers are omitted.')
       );
+    });
+  });
+
+  describe('streams', () => {
+    it('keeps stdout to the report alone and sends progress and warnings to stderr', async () => {
+      // A dataset that cannot be read makes the command warn while it builds the report.
+      fetchDatasetById.mockRejectedValue(
+        Object.assign(new Error('boom'), { response: { status: 400 } })
+      );
+
+      await run(['exp-a', 'exp-b']);
+
+      // stdout: the report and nothing else, in a single write.
+      expect(stdout).toHaveBeenCalledTimes(1);
+      const report = printed();
+      expect(report).toContain('answer from exp-a');
+      expect(report).toContain('answer from exp-b');
+      expect(report.startsWith('# ')).toBe(true);
+      expect(report).not.toContain('Reading stored output');
+      expect(report).not.toContain('Reading 0 trace(s)');
+      expect(report).not.toContain('Could not read dataset');
+
+      // stderr: the progress lines and the warning, each at its own level.
+      expect(progressLines()).toEqual([
+        infoLine('Reading stored output for 4 example repetition(s)...'),
+        infoLine('Reading 0 trace(s)...'),
+        warnLine('Could not read dataset ds-1 (boom); its expected answers are omitted.'),
+      ]);
     });
   });
 
@@ -508,8 +567,8 @@ describe('transcriptCmd', () => {
 
     await run(['exp-a', 'exp-b']);
 
-    expect(log.warning).toHaveBeenCalledWith(
-      expect.stringContaining('Experiment exp-a reached the')
+    expect(progressLines()).toEqual(
+      expect.arrayContaining([expect.stringContaining('Experiment exp-a reached the')])
     );
   });
 });

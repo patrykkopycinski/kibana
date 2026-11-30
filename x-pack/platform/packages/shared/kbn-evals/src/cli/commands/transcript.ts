@@ -13,7 +13,7 @@ import { summarizeTraceSpans } from '@kbn/evals-common';
 import type { TraceSummary } from '@kbn/evals-common';
 import { isRetryable } from '../../utils/retry_utils';
 import { getSpaceIdsFromEnv } from '../../utils/space_ids';
-import { createEvalsClientFromEnv, readSpaceIdsFlag } from '../run_helpers';
+import { createEvalsClientFromEnv, createStderrLog, readSpaceIdsFlag } from '../run_helpers';
 import type {
   StoredExampleDetails,
   TranscriptExperiment,
@@ -97,7 +97,10 @@ export const transcriptCmd: Command<void> = {
       --space-ids       Spaces the experiments were run in
     `,
   },
-  run: async ({ log, flagsReader }) => {
+  run: async ({ flags, flagsReader }) => {
+    // The report goes to stdout, so progress and warnings go to stderr: a redirected report
+    // must not contain them.
+    const progress = createStderrLog(flags);
     const positionals = flagsReader.getPositionals();
     const format = flagsReader.string('format') ?? 'md';
     const outputPath = flagsReader.string('output');
@@ -115,7 +118,7 @@ export const transcriptCmd: Command<void> = {
       );
     }
 
-    const evalsClient = await createEvalsClientFromEnv(log, spaceIds);
+    const evalsClient = await createEvalsClientFromEnv(progress, spaceIds);
 
     // A base build ID (no "::" parts) is resolved to the full composite execution ID so the
     // server's exact-term metadata.execution_id query finds the scores.
@@ -127,10 +130,10 @@ export const transcriptCmd: Command<void> = {
           baseExecutionId: id,
         });
         if (resolved) {
-          log.info(`Resolved experiment ${id} → ${resolved.executionId}`);
+          progress.info(`Resolved experiment ${id} → ${resolved.executionId}`);
           return resolved.executionId;
         }
-        log.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
+        progress.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
         return id;
       })
     );
@@ -153,7 +156,7 @@ export const transcriptCmd: Command<void> = {
 
     // Stored input/output per repetition. Missing output is not an error: the trace is the fallback.
     const refs = collectRepetitionRefs(experiments);
-    log.info(`Reading stored output for ${refs.length} example repetition(s)...`);
+    progress.info(`Reading stored output for ${refs.length} example repetition(s)...`);
     const details = new Map<string, StoredExampleDetails | null>();
     const detailResults = await settleAll(refs, (ref) =>
       withOneRetry(() =>
@@ -180,7 +183,7 @@ export const transcriptCmd: Command<void> = {
       details.set(key, { input: example.input ?? null, output: task.output ?? null });
     });
     if (detailFailures > 0) {
-      log.warning(
+      progress.warning(
         `Could not read stored output for ${detailFailures} repetition(s) (first failure: ${firstDetailFailure}); falling back to traces.`
       );
     }
@@ -196,7 +199,7 @@ export const transcriptCmd: Command<void> = {
       }
     }
     const traceIds = [...traceModels.keys()];
-    log.info(`Reading ${traceIds.length} trace(s)...`);
+    progress.info(`Reading ${traceIds.length} trace(s)...`);
     const traces = new Map<string, TraceSummary | null>();
     const traceResults = await settleAll(traceIds, (traceId) =>
       withOneRetry(() => evalsClient.getTrace(traceId))
@@ -217,12 +220,12 @@ export const transcriptCmd: Command<void> = {
       traces.set(traceId, summary);
     });
     if (traceFailures > 0) {
-      log.warning(
+      progress.warning(
         `Could not read ${traceFailures} trace(s) (first failure: ${firstTraceFailure}); they are shown as unavailable.`
       );
     }
     if (modelMismatches > 0) {
-      log.warning(
+      progress.warning(
         `${modelMismatches} trace(s) have no chat span for the model they were scored under; their answers come from the stored task output where present, and are unavailable otherwise.`
       );
     }
@@ -235,7 +238,7 @@ export const transcriptCmd: Command<void> = {
       try {
         dataset = await withOneRetry(() => evalsClient.fetchDatasetById(datasetId));
       } catch (error) {
-        log.warning(
+        progress.warning(
           `Could not read dataset ${datasetId} (${
             error instanceof Error ? error.message : String(error)
           }); its expected answers are omitted.`
@@ -243,7 +246,7 @@ export const transcriptCmd: Command<void> = {
         continue;
       }
       if (!dataset) {
-        log.warning(`Dataset ${datasetId} was not found; its expected answers are omitted.`);
+        progress.warning(`Dataset ${datasetId} was not found; its expected answers are omitted.`);
         continue;
       }
       const matched = expectedOutputsByExample(datasetId, dataset.examples, scoredExamples);
@@ -259,7 +262,7 @@ export const transcriptCmd: Command<void> = {
       sortEvaluator,
     });
     for (const warning of report.warnings) {
-      log.warning(warning);
+      progress.warning(warning);
     }
 
     const rendered =
@@ -267,7 +270,7 @@ export const transcriptCmd: Command<void> = {
 
     if (outputPath) {
       Fs.writeFileSync(outputPath, rendered);
-      log.info(`Transcript report written to ${outputPath}`);
+      progress.info(`Transcript report written to ${outputPath}`);
     } else {
       process.stdout.write(rendered);
     }

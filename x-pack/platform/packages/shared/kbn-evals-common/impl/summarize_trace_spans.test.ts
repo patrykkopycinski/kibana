@@ -134,21 +134,33 @@ describe('summarizeTraceSpans answer extraction', () => {
     expect(summary?.answer).toBeUndefined();
   });
 
-  it('leaves answer undefined when the last subject stop span is unreadable, not the earlier draft', () => {
-    // An unreadable output cannot say whether it was the final answer, so it replaces the earlier
-    // stop text with nothing: that text was a draft of a reply that the trace cannot show.
-    const draft = span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the draft')]));
-    const unreadable = ['[{"role":"assistant",', '{"not":"an array"}', '42'];
-    for (const raw of unreadable) {
+  it('keeps the last stop answer when a later subject span has no output to read', () => {
+    // A span whose output is absent, not a string or not JSON is not known to be a stop span: it
+    // may be a tool call whose output was not captured, or a span that carries usage only. It
+    // leaves the answer as it was, as a readable tool-call turn does.
+    const answer = span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the answer')]));
+    const later: Array<Record<string, unknown>> = [
+      {},
+      { 'gen_ai.usage.output_tokens': '5' },
+      { 'gen_ai.output.messages': 42 },
+      { 'gen_ai.output.messages': '[{"role":"assistant",' },
+    ];
+    for (const attributes of later) {
       const summary = summarizeTraceSpans(
-        trace([draft, span(`chat ${SUBJECT}`, 'b', 20, { 'gen_ai.output.messages': raw })]),
+        trace([answer, span(`chat ${SUBJECT}`, 'b', 20, attributes)]),
         SUBJECT
       );
-      expect(summary?.answer).toBeUndefined();
+      expect(summary?.answer).toBe('the answer');
+      expect(summary?.subjectChatSpans).toBe(2);
     }
-    // An output that is not a string at all is unreadable the same way.
+  });
+
+  it('leaves answer undefined when the last subject stop span is readable but says nothing', () => {
+    // Only a span known to have ended with `stop` can say the earlier text was a draft: a readable
+    // stop message with no text parts does, and an unreadable output is not known to be one.
+    const draft = span(`chat ${SUBJECT}`, 'a', 10, output('stop', [text('the draft')]));
     const summary = summarizeTraceSpans(
-      trace([draft, span(`chat ${SUBJECT}`, 'b', 20, { 'gen_ai.output.messages': 42 })]),
+      trace([draft, span(`chat ${SUBJECT}`, 'b', 20, output('stop', []))]),
       SUBJECT
     );
     expect(summary?.answer).toBeUndefined();

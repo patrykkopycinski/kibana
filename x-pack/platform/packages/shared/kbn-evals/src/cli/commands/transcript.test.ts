@@ -976,6 +976,11 @@ describe('transcriptCmd', () => {
         )
       );
       expect(stdout).toHaveBeenCalledTimes(1);
+      // The report says it too: a reader of the file cannot see the terminal, and an expected
+      // column that is empty because the read failed must not look like one that was always empty.
+      expect(printed()).toContain(
+        '> **Warning:** Could not read dataset ds-1 (422 Unprocessable Entity); its expected answers are omitted.'
+      );
     });
 
     it('still warns and omits expected answers when the dataset read is a 404', async () => {
@@ -1033,7 +1038,11 @@ describe('transcriptCmd', () => {
       expect(report.startsWith('# ')).toBe(true);
       expect(report).not.toContain('Reading stored output');
       expect(report).not.toContain('Reading 0 trace(s)');
-      expect(report).not.toContain('Could not read dataset');
+      // The one thing that is both: a warning about the report's own completeness is in the report,
+      // so a reader of the file sees why the expected answers are missing, and it is logged too.
+      expect(report).toContain(
+        '> **Warning:** Could not read dataset ds-1 (400 boom); its expected answers are omitted.'
+      );
 
       // stderr: the progress lines and the warning, each at its own level.
       expect(progressLines()).toEqual([

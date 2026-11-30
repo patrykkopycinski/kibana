@@ -93,9 +93,9 @@ const describeDegradedFailure = (reason: unknown): string => {
  * request itself, so it rejects every repetition the same way, and degrading it would write the
  * report the fatal path exists to prevent.
  *
- * A dataset read only supplies the expected answers, so any client error on it degrades the report
- * with a warning: the answers are still the ones that were read, and the report says which
- * expected answers it omits.
+ * A dataset read only supplies the expected answers, so any client error on it degrades the report:
+ * the answers are still the ones that were read, and the report says in a warning of its own which
+ * expected answers it omits, so the file never shows an empty expected column without a reason.
  */
 const failureClass = (reason: unknown, read: 'report' | 'dataset'): 'fallback' | 'fatal' => {
   const status = failureStatus(reason);
@@ -344,6 +344,9 @@ export const transcriptCmd: Command<void> = {
     const scoredByDataset = collectScoredExamples(experiments, details);
     const expected = new Map<string, unknown>();
     const expectedByPosition = new Set<string>();
+    // Written into the report, so a reader of the file sees why the expected column is missing
+    // what it is missing; the report's warnings are logged once below.
+    const unreadDatasets: string[] = [];
     for (const [datasetId, scoredExamples] of scoredByDataset) {
       let dataset: Awaited<ReturnType<typeof evalsClient.fetchDatasetById>>;
       try {
@@ -352,7 +355,7 @@ export const transcriptCmd: Command<void> = {
         if (failureClass(error, 'dataset') === 'fatal') {
           throw new FatalReadError('dataset', { reason: error, subject: datasetId }, 1, 1);
         }
-        progress.warning(
+        unreadDatasets.push(
           `Could not read dataset ${datasetId} (${describeDegradedFailure(
             error
           )}); its expected answers are omitted.`
@@ -360,7 +363,9 @@ export const transcriptCmd: Command<void> = {
         continue;
       }
       if (!dataset) {
-        progress.warning(`Dataset ${datasetId} was not found; its expected answers are omitted.`);
+        unreadDatasets.push(
+          `Dataset ${datasetId} was not found; its expected answers are omitted.`
+        );
         continue;
       }
       const matched = expectedOutputsByExample(datasetId, dataset.examples, scoredExamples);
@@ -368,7 +373,13 @@ export const transcriptCmd: Command<void> = {
       matched.byPosition.forEach((key) => expectedByPosition.add(key));
     }
 
-    const hydration: TranscriptHydration = { details, traces, expected, expectedByPosition };
+    const hydration: TranscriptHydration = {
+      details,
+      traces,
+      expected,
+      expectedByPosition,
+      unreadDatasets,
+    };
     const report = buildTranscriptReport({
       experiments,
       droppedExamples,

@@ -43,6 +43,11 @@ export interface TranscriptHydration {
   expected: Map<string, unknown>;
   /** `exampleKey`s whose expected output was matched by position in the dataset only. */
   expectedByPosition?: Set<string>;
+  /**
+   * A warning per dataset whose expected outputs could not be read, so the report says why its
+   * expected answers are missing instead of showing none without a reason.
+   */
+  unreadDatasets?: string[];
 }
 
 export type AnswerSource = 'output' | 'trace' | 'unavailable';
@@ -294,10 +299,11 @@ const questionKeyOf = (record: Record<string, unknown>): string | undefined =>
     return typeof value === 'string' && value.trim().length > 0;
   });
 
+/** The question shown in the report: the same one the echo check compares with, never another. */
 const questionOf = (input: unknown): string => {
   if (!input || typeof input !== 'object') return asText(input);
   const record = input as Record<string, unknown>;
-  const key = QUESTION_KEYS.find((candidate) => typeof record[candidate] === 'string');
+  const key = questionKeyOf(record);
   return key ? (record[key] as string) : asText(input);
 };
 
@@ -504,14 +510,17 @@ export const buildTranscriptReport = ({
   sortEvaluator?: string;
 }): TranscriptReport => {
   const experimentIds = experiments.map((experiment) => experiment.experimentId);
-  const warnings = experiments
-    .filter((experiment) => experiment.capped)
-    .map(
-      (experiment) =>
-        `Experiment ${experiment.experimentId} reached the ${MAX_SCORES_PER_QUERY.toLocaleString(
-          'en-US'
-        )}-score-document cap of the scores API; examples beyond it may be missing from this report.`
-    );
+  const warnings: string[] = [...(hydration.unreadDatasets ?? [])];
+  warnings.push(
+    ...experiments
+      .filter((experiment) => experiment.capped)
+      .map(
+        (experiment) =>
+          `Experiment ${experiment.experimentId} reached the ${MAX_SCORES_PER_QUERY.toLocaleString(
+            'en-US'
+          )}-score-document cap of the scores API; examples beyond it may be missing from this report.`
+      )
+  );
 
   if (droppedExamples > 0) {
     warnings.push(

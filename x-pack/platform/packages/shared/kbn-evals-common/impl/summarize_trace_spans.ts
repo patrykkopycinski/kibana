@@ -50,22 +50,21 @@ interface OutputMessage {
 /**
  * Concatenated text parts (whitespace-only parts kept so words stay apart) of the messages that
  * ended with `finishReason`; `text` is undefined for none or bad JSON. `matched` says whether any
- * message ended that way at all, so a stop message without text is told apart from no stop message.
- * `unreadable` says the output could not be read at all: it is not a string, not JSON or not an
- * array, so it cannot say whether it was such a message.
+ * message ended that way at all, so a stop message without text is told apart from no stop message
+ * and from an output that could not be read: that one is not known to have ended any way.
  */
 const textOfMessages = (
   raw: unknown,
   finishReason: string
-): { matched: boolean; unreadable?: boolean; text?: string } => {
-  if (typeof raw !== 'string') return { matched: false, unreadable: true };
+): { matched: boolean; text?: string } => {
+  if (typeof raw !== 'string') return { matched: false };
   let messages: unknown;
   try {
     messages = JSON.parse(raw);
   } catch {
-    return { matched: false, unreadable: true };
+    return { matched: false };
   }
-  if (!Array.isArray(messages)) return { matched: false, unreadable: true };
+  if (!Array.isArray(messages)) return { matched: false };
   const matched = (messages as OutputMessage[]).filter(
     (message) => message && typeof message === 'object' && message.finish_reason === finishReason
   );
@@ -139,10 +138,11 @@ export const summarizeTraceSpans = (
         subjectChatSpans++;
         // Spans are start-ordered, so the last subject `stop` span wins. A stop span without
         // text still is that last one: the earlier stop text was not the final answer. A span
-        // whose output cannot be read cannot say whether it was that last one either, so it ends
-        // the earlier text the same way: that text was a draft, not an answer the trace shows.
+        // whose output cannot be read is not known to be a stop span (it may be a tool call whose
+        // output was not captured, or a span that carries usage only), so it leaves the answer as
+        // it was: `finish_reason` exists only inside that output, so nothing else can say.
         const final = finalTextOf(span.attributes?.['gen_ai.output.messages']);
-        if (final.matched || final.unreadable) answer = final.text;
+        if (final.matched) answer = final.text;
         const narration = narrationOf(span.attributes?.['gen_ai.output.messages']);
         if (narration !== undefined) steps.push({ type: 'reasoning', text: narration });
       }

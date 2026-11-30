@@ -776,6 +776,7 @@ describe('transcript report', () => {
               },
             ],
           ]),
+          traces: new Map([['trace-a', traceSummary()]]),
         });
 
         const [cell] = buildTranscriptReport({
@@ -784,7 +785,8 @@ describe('transcript report', () => {
           hydration,
         }).examples[0].repetitions[0].cells;
 
-        expect(cell?.answerSource).not.toBe('output');
+        expect(cell?.answer).toBe('Answer from the trace');
+        expect(cell?.answerSource).toBe('trace');
       }
     });
 
@@ -1058,8 +1060,9 @@ describe('transcript report', () => {
         }).examples[0].question;
       };
 
-      // Later keys are ignored once an earlier one is a string, even if it is empty.
-      expect(questionFor({ question: '', prompt: 'third key' })).toBe('');
+      // A blank key holds no question, so a later key that has one is read, as the echo check reads it.
+      expect(questionFor({ question: '', prompt: 'third key' })).toBe('third key');
+      expect(questionFor({ question: '  ', input: 'second key' })).toBe('second key');
       expect(questionFor({ input: 'second key', prompt: 'third key' })).toBe('second key');
       expect(questionFor({ query: 'fourth key' })).toBe('fourth key');
       // A non-string value in an earlier key does not count.
@@ -1467,6 +1470,27 @@ describe('transcript report', () => {
       expect(capWarnings[0]).toContain(MAX_SCORES_PER_QUERY.toLocaleString('en-US'));
       expect(renderTranscriptMarkdown(report)).toContain('> **Warning:**');
       expect(renderTranscriptHtml(report)).toContain('class="warning"');
+    });
+
+    it('writes why the expected answers of an unread dataset are missing into the report', () => {
+      // A dataset that could not be read leaves the expected column empty without the reader of
+      // the file knowing, so the report carries the same warning the command logs.
+      const omitted =
+        'Could not read dataset ds-1 (422 Unprocessable Entity); its expected answers are omitted.';
+      const report = buildTranscriptReport({
+        droppedExamples: 0,
+        experiments: [
+          experiment('exp-a', [
+            createScore({ experimentId: 'exp-a', exampleId: 'ex-1', score: 1 }),
+          ]),
+        ],
+        hydration: createHydration({ unreadDatasets: [omitted] }),
+      });
+
+      expect(report.warnings).toContain(omitted);
+      const md = renderTranscriptMarkdown(report);
+      expect(md).toContain(`> **Warning:** ${omitted}`);
+      expect(renderTranscriptHtml(report)).toContain(`<div class="warning">${omitted}</div>`);
     });
   });
 

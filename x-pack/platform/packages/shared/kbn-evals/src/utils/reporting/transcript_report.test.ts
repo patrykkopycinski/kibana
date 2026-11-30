@@ -845,6 +845,20 @@ describe('transcript report', () => {
         expect(markdown).toContain('| Answer | Path `C:\\Windows\\Temp` |');
       });
 
+      it('doubles a backslash at the end of a line, so the line break after it survives', () => {
+        // `\<br>` is an escaped literal `<` to a GFM renderer: the row would show the text `<br>`
+        // and lose the break. A shell continuation or a Windows path at a line end does this.
+        const markdown = renderTranscriptMarkdown(
+          build(
+            createHydration({
+              details: new Map([[detailKey('exp-a', 'ex-1'), output('cd \\\nls')]]),
+            })
+          )
+        );
+
+        expect(markdown).toContain('| Answer | cd \\\\<br>ls |');
+      });
+
       it('renders an empty trace answer as unavailable', () => {
         const report = build(
           createHydration({ traces: new Map([['trace-a', traceSummary({ answer: '' })]]) })

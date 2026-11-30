@@ -644,7 +644,9 @@ const escapeMarkdownCell = (value: string): string =>
     // Only backslashes right before a pipe are doubled, so `\|` cannot end the cell; doubling every
     // backslash would show `C:\\Win` inside code spans, where GFM keeps backslashes literal.
     .replace(/(\\*)\|/g, (_match, slashes: string) => `${slashes}${slashes}\\|`)
-    .replace(/\r?\n/g, '<br>');
+    // Likewise only backslashes right before a line break: once the break is a `<br>`, `\<br>` would
+    // read as an escaped literal `<` and the row would show the text `<br>` with no break.
+    .replace(/(\\*)\r?\n/g, (_match, slashes: string) => `${slashes}${slashes}<br>`);
 
 /** For prose outside tables: no pipe or line-break handling, so a `|` never shows a stray backslash. */
 const escapeMarkdownText = (value: string): string =>

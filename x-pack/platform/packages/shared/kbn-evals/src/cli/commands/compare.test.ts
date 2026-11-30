@@ -36,9 +36,21 @@ const score = (experimentId: string, exampleId: string, value: number): Evaluati
   } as unknown as EvaluationScoreDocument);
 
 describe('compareCmd', () => {
+  const originalEnv = {
+    spaceIds: process.env.EVAL_SPACE_IDS,
+    kbnUrl: process.env.EVAL_KBN_URL,
+  };
   const getExperimentScores = jest.fn();
   let log: ToolingLog;
   let stdout: jest.SpyInstance;
+
+  const restore = (name: 'EVAL_SPACE_IDS' | 'EVAL_KBN_URL', value: string | undefined) => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
 
   const run = (argv: string[]) => {
     const flagsReader = new FlagsReader(getFlags(argv, compareCmd.flags));
@@ -68,6 +80,8 @@ describe('compareCmd', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    restore('EVAL_SPACE_IDS', originalEnv.spaceIds);
+    restore('EVAL_KBN_URL', originalEnv.kbnUrl);
   });
 
   it('is registered under its name with the gate flags the regression gate needs', () => {

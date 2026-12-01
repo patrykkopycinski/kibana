@@ -10,6 +10,7 @@ import { Readable } from 'stream';
 import { httpServerMock, httpServiceMock } from '@kbn/core/server/mocks';
 import type { RouterMock } from '@kbn/core-http-router-server-mocks';
 import { loggerMock } from '@kbn/logging-mocks';
+import { DETONATE_API_ACTION_ALL } from '@kbn/security-solution-features/actions';
 
 import {
   DETONATE_ALERT_OUTCOMES_PATH,
@@ -29,6 +30,7 @@ import {
   DETONATION_RUN_FIELDS,
 } from '../../../common/detonate_prototype';
 import type { DetonateClient, DetonateServiceError } from '../client';
+import { DETONATE_SANDBOX_UNAVAILABLE_STATUS } from '../client';
 import { createRunRecorder } from '../results_store';
 import { buildRunsQuery } from '../runs_search';
 import { registerDetonatePrototypeRoutes } from '.';
@@ -224,6 +226,7 @@ describe('registerDetonatePrototypeRoutes', () => {
       getTask: jest.fn(),
       getTaskUpdates: jest.fn(),
       getTaskAlerts: jest.fn(),
+      getTaskLog: jest.fn(),
       listTasks: jest.fn(),
       findTasksByHash: jest.fn(),
     };
@@ -1066,6 +1069,170 @@ describe('registerDetonatePrototypeRoutes', () => {
       expect(() =>
         querySchema.validate({ kind: 'production-endpoint-alerts', limit: 5000 })
       ).toThrow();
+    });
+
+    const LOG_PATH = `${DETONATE_TASKS_PATH}/{taskId}/{logType}-log`;
+    const taskLogHandler = () => router.versioned.getRoute('get', LOG_PATH).versions['1'].handler;
+    const logRequest = (taskId: string, logType: string) =>
+      httpServerMock.createKibanaRequest({
+        method: 'get',
+        path: `${DETONATE_TASKS_PATH}/${taskId}/${logType}-log`,
+        params: { taskId, logType },
+      });
+
+    it('reads a log for a run in the active space and answers the log object, never raw text', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockResolvedValue({
+        available: true,
+        log: 'startup line 1\nstartup line 2\n',
+        truncated: false,
+      });
+
+      await taskLogHandler()(createContext(), logRequest('task-1', 'script'), mockResponse);
+
+      expect(client.getTaskLog).toHaveBeenCalledWith('task-1', 'script');
+      expect(mockResponse.ok).toHaveBeenCalledWith({
+        body: { available: true, log: 'startup line 1\nstartup line 2\n', truncated: false },
+      });
+    });
+
+    it("answers 404 for another space's run before reading its log", async () => {
+      client.getTask.mockResolvedValue({ id: 'task-foreign', tags: ['space:team-b'] } as never);
+
+      await taskLogHandler()(createContext(), logRequest('task-foreign', 'exec'), mockResponse);
+
+      expect(client.getTaskLog).not.toHaveBeenCalled();
+      expect(mockResponse.ok).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 404 })
+      );
+    });
+
+    it("answers 404 for an untagged run's log without reading it", async () => {
+      client.getTask.mockResolvedValue({ id: 'task-legacy', tags: [] } as never);
+
+      await taskLogHandler()(createContext(), logRequest('task-legacy', 'script'), mockResponse);
+
+      expect(client.getTaskLog).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 404 })
+      );
+    });
+
+    it('answers 200 with `available: false` for a log the sandbox has not written', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockResolvedValue({ available: false });
+
+      await taskLogHandler()(createContext(), logRequest('task-1', 'exec'), mockResponse);
+
+      expect(client.getTaskLog).toHaveBeenCalledWith('task-1', 'exec');
+      expect(mockResponse.ok).toHaveBeenCalledWith({ body: { available: false } });
+      expect(mockResponse.customError).not.toHaveBeenCalled();
+    });
+
+    it('passes the service 404 for an unknown task through as 404', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockRejectedValue(new Ctor('The detonation service answered 404.', 404));
+
+      await taskLogHandler()(createContext(), logRequest('task-1', 'script'), mockResponse);
+
+      expect(mockResponse.ok).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledWith({
+        statusCode: 404,
+        body: { message: 'The detonation service answered 404.' },
+      });
+    });
+
+    it('answers 502, with no stack, when the service fails on the log read', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockRejectedValue(new Ctor('The detonation service answered 502.', 502));
+
+      const result = await taskLogHandler()(
+        createContext(),
+        logRequest('task-1', 'exec'),
+        mockResponse
+      );
+
+      expect(result).toBeUndefined();
+      expect(mockResponse.ok).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledTimes(1);
+      const [[{ statusCode, body }]] = mockResponse.customError.mock.calls as unknown as Array<
+        [{ statusCode: number; body: { message: string } }]
+      >;
+      expect(statusCode).toBe(502);
+      expect(body.message).toBe('The detonation service answered 502.');
+      expect(body.message).not.toMatch(/at \w+ \(.*:\d+:\d+\)/);
+    });
+
+    it('answers 503 with a sandbox-unavailable message when the sandbox is down', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockRejectedValue(
+        new Ctor(
+          'The detonation sandbox is unavailable: the service is unreachable (x).',
+          DETONATE_SANDBOX_UNAVAILABLE_STATUS
+        )
+      );
+
+      await taskLogHandler()(createContext(), logRequest('task-1', 'script'), mockResponse);
+
+      expect(mockResponse.customError).toHaveBeenCalledWith({
+        statusCode: 503,
+        body: { message: expect.stringContaining('sandbox is unavailable') },
+      });
+    });
+
+    it('answers a generic 500 without the stack when the log read throws a plain error', async () => {
+      client.getTask.mockResolvedValue({ id: 'task-1', tags: ['space:team-a'] } as never);
+      client.getTaskLog.mockRejectedValue(new Error('boom at /secret/path/client.ts:42:1'));
+
+      await taskLogHandler()(createContext(), logRequest('task-1', 'script'), mockResponse);
+
+      const [[{ statusCode, body }]] = mockResponse.customError.mock.calls as unknown as Array<
+        [{ statusCode: number; body: { message: string } }]
+      >;
+      expect(statusCode).toBe(500);
+      expect(body.message).toBe('The detonation request could not be completed.');
+      expect(JSON.stringify(body)).not.toContain('boom');
+      expect(JSON.stringify(body)).not.toContain('/secret/path');
+    });
+
+    it('accepts only the two log types', () => {
+      const { config } = router.versioned.getRoute('get', LOG_PATH).versions['1'];
+      const validation =
+        typeof config.validate === 'function' ? config.validate() : config.validate;
+      const paramsSchema = (
+        validation as { request: { params: { validate(p: unknown): unknown } } }
+      ).request.params;
+
+      expect(paramsSchema.validate({ taskId: 'task-1', logType: 'script' })).toEqual({
+        taskId: 'task-1',
+        logType: 'script',
+      });
+      expect(paramsSchema.validate({ taskId: 'task-1', logType: 'exec' })).toEqual({
+        taskId: 'task-1',
+        logType: 'exec',
+      });
+      expect(() => paramsSchema.validate({ taskId: 'task-1', logType: 'meta' })).toThrow();
+      expect(() => paramsSchema.validate({ taskId: 'task-1', logType: '../script' })).toThrow();
+      expect(() => paramsSchema.validate({ taskId: '', logType: 'script' })).toThrow();
+      expect(() => paramsSchema.validate({ taskId: 'a'.repeat(129), logType: 'script' })).toThrow();
+    });
+
+    it('registers the log route with the same security as every other read route', () => {
+      const { config } = router.versioned.getRoute('get', LOG_PATH).versions['1'];
+
+      expect(router.versioned.get).toHaveBeenCalledWith(
+        expect.objectContaining({
+          access: 'internal',
+          path: LOG_PATH,
+          security: {
+            authz: {
+              requiredPrivileges: [{ anyRequired: ['securitySolution', DETONATE_API_ACTION_ALL] }],
+            },
+          },
+        })
+      );
+      expect(config.version).toBe('1');
     });
 
     it('passes the service 404 through while the sandbox agent has not enrolled', async () => {

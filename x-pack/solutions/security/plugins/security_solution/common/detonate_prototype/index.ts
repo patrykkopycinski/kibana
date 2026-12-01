@@ -38,6 +38,15 @@ export const DETONATE_RUNS_PATH = `${DETONATE_PROTOTYPE_API}/runs` as const;
 export const DETONATE_RUNS_STATS_PATH = `${DETONATE_RUNS_PATH}/stats` as const;
 /** The Detonations table's server-side groups, over the same filtered runs as the table. */
 export const DETONATE_RUNS_GROUPS_PATH = `${DETONATE_RUNS_PATH}/groups` as const;
+/** The two plain-text logs the service keeps per run: the startup script's and the sample's own output. */
+export const DETONATE_LOG_TYPES = ['script', 'exec'] as const;
+export type DetonateLogType = (typeof DETONATE_LOG_TYPES)[number];
+
+/**
+ * The most log one read pulls into memory, so a runaway sample cannot make the
+ * Kibana route answer an unbounded body. The connector spec caps at the same number.
+ */
+export const DETONATE_LOG_MAX_CHARS = 200_000;
 
 /** The prototype's app route, registered as a deep link under Security. */
 export const DETONATE_PROTOTYPE_APP_PATH = '/detonate_prototype' as const;
@@ -336,6 +345,45 @@ export interface DetonateTaskUpdate {
   task: DetonateTask;
   timestamp: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Run logs                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * What `/tasks/{id}/script-log` and `/tasks/{id}/exec-log` answer for one run.
+ *
+ * The service answers 404 both for a task it does not know and for a task whose
+ * sandbox has not written the log. The route resolves the task in this space
+ * first, which rules out a run the caller may not see but not a run the service
+ * has since forgotten, so both meanings can still reach a client and only the
+ * second is "not available". That one is a normal state rather than a failure:
+ * the UI says "not available" and must not say the run failed.
+ */
+export type DetonateTaskLog =
+  | { available: true; log: string; truncated: boolean }
+  | { available: false };
+
+/**
+ * The service's `detail` strings for a log that was never written. Matched
+ * exactly, in both server clients, so a 404 carrying any other detail (an
+ * unknown task, a future meaning) stays an ordinary error instead of being
+ * read as "no log".
+ */
+export const DETONATE_LOG_NOT_WRITTEN_DETAILS: Readonly<Record<DetonateLogType, string>> =
+  Object.freeze({
+    script: 'No startup script output found for the task',
+    exec: 'No detonation output found for the task',
+  });
+
+/**
+ * The Kibana route for one of a run's logs; `logType` is one of {@link DETONATE_LOG_TYPES}.
+ * Browser-side only: the API client builds its request path with it, while the server route
+ * declares the same path with `{taskId}` params of its own, so the server must never call this
+ * (it would double-encode the id).
+ */
+export const detonateRunLogPath = (taskId: string, logType: DetonateLogType) =>
+  `${DETONATE_TASKS_PATH}/${encodeURIComponent(taskId)}/${logType}-log` as const;
 
 /* -------------------------------------------------------------------------- */
 /* Requests and responses                                                      */

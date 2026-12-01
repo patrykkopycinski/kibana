@@ -10,6 +10,10 @@ import type { ActionsClient } from '@kbn/actions-plugin/server';
 import { loggerMock } from '@kbn/logging-mocks';
 
 import type { DetonateTask } from '../../common/detonate_prototype';
+import {
+  DETONATE_LOG_MAX_CHARS,
+  DETONATE_LOG_NOT_WRITTEN_DETAILS,
+} from '../../common/detonate_prototype';
 import { DetonateServiceError } from './client';
 import { CONNECTOR_MAX_SAMPLE_BYTES, createConnectorDetonateClient } from './connector_client';
 
@@ -400,6 +404,144 @@ describe('createConnectorDetonateClient', () => {
       await expectServiceError(client().listTasks(), 502);
       await expectServiceError(client().healthcheck(), 502);
       await expectServiceError(client().getTaskAlerts('task-1', 'production-endpoint-alerts'), 502);
+    });
+  });
+
+  describe('getTaskLog', () => {
+    /** The connector spec's own message shape: the service's detail follows the status. */
+    const logFailed = (status: number, detail: string) =>
+      failed(`Detonate getTaskLog failed (status ${status}): ${detail}`);
+
+    it('passes the sub-action through with the task id and log type', async () => {
+      execute.mockResolvedValue(ok({ log: 'startup line 1\n', truncated: false }));
+
+      await client().getTaskLog('task-1', 'script');
+
+      expect(sent()).toMatchObject({
+        actionId: CONNECTOR_ID,
+        params: {
+          subAction: 'getTaskLog',
+          subActionParams: { taskId: 'task-1', logType: 'script' },
+        },
+      });
+    });
+
+    it('returns the log and its truncated flag from the connector spec', async () => {
+      execute.mockResolvedValue(ok({ log: 'sample output', truncated: false }));
+
+      await expect(client().getTaskLog('task-1', 'exec')).resolves.toEqual({
+        available: true,
+        log: 'sample output',
+        truncated: false,
+      });
+    });
+
+    it("keeps the connector's truncated flag", async () => {
+      execute.mockResolvedValue(ok({ log: 'x'.repeat(10), truncated: true }));
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result).toEqual({ available: true, log: 'x'.repeat(10), truncated: true });
+    });
+
+    it('caps the log at the shared ceiling itself, so it matches the direct client whatever the spec returned', async () => {
+      execute.mockResolvedValue(
+        ok({ log: 'x'.repeat(DETONATE_LOG_MAX_CHARS + 25), truncated: false })
+      );
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result.available && result.log).toHaveLength(DETONATE_LOG_MAX_CHARS);
+      expect(result.available && result.truncated).toBe(true);
+    });
+
+    it('returns the body verbatim, with no redaction or parsing', async () => {
+      const log = '<img src=x onerror=alert(1)>\n{"detail":"looks like json"}';
+      execute.mockResolvedValue(ok({ log, truncated: false }));
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result).toEqual({ available: true, log, truncated: false });
+    });
+
+    it.each([
+      ['script', DETONATE_LOG_NOT_WRITTEN_DETAILS.script],
+      ['exec', DETONATE_LOG_NOT_WRITTEN_DETAILS.exec],
+    ] as const)(
+      'answers `{ available: false }` for the 404 that means the %s log was never written',
+      async (logType, detail) => {
+        execute.mockResolvedValue(logFailed(404, detail));
+
+        await expect(client().getTaskLog('task-1', logType)).resolves.toEqual({ available: false });
+      }
+    );
+
+    it('does not read the other log type\'s not-written detail as "no log"', async () => {
+      execute.mockResolvedValue(logFailed(404, DETONATE_LOG_NOT_WRITTEN_DETAILS.script));
+
+      const error = await expectServiceError(client().getTaskLog('task-1', 'exec'), 404);
+
+      expect(error.message).toBe('The detonation service answered 404.');
+    });
+
+    it('raises a 404 for an unknown task, with the same message the direct client raises', async () => {
+      execute.mockResolvedValue(logFailed(404, 'Task not found'));
+
+      const error = await expectServiceError(client().getTaskLog('missing', 'script'), 404);
+
+      expect(error.message).toBe('The detonation service answered 404.');
+      expect(error.message).not.toContain('Task not found');
+    });
+
+    it('raises a 404 for a not-written detail with a different status, rather than answering "no log"', async () => {
+      execute.mockResolvedValue(logFailed(500, DETONATE_LOG_NOT_WRITTEN_DETAILS.exec));
+
+      await expectServiceError(client().getTaskLog('task-1', 'exec'), 502);
+    });
+
+    it.each([
+      [500, 502],
+      [401, 502],
+      [429, 429],
+    ])(
+      'maps a service %s to %s with the same message the direct client raises',
+      async (status, expected) => {
+        execute.mockResolvedValue(logFailed(status, SERVICE_BODY));
+
+        const error = await expectServiceError(client().getTaskLog('task-1', 'exec'), expected);
+
+        expect(error.message).toBe(`The detonation service answered ${status}.`);
+        expect(error.message).not.toContain(SERVICE_BODY);
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(SERVICE_BODY));
+      }
+    );
+
+    it('turns an unreachable service into an unavailable sandbox (503)', async () => {
+      execute.mockResolvedValue(
+        failed('an error occurred while running the action', 'connect ECONNREFUSED 10.0.0.4:8080')
+      );
+
+      const error = await expectServiceError(client().getTaskLog('task-1', 'script'), 503);
+
+      expect(error.message).toContain('sandbox is unavailable');
+    });
+
+    it('rejects an answer of the wrong shape', async () => {
+      execute.mockResolvedValue(ok({ unexpected: true }));
+
+      await expectServiceError(client().getTaskLog('task-1', 'exec'), 502);
+    });
+
+    it('does not leak the service detail of a not-written log into the logs as an error', async () => {
+      execute.mockResolvedValue(logFailed(404, DETONATE_LOG_NOT_WRITTEN_DETAILS.exec));
+
+      await client().getTaskLog('task-1', 'exec');
+
+      // `execute` logs every failed result before classification; that is the
+      // operator's diagnosis line, and the message is never forwarded.
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(DETONATE_LOG_NOT_WRITTEN_DETAILS.exec)
+      );
     });
   });
 });

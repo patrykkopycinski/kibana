@@ -8,6 +8,10 @@
 import { loggerMock } from '@kbn/logging-mocks';
 
 import type { DetonateTask } from '../../common/detonate_prototype';
+import {
+  DETONATE_LOG_MAX_CHARS,
+  DETONATE_LOG_NOT_WRITTEN_DETAILS,
+} from '../../common/detonate_prototype';
 import { createDetonateClient, DetonateServiceError } from './client';
 
 const TOKEN = 'enrollment-token-must-not-leak';
@@ -178,6 +182,149 @@ describe('createDetonateClient', () => {
       await client().getTaskAlerts('task-1', 'production-detection-alerts');
 
       expect(new URL(fetchMock.mock.calls[0][0]).search).toBe('');
+    });
+  });
+
+  describe('getTaskLog', () => {
+    const textResponse = (body: string, status = 200) =>
+      new Response(body, { status, headers: { 'content-type': 'text/plain' } });
+
+    it('reads the plain-text body of the script log from the service log route', async () => {
+      fetchMock.mockResolvedValue(textResponse('startup line 1\nstartup line 2\n'));
+
+      await expect(client().getTaskLog('task-1', 'script')).resolves.toEqual({
+        available: true,
+        log: 'startup line 1\nstartup line 2\n',
+        truncated: false,
+      });
+      expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe(
+        '/v1/detonate/tasks/task-1/script-log'
+      );
+    });
+
+    it('reads the exec log from its own route', async () => {
+      fetchMock.mockResolvedValue(textResponse('sample output'));
+
+      await expect(client().getTaskLog('task-1', 'exec')).resolves.toEqual({
+        available: true,
+        log: 'sample output',
+        truncated: false,
+      });
+      expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe(
+        '/v1/detonate/tasks/task-1/exec-log'
+      );
+    });
+
+    it('encodes the task id into the route path', async () => {
+      fetchMock.mockResolvedValue(textResponse(''));
+
+      await client().getTaskLog('a/b c', 'script');
+
+      expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe(
+        '/v1/detonate/tasks/a%2Fb%20c/script-log'
+      );
+    });
+
+    it('returns the body verbatim, with no redaction or parsing', async () => {
+      const log = '<img src=x onerror=alert(1)>\n{"detail":"looks like json"}\n\u0000';
+      fetchMock.mockResolvedValue(textResponse(log));
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result).toEqual({ available: true, log, truncated: false });
+    });
+
+    it('caps the log at the shared ceiling and flags it as truncated', async () => {
+      fetchMock.mockResolvedValue(textResponse('x'.repeat(DETONATE_LOG_MAX_CHARS + 25)));
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result.available).toBe(true);
+      expect(result.available && result.log).toHaveLength(DETONATE_LOG_MAX_CHARS);
+      expect(result.available && result.truncated).toBe(true);
+    });
+
+    it('does not flag a log of exactly the ceiling as truncated', async () => {
+      fetchMock.mockResolvedValue(textResponse('y'.repeat(DETONATE_LOG_MAX_CHARS)));
+
+      const result = await client().getTaskLog('task-1', 'exec');
+
+      expect(result.available && result.truncated).toBe(false);
+      expect(result.available && result.log).toHaveLength(DETONATE_LOG_MAX_CHARS);
+    });
+
+    it('answers `{ available: false }` for the 404 that means the sandbox never wrote the script log', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ detail: DETONATE_LOG_NOT_WRITTEN_DETAILS.script }, 404)
+      );
+
+      await expect(client().getTaskLog('task-1', 'script')).resolves.toEqual({ available: false });
+    });
+
+    it('answers `{ available: false }` for the 404 that means the sandbox never wrote the exec log', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ detail: DETONATE_LOG_NOT_WRITTEN_DETAILS.exec }, 404)
+      );
+
+      await expect(client().getTaskLog('task-1', 'exec')).resolves.toEqual({ available: false });
+    });
+
+    it('does not read the other log type\'s not-written detail as "no log"', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ detail: DETONATE_LOG_NOT_WRITTEN_DETAILS.script }, 404)
+      );
+
+      await expect(client().getTaskLog('task-1', 'exec')).rejects.toMatchObject({
+        name: 'DetonateServiceError',
+        statusCode: 404,
+      });
+    });
+
+    it('raises a 404 for an unknown task instead of answering "no log"', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ detail: 'Task not found' }, 404));
+
+      const error = await client()
+        .getTaskLog('missing', 'script')
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(DetonateServiceError);
+      expect((error as DetonateServiceError).statusCode).toBe(404);
+      expect((error as DetonateServiceError).message).toBe('The detonation service answered 404.');
+    });
+
+    it('raises a 404 for a 404 whose body is not the service JSON', async () => {
+      fetchMock.mockResolvedValue(new Response('not found', { status: 404 }));
+
+      await expect(client().getTaskLog('task-1', 'script')).rejects.toMatchObject({
+        name: 'DetonateServiceError',
+        statusCode: 404,
+      });
+    });
+
+    it('collapses a service 500 to 502', async () => {
+      fetchMock.mockResolvedValue(new Response('boom', { status: 500 }));
+
+      await expect(client().getTaskLog('task-1', 'exec')).rejects.toMatchObject({
+        name: 'DetonateServiceError',
+        statusCode: 502,
+      });
+    });
+
+    it('keeps a 429 as 429', async () => {
+      fetchMock.mockResolvedValue(new Response('slow down', { status: 429 }));
+
+      await expect(client().getTaskLog('task-1', 'exec')).rejects.toMatchObject({
+        statusCode: 429,
+      });
+    });
+
+    it('reports an unreachable service as an unavailable sandbox (503)', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+      await expect(client().getTaskLog('task-1', 'script')).rejects.toMatchObject({
+        statusCode: 503,
+        message: expect.stringContaining('sandbox is unavailable'),
+      });
     });
   });
 

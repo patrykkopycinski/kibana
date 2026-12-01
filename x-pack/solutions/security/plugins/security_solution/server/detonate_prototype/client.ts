@@ -27,11 +27,18 @@ import type {
   DetonateAlertKind,
   DetonateBaseRequest,
   DetonateHashRequest,
+  DetonateLogType,
   DetonateTask,
+  DetonateTaskLog,
   DetonateTaskSearchResponse,
   DetonateTaskUpdate,
 } from '../../common/detonate_prototype';
-import { quoteQueryValue, redactDetonateTask } from '../../common/detonate_prototype';
+import {
+  DETONATE_LOG_MAX_CHARS,
+  DETONATE_LOG_NOT_WRITTEN_DETAILS,
+  quoteQueryValue,
+  redactDetonateTask,
+} from '../../common/detonate_prototype';
 
 /** Service paths, relative to the configured base URL. */
 const API_PREFIX = '/v1/detonate';
@@ -98,6 +105,12 @@ export interface DetonateClient {
   listTasks(query?: DetonateTaskSearchQuery): Promise<DetonateTaskSearchResponse>;
   /** The newest runs of one sample, before any Kibana-side space filtering. */
   findTasksByHash(sha256: string, size?: number): Promise<DetonateTask[]>;
+  /**
+   * One of a run's plain-text logs. Answers `{ available: false }` when the
+   * sandbox has not written it (the service's not-written 404); any other 404
+   * (unknown task) is still raised, so the route can tell the two apart.
+   */
+  getTaskLog(taskId: string, logType: DetonateLogType): Promise<DetonateTaskLog>;
 }
 
 export const createDetonateClient = ({
@@ -113,15 +126,18 @@ export const createDetonateClient = ({
    * Every call is bounded by an AbortSignal. Without it an unreachable service
    * hangs the Kibana request until the client gives up, and the analyst sees a
    * spinner with no explanation.
+   *
+   * Resolves with whatever the service answered, error statuses included: the
+   * one read whose 404 has a second meaning (a log the sandbox never wrote)
+   * has to see the error body before it is flattened.
    */
-  const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
+  const send = async (path: string, init?: RequestInit): Promise<Response> => {
     const target = url(path);
-    let response: Response;
     const signal = timeoutSignal(requestTimeoutMs);
 
     try {
       try {
-        response = await fetch(target, {
+        return await fetch(target, {
           ...init,
           headers: { ...authHeaders, ...(init?.headers as Record<string, string> | undefined) },
           signal,
@@ -139,23 +155,51 @@ export const createDetonateClient = ({
           DETONATE_SANDBOX_UNAVAILABLE_STATUS
         );
       }
-
-      if (!response.ok) {
-        const body = await response.text().catch(() => '');
-        logger.error(
-          `Detonation service ${target} answered ${response.status}: ${body.slice(0, 500)}`
-        );
-        throw new DetonateServiceError(
-          `The detonation service answered ${response.status}.`,
-          toDetonateStatusCode(response.status)
-        );
-      }
-
-      return (await response.json()) as T;
     } finally {
       signal.dispose();
     }
   };
+
+  /** Log an error answer and flatten it to the one message the routes pass through. */
+  const serviceError = (target: string, response: Response, body: string): DetonateServiceError => {
+    logger.error(`Detonation service ${target} answered ${response.status}: ${body.slice(0, 500)}`);
+    return new DetonateServiceError(
+      `The detonation service answered ${response.status}.`,
+      toDetonateStatusCode(response.status)
+    );
+  };
+
+  const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    const target = url(path);
+    const response = await send(path, init);
+    if (!response.ok) {
+      throw serviceError(target, response, await response.text().catch(() => ''));
+    }
+    return (await response.json()) as T;
+  };
+
+  /**
+   * True when a 404 body carries exactly the detail that means "the sandbox
+   * never wrote this log". Any other detail (an unknown task, a future meaning)
+   * stays an ordinary error instead of being read as an empty log.
+   */
+  const isNotWritten = (response: Response, body: string, logType: DetonateLogType): boolean => {
+    if (response.status !== 404) return false;
+    let detail: unknown;
+    try {
+      detail = (JSON.parse(body) as { detail?: unknown } | null)?.detail;
+    } catch {
+      return false;
+    }
+    return detail === DETONATE_LOG_NOT_WRITTEN_DETAILS[logType];
+  };
+
+  /** Cap the log at the shared ceiling so a runaway sample cannot answer an unbounded body. */
+  const capLog = (log: string): DetonateTaskLog => ({
+    available: true,
+    log: log.slice(0, DETONATE_LOG_MAX_CHARS),
+    truncated: log.length > DETONATE_LOG_MAX_CHARS,
+  });
 
   const listTasks = async (query: DetonateTaskSearchQuery = {}) => {
     const params = new URLSearchParams();
@@ -216,5 +260,17 @@ export const createDetonateClient = ({
           order: 'desc',
         })
       ).tasks,
+
+    getTaskLog: async (taskId, logType) => {
+      const path = `/tasks/${encodeURIComponent(taskId)}/${logType}-log`;
+      const target = url(path);
+      const response = await send(path);
+      if (!response.ok) {
+        const body = await response.text().catch(() => '');
+        if (isNotWritten(response, body, logType)) return { available: false };
+        throw serviceError(target, response, body);
+      }
+      return capLog(await response.text());
+    },
   };
 };

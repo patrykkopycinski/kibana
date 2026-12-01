@@ -45,11 +45,13 @@ import {
   DETONATION_PROGRESS_TEST_ID,
   DETONATION_PROGRESS_WAITING_TEST_ID,
   DETONATION_RUN_DETAILS_TEST_ID,
+  DETONATION_RUN_LOGS_TEST_ID,
   DETONATION_SANDBOX_ALERTS_EMPTY_TEST_ID,
   DETONATION_SANDBOX_ALERTS_TEST_ID,
 } from '../../flyout_v2/detonation/main/test_ids';
 import {
   useCompletedDetonationHistoryByHash,
+  useDetonationLog,
   useDetonationRecord,
   useDetonationTask,
   useDetonationTaskUpdates,
@@ -155,6 +157,9 @@ const queued = (overrides: Partial<DetonateTask> = {}) =>
 jest.mocked(useUserPrivileges).mockReturnValue({
   rulesPrivileges: { rules: { edit: true } },
 } as never);
+// The Logs section reads nothing while collapsed, so this must never be asked
+// for a log; a defined return keeps the section safe to render if it ever is.
+jest.mocked(useDetonationLog).mockReturnValue({ isLoading: true } as never);
 
 const renderResult = (
   task: DetonateTask,
@@ -229,6 +234,7 @@ describe('DetonationResult overview', () => {
       `${DETONATION_NETWORK_TEST_ID}Header`,
       `${DETONATION_INDICATORS_TEST_ID}Header`,
       `${DETONATION_RUN_DETAILS_TEST_ID}Header`,
+      `${DETONATION_RUN_LOGS_TEST_ID}Header`,
       DETONATION_OVERVIEW_FORK_ONLY_TEST_ID,
     ];
     const present = Array.from(container.querySelectorAll('[data-test-subj]')).map((element) =>
@@ -236,6 +242,13 @@ describe('DetonationResult overview', () => {
     );
 
     expect(present.filter((id) => expected.includes(id as string))).toEqual(expected);
+  });
+
+  it('reads no log while the Logs section is collapsed', () => {
+    renderResult(createTask(), { record: withIndicators() });
+
+    expect(screen.getByTestId(`${DETONATION_RUN_LOGS_TEST_ID}Header`)).toBeInTheDocument();
+    expect(useDetonationLog).not.toHaveBeenCalled();
   });
 
   describe('queued run', () => {

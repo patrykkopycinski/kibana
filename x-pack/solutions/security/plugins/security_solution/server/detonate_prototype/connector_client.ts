@@ -27,7 +27,12 @@ import type {
   DetonateTaskSearchResponse,
   DetonateTaskUpdate,
 } from '../../common/detonate_prototype';
-import { DETONATE_MAX_EXEC_WAIT_SECS, redactDetonateTask } from '../../common/detonate_prototype';
+import {
+  DETONATE_LOG_MAX_CHARS,
+  DETONATE_LOG_NOT_WRITTEN_DETAILS,
+  DETONATE_MAX_EXEC_WAIT_SECS,
+  redactDetonateTask,
+} from '../../common/detonate_prototype';
 import type { DetonateClient, DetonateTaskSearchQuery } from './client';
 import {
   DETONATE_SANDBOX_UNAVAILABLE_STATUS,
@@ -168,6 +173,9 @@ const toRunOptions = (request: DetonateBaseRequest): Record<string, unknown> => 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Marks a not-written log inside `execute`, where a plain object could be the connector's own data. */
+const NOT_WRITTEN_LOG = Symbol('detonate log not written');
+
 export const createConnectorDetonateClient = ({
   getActionsClient,
   connectorId,
@@ -178,10 +186,15 @@ export const createConnectorDetonateClient = ({
    * The connector's message can carry the service's response body, so it is
    * logged here and never forwarded: the routes pass a `DetonateServiceError`
    * message through to the browser verbatim.
+   *
+   * `onServiceError` sees the service's status and the connector's full message
+   * for an answer the service refused; returning a value turns that answer into
+   * a result instead of the flattened error.
    */
   const execute = async (
     subAction: string,
-    subActionParams: Record<string, unknown>
+    subActionParams: Record<string, unknown>,
+    onServiceError?: (status: number, message: string) => unknown
   ): Promise<unknown> => {
     let result;
     const deadline = timeoutSignal(requestTimeoutMs);
@@ -236,6 +249,16 @@ export const createConnectorDetonateClient = ({
     }
     const status = SERVICE_STATUS_PATTERN.exec(message)?.[1];
     if (status) {
+      /**
+       * The message still carries the service's detail here, and one read (a log
+       * the sandbox never wrote) has a 404 whose detail is its only signature.
+       * It gets to classify the answer first; the default is the one flattened
+       * message every other caller sees.
+       */
+      if (onServiceError) {
+        const classified = onServiceError(Number(status), message);
+        if (classified !== undefined) return classified;
+      }
       throw new DetonateServiceError(
         `The detonation service answered ${status}.`,
         toDetonateStatusCode(Number(status))
@@ -316,6 +339,28 @@ export const createConnectorDetonateClient = ({
       });
       if (!isRecord(data) || !Array.isArray(data.alerts)) return unexpected('getTaskAlerts');
       return data.alerts as DetonateAlertDoc[];
+    },
+
+    /**
+     * The connector reports a log the sandbox never wrote as a failed result
+     * whose message ends with the service's own detail. That one 404 is
+     * recognised here; every other 404 (an unknown task) is left to `execute`,
+     * which raises the same error the direct client does.
+     */
+    getTaskLog: async (taskId, logType) => {
+      const data = await execute('getTaskLog', { taskId, logType }, (status, message) => {
+        if (status !== 404 || !message.endsWith(DETONATE_LOG_NOT_WRITTEN_DETAILS[logType])) {
+          return undefined;
+        }
+        return NOT_WRITTEN_LOG;
+      });
+      if (data === NOT_WRITTEN_LOG) return { available: false };
+      if (!isRecord(data) || typeof data.log !== 'string') return unexpected('getTaskLog');
+      return {
+        available: true,
+        log: data.log.slice(0, DETONATE_LOG_MAX_CHARS),
+        truncated: data.truncated === true || data.log.length > DETONATE_LOG_MAX_CHARS,
+      };
     },
 
     listTasks,

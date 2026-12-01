@@ -29,10 +29,12 @@ import {
   quoteQueryValue,
 } from '../../../common/detonate_prototype';
 import type {
+  DetonateLogType,
   DetonateRunDiffEmpty,
   DetonateRunDiffResult,
   DetonateRunSessionResult,
   DetonateTask,
+  DetonateTaskLog,
   DetonateTaskSearchResponse,
   DetonateTaskUpdate,
   DetonateUsage,
@@ -69,6 +71,10 @@ const listKey = (query: DetonateListQuery) => [DETONATE_QUERY_KEY, 'tasks', quer
 const recordKey = (taskId: string) => [DETONATE_QUERY_KEY, 'record', taskId] as const;
 const sessionKey = (taskId: string) => [DETONATE_QUERY_KEY, 'session', taskId] as const;
 const diffKey = (taskId: string) => [DETONATE_QUERY_KEY, 'diff', taskId] as const;
+// Outside the 'tasks' branch on purpose: a submit invalidates [DETONATE_QUERY_KEY, 'tasks'] by
+// prefix, and this key must not match it, or every submit would refetch the logs still on screen.
+const logKey = (taskId: string, logType: DetonateLogType) =>
+  [DETONATE_QUERY_KEY, 'log', taskId, logType] as const;
 const usageKey = [DETONATE_QUERY_KEY, 'usage'] as const;
 
 /** Is the detonation service reachable and configured? */
@@ -400,6 +406,40 @@ export const useRunDiff = (taskId: string | undefined) => {
     enabled: Boolean(taskId),
     queryFn: ({ signal }) => detonateApi.getRunDiff(http, taskId as string, undefined, signal),
     staleTime: 60_000,
+  });
+};
+
+/**
+ * One of a run's logs, fetched only while `enabled` — the caller opens the
+ * tab, it does not ride the task poll. The two answers age differently. A
+ * written log is final: it is cached for the flyout's lifetime and never
+ * refetched on focus or remount. "Not written" is not final — the sandbox may
+ * still write the log — so every mount of its reader (the flyout reopened,
+ * the tab selected again, the run finishing) re-asks for it, showing the
+ * cached answer meanwhile. None of these is a poll.
+ * A 4xx is not retried (`shouldRetry`); a 502/503 is, up to the shared limit.
+ */
+export const useDetonationLog = (
+  taskId: string | undefined,
+  logType: DetonateLogType,
+  { enabled = true }: { enabled?: boolean } = {}
+) => {
+  const { http } = useKibana().services;
+
+  return useQuery<DetonateTaskLog>({
+    queryKey: logKey(taskId ?? '', logType),
+    enabled: Boolean(taskId) && enabled,
+    queryFn: ({ signal }) => detonateApi.getTaskLog(http, taskId as string, logType, signal),
+    staleTime: Infinity,
+    cacheTime: Infinity,
+    // react-query v4 takes `staleTime` as a number only, and `refetchOnMount`
+    // returning `true` still defers to staleness — which `Infinity` denies. Of
+    // a written log it asks nothing (`false`); of "not written" it asks again
+    // whatever the age (`'always'`). This is read on mount only, never on an
+    // options change, so the task poll cannot trigger a re-read.
+    refetchOnMount: (query) => query.state.data?.available === false && 'always',
+    retry: shouldRetry,
+    refetchOnWindowFocus: false,
   });
 };
 

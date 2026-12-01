@@ -830,6 +830,56 @@ export const OVERVIEW_RUN_DETAILS_TITLE = i18n.translate(
   { defaultMessage: 'Run details' }
 );
 
+export const OVERVIEW_RUN_LOGS_TITLE = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsTitle',
+  { defaultMessage: 'Logs' }
+);
+
+export const OVERVIEW_RUN_LOGS_TAB_SCRIPT = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsTabScript',
+  { defaultMessage: 'Startup script' }
+);
+
+export const OVERVIEW_RUN_LOGS_TAB_EXEC = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsTabExec',
+  { defaultMessage: 'Execution' }
+);
+
+export const OVERVIEW_RUN_LOGS_LOADING = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsLoading',
+  { defaultMessage: 'Loading log…' }
+);
+
+export const OVERVIEW_RUN_LOGS_NOT_AVAILABLE = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsNotAvailable',
+  {
+    defaultMessage: 'Not available. The sandbox has not written this log, or it is no longer kept.',
+  }
+);
+
+export const OVERVIEW_RUN_LOGS_ERROR_TITLE = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsErrorTitle',
+  { defaultMessage: 'The log could not be read' }
+);
+
+export const OVERVIEW_RUN_LOGS_ERROR_BODY = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsErrorBody',
+  {
+    defaultMessage: 'The log could not be read. Try again, or check that you can access this run.',
+  }
+);
+
+export const OVERVIEW_RUN_LOGS_RETRY = i18n.translate(
+  'xpack.securitySolution.detonatePrototype.overview.runLogsRetry',
+  { defaultMessage: 'Try again' }
+);
+
+export const OVERVIEW_RUN_LOGS_TRUNCATED = ({ count }: { count: number }): string =>
+  i18n.translate('xpack.securitySolution.detonatePrototype.overview.runLogsTruncated', {
+    defaultMessage: 'Showing the first {count} characters. The rest of the log is not shown.',
+    values: { count },
+  });
+
 export const OVERVIEW_DETAIL_TASK_ID = i18n.translate(
   'xpack.securitySolution.detonatePrototype.overview.detailTaskId',
   { defaultMessage: 'Task ID' }

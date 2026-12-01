@@ -14,10 +14,12 @@ import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery } from '@kbn/react-query';
 
+import type { DetonateTaskLog } from '../../../common/detonate_prototype';
 import { detonateApi } from '../api/client';
 import {
   DETONATE_QUERY_KEY,
   useDetonationCardRuns,
+  useDetonationLog,
   useDetonationRuns,
   useDetonationRunStats,
   useSubmitFile,
@@ -153,6 +155,154 @@ describe('useDetonationRuns retries', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(detonateApi.searchRuns).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('useDetonationLog', () => {
+  // The shared `setup` turns retries off for every query; a retrying client
+  // lets the hook's own rule show.
+  // `taskId` is positional with no default: a destructuring default would
+  // stand in for `undefined` too, and "no task id" is a case under test.
+  const mount = (taskId: string | undefined, logType: 'script' | 'exec' = 'script') => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 0 } },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const rendered = renderHook(() => useDetonationLog(taskId, logType), { wrapper });
+    return { ...rendered, queryClient };
+  };
+  const mountDisabled = (taskId: string | undefined, logType: 'script' | 'exec' = 'script') => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 0 } },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const rendered = renderHook(() => useDetonationLog(taskId, logType, { enabled: false }), {
+      wrapper,
+    });
+    return { ...rendered, queryClient };
+  };
+  const httpError = (status: number) => Object.assign(new Error('boom'), { response: { status } });
+  const written: DetonateTaskLog = { available: true, log: 'startup line', truncated: false };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(detonateApi.getTaskLog).mockResolvedValue(written);
+  });
+
+  it('reads the log through the api, under the shared key, and passes a signal', async () => {
+    const { result } = mount('task-1', 'exec');
+
+    await waitFor(() => expect(result.current.data).toEqual(written));
+    expect(detonateApi.getTaskLog).toHaveBeenCalledWith(
+      expect.anything(),
+      'task-1',
+      'exec',
+      expect.any(AbortSignal)
+    );
+  });
+
+  it('keys the query on the task and the log type', () => {
+    const { queryClient } = mount('task-1', 'exec');
+
+    expect(queryClient.getQueryCache().getAll()[0].queryKey).toEqual([
+      DETONATE_QUERY_KEY,
+      'log',
+      'task-1',
+      'exec',
+    ]);
+  });
+
+  it('reads nothing while disabled, so a collapsed section never fetches', () => {
+    const { result } = mountDisabled('task-1');
+
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(detonateApi.getTaskLog).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing without a task id', () => {
+    // No default may stand in for a missing id here: the id is left out on purpose.
+    const { result } = mount(undefined);
+
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(detonateApi.getTaskLog).not.toHaveBeenCalled();
+  });
+
+  it('answers `{ available: false }` as data, not as an error', async () => {
+    jest.mocked(detonateApi.getTaskLog).mockResolvedValue({ available: false });
+
+    const { result } = mount('task-1');
+
+    await waitFor(() => expect(result.current.data).toEqual({ available: false }));
+    expect(result.current.isError).toBe(false);
+  });
+
+  it.each([401, 403, 404])('does not retry a %i: the fetch is called once', async (status) => {
+    jest.mocked(detonateApi.getTaskLog).mockRejectedValue(httpError(status));
+
+    const { result } = mount('task-1');
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(detonateApi.getTaskLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a 429 up to three times', async () => {
+    jest.mocked(detonateApi.getTaskLog).mockRejectedValue(httpError(429));
+
+    const { result } = mount('task-1');
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(detonateApi.getTaskLog).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([502, 503])(
+    'retries a %i up to three times: the service may come back',
+    async (status) => {
+      jest.mocked(detonateApi.getTaskLog).mockRejectedValue(httpError(status));
+
+      const { result } = mount('task-1');
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(detonateApi.getTaskLog).toHaveBeenCalledTimes(4);
+    }
+  );
+
+  it('treats a log as fresh for good: a remount within the cache reads nothing again', async () => {
+    const { queryClient, unmount } = mount('task-1');
+    await waitFor(() =>
+      expect(queryClient.getQueryCache().getAll()[0].state.data).toEqual(written)
+    );
+    unmount();
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const again = renderHook(() => useDetonationLog('task-1', 'script'), { wrapper });
+
+    await waitFor(() => expect(again.result.current.data).toEqual(written));
+    expect(detonateApi.getTaskLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads a log the sandbox had not written on remount: that answer is not final', async () => {
+    jest.mocked(detonateApi.getTaskLog).mockResolvedValue({ available: false });
+    const { queryClient, unmount } = mount('task-1');
+    await waitFor(() =>
+      expect(queryClient.getQueryCache().getAll()[0].state.data).toEqual({ available: false })
+    );
+    unmount();
+
+    // The sandbox wrote the log while the flyout was closed.
+    jest.mocked(detonateApi.getTaskLog).mockResolvedValue(written);
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const again = renderHook(() => useDetonationLog('task-1', 'script'), { wrapper });
+
+    await waitFor(() => expect(again.result.current.data).toEqual(written));
+    expect(detonateApi.getTaskLog).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -47,6 +47,7 @@ import { HighlightedFieldsSection } from '../../flyout_v2/detonation/main/compon
 import { IndicatorsSection } from '../../flyout_v2/detonation/main/components/indicators_section';
 import { ProgressSection } from '../../flyout_v2/detonation/main/components/progress_section';
 import { RunDetailsSection } from '../../flyout_v2/detonation/main/components/run_details_section';
+import { RunLogsSection } from '../../flyout_v2/detonation/main/components/run_logs_section';
 import { SandboxAlertsSection } from '../../flyout_v2/detonation/main/components/sandbox_alerts_section';
 import {
   BehaviorSection,
@@ -170,6 +171,7 @@ export const DetonationResult = React.memo<DetonationResultProps>(({ taskId }) =
             />
             <EuiHorizontalRule margin="m" />
             <RunDetailsSection task={task} record={record} />
+            <RunLogsSection task={task} />
           </>
         )}
       </div>

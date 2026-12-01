@@ -29,12 +29,15 @@ import {
   DETONATE_TASKS_PATH,
   DETONATE_USAGE_PATH,
   detonateRunDiffPath,
+  detonateRunLogPath,
   detonateRunRecordPath,
   detonateRunSessionPath,
 } from '../../../common/detonate_prototype';
 import type {
   DetonateHashRequest,
+  DetonateLogType,
   DetonateSubmitOrigin,
+  DetonateTaskLog,
   DetonateUsage,
   DetonateRunDiffEmpty,
   DetonateRunDiffResult,
@@ -118,6 +121,17 @@ export const detonateApi = {
 
   getTaskUpdates: (http: HttpSetup, taskId: string, signal?: AbortSignal) =>
     http.get<DetonateTaskUpdate[]>(`${DETONATE_TASKS_PATH}/${encodeURIComponent(taskId)}/updates`, {
+      version: VERSION.version,
+      signal,
+    }),
+
+  /**
+   * One of a run's plain-text logs. `{ available: false }` is a normal answer
+   * (the sandbox has not written the log), not an error. A 404 here means the
+   * route found no run in this space, or the service no longer knows the run.
+   */
+  getTaskLog: (http: HttpSetup, taskId: string, logType: DetonateLogType, signal?: AbortSignal) =>
+    http.get<DetonateTaskLog>(detonateRunLogPath(taskId, logType), {
       version: VERSION.version,
       signal,
     }),

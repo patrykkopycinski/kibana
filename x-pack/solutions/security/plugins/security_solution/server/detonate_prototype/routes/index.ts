@@ -89,6 +89,7 @@ import type {
   DetonateSandboxCountResult,
   DetonateSandboxIngestResult,
   DetonateTask,
+  DetonateTaskLog,
   DetonateUsage,
 } from '../../../common/detonate_prototype';
 import { DEFAULT_INDEX_KEY } from '../../../common/constants';
@@ -194,6 +195,9 @@ const verdictSchema = schema.oneOf([
   schema.literal('benign'),
   schema.literal('inconclusive'),
 ]);
+
+/** `DETONATE_LOG_TYPES`, spelled out so the param type stays the log-type union. */
+const logTypeSchema = schema.oneOf([schema.literal('script'), schema.literal('exec')]);
 
 const handoffMarkerListSchema = schema.maybe(
   schema.arrayOf(handoffMarkerSchema, { maxSize: DETONATE_HANDOFF_MARKERS.length })
@@ -813,6 +817,41 @@ export const registerDetonatePrototypeRoutes = ({
           const client = getClient(request);
           await getTaskInSpace(client, request.params.taskId, spaceIdFromRequest(request));
           return response.ok({ body: await client.getTaskUpdates(request.params.taskId) });
+        } catch (error) {
+          return toErrorResponse(error, response);
+        }
+      }
+    );
+
+  router.versioned
+    .get({
+      access: 'internal',
+      path: `${DETONATE_TASKS_PATH}/{taskId}/{logType}-log`,
+      security: DETONATE_ROUTE_SECURITY,
+    })
+    .addVersion(
+      {
+        version: '1',
+        validate: {
+          request: {
+            params: schema.object({
+              taskId: schema.string({ minLength: 1, maxLength: 128 }),
+              logType: logTypeSchema,
+            }),
+          },
+        },
+      },
+      async (_context, request, response): Promise<IKibanaResponse> => {
+        try {
+          const { taskId, logType } = request.params;
+          const client = getClient(request);
+          // The space check reads the task, so a run from another space is a 404
+          // before any log is read: a log is the run's content, not its metadata.
+          // It does not prove the service still knows the run; that 404 stays an
+          // error (never "not available") in the clients.
+          await getTaskInSpace(client, taskId, spaceIdFromRequest(request));
+          const log = await client.getTaskLog(taskId, logType);
+          return response.ok<DetonateTaskLog>({ body: log });
         } catch (error) {
           return toErrorResponse(error, response);
         }

@@ -397,17 +397,54 @@ export const registerDetonatePrototypeRoutes = ({
   };
 
   /**
+   * What the analyst is told when the service refuses, by the code it sent.
+   * The browser shows this as a toast, so it says what to do and never carries
+   * the service's own text: a `detail` can name infrastructure the analyst
+   * neither acts on nor needs to see.
+   *
+   * A code with no entry here keeps the error's own message, which is the fixed
+   * `The detonation service answered N.` sentence; a service that sends no code
+   * at all lands there too.
+   */
+  const SERVICE_REFUSAL_WORDING: Readonly<Record<string, string>> = {
+    detonate_unavailable: 'The detonation service is unavailable. Try again later.',
+    rate_limited:
+      'The detonation service is receiving too many requests. Try again in a few minutes.',
+    too_many_in_flight:
+      'The detonation service is running too many detonations. Try again in a few minutes.',
+  };
+
+  /** Wording only a submission can receive: they describe a sample the service may hold. */
+  const SUBMISSION_REFUSAL_WORDING: Readonly<Record<string, string>> = {
+    duplicate_hash: 'This sample is already being detonated. Check the existing task.',
+    submit_outcome_unknown:
+      'The detonation service did not confirm this submission. It may have started: check the recent runs before submitting again.',
+  };
+
+  const refusalMessage = (error: DetonateServiceError, submission: boolean): string => {
+    if (error.code === undefined) return error.message;
+    const wording = submission
+      ? SUBMISSION_REFUSAL_WORDING[error.code] ?? SERVICE_REFUSAL_WORDING[error.code]
+      : SERVICE_REFUSAL_WORDING[error.code];
+    return wording ?? error.message;
+  };
+
+  /**
    * Shape an error for the analyst. A DetonateServiceError carries a status
    * meant for the caller (403 for a forbidden alerts read, 404 not found, 429
    * allowance, 502 service error, 503 unreachable sandbox) and passes through
    * with its message; any non-service error becomes a generic 500, so that a
    * stack trace cannot reach the browser.
    */
-  const toErrorResponse = (error: unknown, response: KibanaResponseFactory): IKibanaResponse => {
+  const toErrorResponse = (
+    error: unknown,
+    response: KibanaResponseFactory,
+    { submission = false }: { submission?: boolean } = {}
+  ): IKibanaResponse => {
     if (error instanceof DetonateServiceError) {
       return response.customError({
         statusCode: error.statusCode,
-        body: { message: error.message },
+        body: { message: refusalMessage(error, submission) },
       });
     }
     logger.error(
@@ -695,7 +732,7 @@ export const registerDetonatePrototypeRoutes = ({
           );
           return response.ok<DetonateTask>({ body: task });
         } catch (error) {
-          return toErrorResponse(error, response);
+          return toErrorResponse(error, response, { submission: true });
         }
       }
     );
@@ -758,7 +795,7 @@ export const registerDetonatePrototypeRoutes = ({
           );
           return response.ok<DetonateTask>({ body: task });
         } catch (error) {
-          return toErrorResponse(error, response);
+          return toErrorResponse(error, response, { submission: true });
         }
       }
     );

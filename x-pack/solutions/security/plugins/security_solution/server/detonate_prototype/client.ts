@@ -56,9 +56,14 @@ export interface DetonateClientOptions {
  * Raised when the detonation service is unreachable or answers an error. The
  * `statusCode` is the service's, so routes can pass through a 404 for an
  * unknown task rather than flattening everything to a 500.
+ *
+ * `code` is the short machine-readable name the service put in its error body
+ * (`error`), when it sent a valid one. The status classifies first: the same
+ * code can mean different things behind different statuses, and a service that
+ * sends no code at all must still be handled.
  */
 export class DetonateServiceError extends Error {
-  constructor(message: string, public readonly statusCode: number) {
+  constructor(message: string, public readonly statusCode: number, public readonly code?: string) {
     super(message);
     this.name = 'DetonateServiceError';
   }
@@ -71,9 +76,32 @@ export class DetonateServiceError extends Error {
  */
 export const DETONATE_SANDBOX_UNAVAILABLE_STATUS = 503;
 
-/** Statuses a caller can act on keep their code; anything else is an outage to the analyst. */
+/**
+ * Statuses a caller can act on keep their code; anything else is an outage to
+ * the analyst. 409 is a duplicate hash and 422 a request the service rejected,
+ * both of which the analyst can see and act on.
+ */
+const ACTIONABLE_STATUSES = new Set([400, 404, 409, 422, 429, 501]);
+
 export const toDetonateStatusCode = (status: number): number =>
-  status === 404 || status === 400 || status === 429 || status === 501 ? status : 502;
+  ACTIONABLE_STATUSES.has(status) ? status : 502;
+
+/** The service names a refusal with a short machine word in `error`; free text there is ignored. */
+const ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+const readServiceErrorCode = (body: string): string | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  const code =
+    typeof parsed === 'object' && parsed !== null
+      ? (parsed as { error?: unknown }).error
+      : undefined;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : undefined;
+};
 
 export interface DetonateTaskSearchQuery {
   /** An ES `query_string`, evaluated by the service against its task index. */
@@ -165,7 +193,8 @@ export const createDetonateClient = ({
     logger.error(`Detonation service ${target} answered ${response.status}: ${body.slice(0, 500)}`);
     return new DetonateServiceError(
       `The detonation service answered ${response.status}.`,
-      toDetonateStatusCode(response.status)
+      toDetonateStatusCode(response.status),
+      readServiceErrorCode(body)
     );
   };
 

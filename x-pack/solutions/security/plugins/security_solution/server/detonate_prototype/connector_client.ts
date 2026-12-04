@@ -84,6 +84,13 @@ const UNSUPPORTED_KEYS = [
 /** The connector leads every handler error with the service's status in this shape. */
 const SERVICE_STATUS_PATTERN = /\(status (\d{3})\)/;
 
+/**
+ * When the service sent a machine-readable code, the connector ends its message
+ * with it in this shape. Read from the end only: a service detail may itself
+ * contain text that looks like a marker.
+ */
+const SERVICE_ERROR_CODE_PATTERN = /\s\[error ([a-z][a-z0-9_]{0,63})\]$/;
+
 const PARAMS_VALIDATION_PREFIX = 'error validating action params';
 
 /**
@@ -249,6 +256,9 @@ export const createConnectorDetonateClient = ({
     }
     const status = SERVICE_STATUS_PATTERN.exec(message)?.[1];
     if (status) {
+      // The marker sits after the detail, so the detail itself is what is classified below.
+      const detail = message.replace(SERVICE_ERROR_CODE_PATTERN, '');
+      const code = SERVICE_ERROR_CODE_PATTERN.exec(message)?.[1];
       /**
        * The message still carries the service's detail here, and one read (a log
        * the sandbox never wrote) has a 404 whose detail is its only signature.
@@ -256,12 +266,13 @@ export const createConnectorDetonateClient = ({
        * message every other caller sees.
        */
       if (onServiceError) {
-        const classified = onServiceError(Number(status), message);
+        const classified = onServiceError(Number(status), detail);
         if (classified !== undefined) return classified;
       }
       throw new DetonateServiceError(
         `The detonation service answered ${status}.`,
-        toDetonateStatusCode(Number(status))
+        toDetonateStatusCode(Number(status)),
+        code
       );
     }
     if (UNREACHABLE_PATTERN.test(`${message} ${result.serviceMessage ?? ''}`)) {

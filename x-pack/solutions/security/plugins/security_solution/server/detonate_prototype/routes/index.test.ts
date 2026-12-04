@@ -527,6 +527,94 @@ describe('registerDetonatePrototypeRoutes', () => {
       );
     });
 
+    describe('service refusal wording', () => {
+      const HASH = 'a'.repeat(64);
+
+      const serviceError = (statusCode: number, code?: string) => {
+        const { DetonateServiceError: Ctor } = jest.requireActual<{
+          DetonateServiceError: typeof DetonateServiceError;
+        }>('../client');
+        return new Ctor(`The detonation service answered ${statusCode}.`, statusCode, code);
+      };
+
+      /** Submits once and returns what the browser is told. */
+      const submitAndReadMessage = async (error: Error): Promise<string | undefined> => {
+        mockResponse.customError.mockClear();
+        client.submitHash.mockRejectedValue(error);
+        await submitHashHandler()(
+          createContext(),
+          createRequest('post', DETONATE_SUBMIT_HASH_PATH, { sample_hash: HASH }),
+          mockResponse
+        );
+        const [[payload]] = mockResponse.customError.mock.calls as unknown as Array<
+          [{ statusCode: number; body: { message: string } }]
+        >;
+        return payload?.body.message;
+      };
+
+      it.each([
+        ['duplicate_hash', 409, 'This sample is already being detonated. Check the existing task.'],
+        [
+          'rate_limited',
+          429,
+          'The detonation service is receiving too many requests. Try again in a few minutes.',
+        ],
+        [
+          'too_many_in_flight',
+          429,
+          'The detonation service is running too many detonations. Try again in a few minutes.',
+        ],
+        ['detonate_unavailable', 502, 'The detonation service is unavailable. Try again later.'],
+        [
+          'submit_outcome_unknown',
+          502,
+          'The detonation service did not confirm this submission. It may have started: check the recent runs before submitting again.',
+        ],
+      ])(
+        'tells the analyst what to do on %s, keeping the status',
+        async (code, statusCode, message) => {
+          const told = await submitAndReadMessage(serviceError(statusCode, code));
+
+          expect(told).toBe(message);
+          expect(mockResponse.customError.mock.calls[0][0]).toMatchObject({ statusCode });
+        }
+      );
+
+      it('keeps the status sentence when the service sent no usable code', async () => {
+        // The raw service sends a bare `detail` with no code, so the status sentence is the floor.
+        expect(await submitAndReadMessage(serviceError(429))).toBe(
+          'The detonation service answered 429.'
+        );
+        expect(await submitAndReadMessage(serviceError(409))).toBe(
+          'The detonation service answered 409.'
+        );
+      });
+
+      it('keeps the status sentence for a code it has no wording for', async () => {
+        expect(await submitAndReadMessage(serviceError(429, 'some_new_code'))).toBe(
+          'The detonation service answered 429.'
+        );
+      });
+
+      it('replaces whatever text the error carried, so no service detail reaches the browser', async () => {
+        const { DetonateServiceError: Ctor } = jest.requireActual<{
+          DetonateServiceError: typeof DetonateServiceError;
+        }>('../client');
+        const leaking = new Ctor(
+          'The detonation service answered 502. upstream=10.0.0.7 credential=abc123',
+          502,
+          'submit_outcome_unknown'
+        );
+
+        const told = await submitAndReadMessage(leaking);
+
+        expect(told).not.toContain('10.0.0.7');
+        expect(told).not.toContain('abc123');
+        expect(told).not.toContain('upstream=');
+      });
+    });
+
+
     it('skips the alert lookup when no alert tags are given', async () => {
       client.submitHash.mockResolvedValue({ id: 'task-1' } as never);
 
@@ -690,6 +778,26 @@ describe('registerDetonatePrototypeRoutes', () => {
         body: { message: 'The sample file is empty.' },
       });
       expect(client.submitFile).not.toHaveBeenCalled();
+    });
+
+    it('still tells the analyst an upload was not confirmed, and names the runs to check', async () => {
+      const { DetonateServiceError: Ctor } = jest.requireActual<{
+        DetonateServiceError: typeof DetonateServiceError;
+      }>('../client');
+      client.submitFile.mockRejectedValue(
+        new Ctor('The detonation service answered 502.', 502, 'submit_outcome_unknown')
+      );
+
+      await submitFileHandler()(createContext(), createFileRequest(undefined), mockResponse);
+
+      expect(esClient.update).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledWith({
+        statusCode: 502,
+        body: {
+          message:
+            'The detonation service did not confirm this submission. It may have started: check the recent runs before submitting again.',
+        },
+      });
     });
 
     it('writes the file facts with the origin, and strips the origin from the service call', async () => {

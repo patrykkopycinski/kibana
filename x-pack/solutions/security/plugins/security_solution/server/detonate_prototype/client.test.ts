@@ -344,6 +344,47 @@ describe('createDetonateClient', () => {
       await expect(client().getTask('task-1')).rejects.toMatchObject({ statusCode: 502 });
     });
 
+    it('keeps a 409 and a 422 so the caller can tell a duplicate or rejected hash from an outage', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: 'duplicate_hash', message: 'submitted recently' }, 409)
+      );
+
+      const duplicate = await client()
+        .submitHash({ sample_hash: 'a'.repeat(64) })
+        .catch((caught: unknown) => caught);
+
+      expect(duplicate).toBeInstanceOf(DetonateServiceError);
+      expect((duplicate as DetonateServiceError).statusCode).toBe(409);
+      expect((duplicate as DetonateServiceError).code).toBe('duplicate_hash');
+      // The service body never reaches the analyst-facing message.
+      expect((duplicate as DetonateServiceError).message).toBe(
+        'The detonation service answered 409.'
+      );
+
+      fetchMock.mockResolvedValue(
+        jsonResponse({ detail: [{ loc: ['body', 'sample_hash'], msg: 'bad hash' }] }, 422)
+      );
+
+      await expect(client().submitHash({ sample_hash: 'a'.repeat(64) })).rejects.toMatchObject({
+        statusCode: 422,
+        code: undefined,
+      });
+    });
+
+    it('keeps the error code of an answer whose status says "maybe created"', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(
+          { error: 'submit_outcome_unknown', message: 'The task may have been created' },
+          502
+        )
+      );
+
+      await expect(client().submitHash({ sample_hash: 'a'.repeat(64) })).rejects.toMatchObject({
+        statusCode: 502,
+        code: 'submit_outcome_unknown',
+      });
+    });
+
     it('reports an unreachable service as an unavailable sandbox (503) without leaking the URL', async () => {
       fetchMock.mockRejectedValue(new TypeError('fetch failed'));
 

@@ -305,6 +305,47 @@ describe('createConnectorDetonateClient', () => {
       const error = await expectServiceError(client().getTask('task-1'), expected);
 
       expect(error.message).toBe(`The detonation service answered ${serviceStatus}.`);
+      expect(error.code).toBeUndefined();
+    });
+
+    it('keeps the error code the connector appended to its message', async () => {
+      execute.mockResolvedValue(
+        failed(
+          `Detonate submitHash failed (status 502): ${SERVICE_BODY} [error submit_outcome_unknown]`
+        )
+      );
+
+      const error = await expectServiceError(
+        client().submitHash({ sample_hash: 'a'.repeat(64) }),
+        502
+      );
+
+      expect(error.code).toBe('submit_outcome_unknown');
+      // The service's own detail stays in the log only.
+      expect(error.message).toBe('The detonation service answered 502.');
+      expect(error.message).not.toContain(SERVICE_BODY);
+    });
+
+    it('maps a service 409 and 422 through instead of flattening them to an outage', async () => {
+      execute.mockResolvedValue(
+        failed(`Detonate submitHash failed (status 409): ${SERVICE_BODY} [error duplicate_hash]`)
+      );
+
+      const duplicate = await expectServiceError(
+        client().submitHash({ sample_hash: 'a'.repeat(64) }),
+        409
+      );
+      expect(duplicate.code).toBe('duplicate_hash');
+
+      execute.mockResolvedValue(
+        failed(`Detonate submitHash failed (status 422): ${SERVICE_BODY} [error invalid_hash]`)
+      );
+
+      const rejected = await expectServiceError(
+        client().submitHash({ sample_hash: 'a'.repeat(64) }),
+        422
+      );
+      expect(rejected.code).toBe('invalid_hash');
     });
 
     it.each([

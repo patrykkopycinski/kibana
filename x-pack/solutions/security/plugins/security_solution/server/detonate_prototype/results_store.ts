@@ -30,6 +30,7 @@ import type {
   AlertDecisionRecord,
   DetonationRecord,
   DetonationRecordFieldType,
+  HashHoldRecord,
 } from './detonation_record';
 
 /**
@@ -109,6 +110,41 @@ export const upsertDetonationRecord = async (
       ...(refresh ? { refresh } : {}),
     },
     WRITE_TRANSPORT_OPTIONS
+  );
+};
+
+/**
+ * Marks a sample hash as held: a submission for it may have been accepted by the
+ * service, so the next sweep must not submit it again. Keyed by the lowercased
+ * hash, so one sample has at most one hold however many alerts share it, and a
+ * repeated write only moves its timestamp forward.
+ *
+ * Unlike the run write this one waits for a refresh: a hold is only worth
+ * anything if the sweep that follows, possibly at once, can see it. Idempotent
+ * by key, so the one retry the awaited transport allows is safe.
+ */
+export const writeHashHold = async (
+  esClient: ElasticsearchClient,
+  spaceId: string,
+  sha256: string,
+  now: Date = new Date()
+): Promise<void> => {
+  const hash = sha256.toLowerCase();
+  const hold: HashHoldRecord = {
+    '@timestamp': now.toISOString(),
+    'detonate.doc_kind': 'hash_hold',
+    'file.hash.sha256': hash,
+    'detonate.space_id': spaceId,
+  };
+  await esClient.update(
+    {
+      index: detonateResultsIndexName(spaceId),
+      id: hash,
+      doc: hold,
+      doc_as_upsert: true,
+      refresh: 'wait_for',
+    },
+    AWAITED_TRANSPORT_OPTIONS
   );
 };
 
@@ -415,8 +451,15 @@ const isTerminalDecision = (state: DetonateDecisionState): boolean =>
  *  - a `queued` or `running` decision newer than the transient TTL (E2), so a claim
  *    whose release never ran stops excluding on its own; `released` never excludes;
  *  - a completed run for the alert, or for its sample hash (E3);
+ *  - a hold on its sample hash newer than the transient TTL (E5): a submission of
+ *    that sample may have been accepted, so another could start a second sandbox.
+ *    It comes after E1–E3 because they carry what was decided or found, and it
+ *    ages out like a claim, so a lost answer cannot hide the sample forever;
  *  - at least `DETONATE_MAX_FAILED_RUNS` failed runs for the alert itself (E4). A
  *    hash is not capped, because another alert with that hash is a fair retry.
+ *
+ * Decisions and holds are read in one `mget`: alert ids and hashes cannot
+ * collide, and each document's `doc_kind` says which it is.
  */
 export const getAlertOutcomes = async (
   esClient: ElasticsearchClient,
@@ -447,10 +490,10 @@ export const getAlertOutcomes = async (
   };
 
   const [decisions, runs] = await Promise.all([
-    esClient.mget<Partial<AlertDecisionRecord>>(
+    esClient.mget<Partial<AlertDecisionRecord> | Partial<HashHoldRecord>>(
       {
         index,
-        ids: alertIds,
+        ids: [...alertIds, ...hashes],
         _source: [
           'detonate.doc_kind',
           'detonate.decision.state',
@@ -469,7 +512,10 @@ export const getAlertOutcomes = async (
         allow_no_indices: true,
         query: {
           bool: {
-            must_not: [{ term: { 'detonate.doc_kind': 'alert_decision' } }],
+            must_not: [
+              { term: { 'detonate.doc_kind': 'alert_decision' } },
+              { term: { 'detonate.doc_kind': 'hash_hold' } },
+            ],
             filter: [
               {
                 bool: {
@@ -505,7 +551,18 @@ export const getAlertOutcomes = async (
     ),
   ]);
 
+  const isFresh = (value: string | undefined): boolean => {
+    const timestamp = Date.parse(value ?? '');
+    // A timestamp from the future has no knowable age, so it holds nothing.
+    return (
+      Number.isFinite(timestamp) &&
+      timestamp <= now &&
+      now - timestamp < DETONATE_TRANSIENT_DECISION_TTL_MS
+    );
+  };
+
   const decisionByAlert = new Map<string, Partial<AlertDecisionRecord>>();
+  const heldHashes = new Set<string>();
   decisions.docs.forEach((doc) => {
     if ('error' in doc) {
       if (doc.error.type !== 'index_not_found_exception') {
@@ -513,9 +570,13 @@ export const getAlertOutcomes = async (
       }
       return;
     }
-    // A run document can share an id with an alert only by accident; it is not a decision.
-    if (doc.found && doc._source?.['detonate.doc_kind'] === 'alert_decision') {
-      decisionByAlert.set(doc._id, doc._source);
+    if (!doc.found || !doc._source) return;
+    // A document can share an id with an alert or a hash only by accident; its kind says what it is.
+    const kind = doc._source['detonate.doc_kind'];
+    if (kind === 'alert_decision') {
+      decisionByAlert.set(doc._id, doc._source as Partial<AlertDecisionRecord>);
+    } else if (kind === 'hash_hold' && isFresh(doc._source['@timestamp'])) {
+      heldHashes.add(doc._id);
     }
   });
 
@@ -526,23 +587,35 @@ export const getAlertOutcomes = async (
     (runs.aggregations?.by_hash.buckets ?? []).map((bucket) => [bucket.key, bucket.completed])
   );
 
+  /**
+   * What a decision excludes its alert by: a terminal state, or a `queued` or
+   * `running` one that is still fresh. `released` and an aged-out claim exclude
+   * nothing, so the alert is open to a new sweep.
+   */
+  const decisiveOutcome = (
+    decision: Partial<AlertDecisionRecord>
+  ): DetonateAlertOutcome | undefined => {
+    const state = decision['detonate.decision.state'];
+    if (!state) return undefined;
+    const transient = state === 'queued' || state === 'running';
+    if (!isTerminalDecision(state) && !(transient && isFresh(decision['@timestamp']))) {
+      return undefined;
+    }
+    return {
+      state,
+      ...(decision['detonate.verdict'] ? { verdict: decision['detonate.verdict'] } : {}),
+      ...(decision['detonate.task_id'] ? { task_id: decision['detonate.task_id'] } : {}),
+    };
+  };
+
   alerts.forEach(({ alertId, sha256 }) => {
     if (outcomes.has(alertId)) return;
 
     const decision = decisionByAlert.get(alertId);
-    const state = decision?.['detonate.decision.state'];
-    if (decision && state) {
-      const timestamp = Date.parse(decision['@timestamp'] ?? '');
-      const fresh =
-        Number.isFinite(timestamp) && now - timestamp < DETONATE_TRANSIENT_DECISION_TTL_MS;
-      if (isTerminalDecision(state) || ((state === 'queued' || state === 'running') && fresh)) {
-        outcomes.set(alertId, {
-          state,
-          ...(decision['detonate.verdict'] ? { verdict: decision['detonate.verdict'] } : {}),
-          ...(decision['detonate.task_id'] ? { task_id: decision['detonate.task_id'] } : {}),
-        });
-        return;
-      }
+    const decisive = decision && decisiveOutcome(decision);
+    if (decisive) {
+      outcomes.set(alertId, decisive);
+      return;
     }
 
     const alertRuns = runsByAlert.get(alertId);
@@ -552,6 +625,11 @@ export const getAlertOutcomes = async (
       (hashRuns && completedOutcome(hashRuns));
     if (completed) {
       outcomes.set(alertId, completed);
+      return;
+    }
+
+    if (sha256 && heldHashes.has(sha256.toLowerCase())) {
+      outcomes.set(alertId, { state: 'submission_unknown' });
       return;
     }
 

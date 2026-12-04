@@ -160,6 +160,8 @@ describe('registerDetonatePrototypeRoutes', () => {
    * context; everything else ignores `context` entirely.
    */
   let uiSettingsGet: jest.Mock;
+  /** The route's logger, kept so a best-effort write's failure can be proven to be reported. */
+  let logger: ReturnType<typeof loggerMock.create>;
   /** The caller's own ES client, kept apart from the internal one to prove whose identity reads. */
   let callerSearch: jest.Mock;
   /** The caller's own client routed across the space's projects; the decisions route reads through it. */
@@ -203,7 +205,7 @@ describe('registerDetonatePrototypeRoutes', () => {
       updateByQuery: jest.fn(),
       esql: { query: jest.fn() },
     };
-    const logger = loggerMock.create();
+    logger = loggerMock.create();
     registerDetonatePrototypeRoutes({
       router: router as never,
       logger,
@@ -614,6 +616,116 @@ describe('registerDetonatePrototypeRoutes', () => {
       });
     });
 
+    describe('hash hold on an unconfirmed submission', () => {
+      const HASH = 'A'.repeat(64);
+      const HELD = 'a'.repeat(64);
+      const resultsIndex = '.kibana-detonate-results-default';
+
+      const serviceError = (statusCode: number, code?: string) => {
+        const { DetonateServiceError: Ctor } = jest.requireActual<{
+          DetonateServiceError: typeof DetonateServiceError;
+        }>('../client');
+        return new Ctor(`The detonation service answered ${statusCode}.`, statusCode, code);
+      };
+
+      const submitHash = async (error: Error) => {
+        client.submitHash.mockRejectedValue(error);
+        await submitHashHandler()(
+          createContext(),
+          createRequest('post', DETONATE_SUBMIT_HASH_PATH, { sample_hash: HASH }),
+          mockResponse
+        );
+      };
+
+      const holdWrites = () =>
+        esClient.update.mock.calls.filter(([request]) => request.id === HELD);
+
+      it('holds the sample, keyed by its lowercased hash, so the next sweep cannot submit it again', async () => {
+        await submitHash(serviceError(502, 'submit_outcome_unknown'));
+
+        expect(holdWrites()).toHaveLength(1);
+        const [[request]] = holdWrites() as unknown as [[Record<string, unknown>]];
+        expect(request).toEqual({
+          index: resultsIndex,
+          id: HELD,
+          doc: {
+            '@timestamp': '2026-12-15T10:00:00.000Z',
+            'detonate.doc_kind': 'hash_hold',
+            'file.hash.sha256': HELD,
+            'detonate.space_id': 'default',
+          },
+          doc_as_upsert: true,
+          refresh: 'wait_for',
+        });
+      });
+
+      it('answers the analyst with the unconfirmed-submission wording and the service status', async () => {
+        await submitHash(serviceError(502, 'submit_outcome_unknown'));
+
+        expect(mockResponse.customError).toHaveBeenCalledWith({
+          statusCode: 502,
+          body: {
+            message:
+              'The detonation service did not confirm this submission. It may have started: check the recent runs before submitting again.',
+          },
+        });
+      });
+
+      it('writes no run document for a submission that was not confirmed', async () => {
+        await submitHash(serviceError(502, 'submit_outcome_unknown'));
+
+        const runWrites = esClient.update.mock.calls.filter(([request]) => request.id !== HELD);
+        expect(runWrites).toHaveLength(0);
+        expect(esClient.bulk).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['duplicate_hash', 409],
+        ['rate_limited', 429],
+        ['too_many_in_flight', 429],
+        ['detonate_unavailable', 502],
+        [undefined, 502],
+        [undefined, 429],
+      ])(
+        'writes no hold on %s (%s): the service refused, so nothing is running',
+        async (code, statusCode) => {
+          await submitHash(serviceError(statusCode, code));
+
+          expect(holdWrites()).toHaveLength(0);
+        }
+      );
+
+      it('writes no hold on a successful submission', async () => {
+        client.submitHash.mockResolvedValue({ id: 'task-1' } as never);
+
+        await submitHashHandler()(
+          createContext(),
+          createRequest('post', DETONATE_SUBMIT_HASH_PATH, { sample_hash: HASH }),
+          mockResponse
+        );
+
+        expect(holdWrites()).toHaveLength(0);
+      });
+
+      it('still answers the unconfirmed submission, and logs, when the hold cannot be written', async () => {
+        esClient.update.mockRejectedValueOnce(new Error('cluster is flooding'));
+
+        await submitHash(serviceError(502, 'submit_outcome_unknown'));
+
+        expect(mockResponse.customError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            statusCode: 502,
+            body: expect.objectContaining({
+              message:
+                'The detonation service did not confirm this submission. It may have started: check the recent runs before submitting again.',
+            }),
+          })
+        );
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('could not hold the sample')
+        );
+      });
+    });
 
     it('skips the alert lookup when no alert tags are given', async () => {
       client.submitHash.mockResolvedValue({ id: 'task-1' } as never);
@@ -778,6 +890,22 @@ describe('registerDetonatePrototypeRoutes', () => {
         body: { message: 'The sample file is empty.' },
       });
       expect(client.submitFile).not.toHaveBeenCalled();
+    });
+
+    it('writes no hold when the upload submission is not confirmed: the sample hash is not known here', async () => {
+      const { DetonateServiceError: Ctor } = jest.requireActual<{
+        DetonateServiceError: typeof DetonateServiceError;
+      }>('../client');
+      client.submitFile.mockRejectedValue(new Ctor('The detonation service answered 502.', 502));
+
+      await submitFileHandler()(createContext(), createFileRequest(undefined), mockResponse);
+      await flushWrites();
+
+      // The only other writer on this route is the run record, which a failed submit never reaches.
+      expect(esClient.update).not.toHaveBeenCalled();
+      expect(mockResponse.customError).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 502 })
+      );
     });
 
     it('still tells the analyst an upload was not confirmed, and names the runs to check', async () => {
@@ -3480,7 +3608,9 @@ describe('registerDetonatePrototypeRoutes', () => {
       expect(mockResponse.badRequest).not.toHaveBeenCalled();
       expect(esClient.mget).toHaveBeenCalledWith(
         expect.objectContaining({
-          ids: ['not-hex', 'too-short', 'too-long', 'list-like', 'empty', 'valid'],
+          // The alert ids, then each well-formed hash (lowercased) for its hold; the malformed ones
+          // are dropped here too, so one cannot become a document id.
+          ids: ['not-hex', 'too-short', 'too-long', 'list-like', 'empty', 'valid', HASH_A],
         }),
         expect.anything()
       );

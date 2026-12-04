@@ -835,11 +835,13 @@ export const detonateResultsIndexName = (spaceId: string): string => {
 };
 
 /**
- * The two kinds of document in the results index. A run is keyed by task id; an
+ * The three kinds of document in the results index. A run is keyed by task id; an
  * alert decision is keyed by alert id and records what a sweep decided about
- * that alert, so production alerts are never written to.
+ * that alert, so production alerts are never written to; a hash hold is keyed by
+ * sample hash and marks a submission whose outcome is unknown, so the same sample
+ * is not submitted again until the hold ages out.
  */
-export const DETONATE_DOC_KINDS = ['run', 'alert_decision'] as const;
+export const DETONATE_DOC_KINDS = ['run', 'alert_decision', 'hash_hold'] as const;
 export type DetonateDocKind = (typeof DETONATE_DOC_KINDS)[number];
 
 /** `queued` and `running` are transient; `released` clears a claim and never excludes. */
@@ -864,15 +866,28 @@ export const DETONATE_TERMINAL_DECISION_STATES = [
 
 /**
  * A `queued` or `running` decision older than this no longer excludes its alert,
- * so a claim whose release step never ran cannot hide the alert forever.
+ * so a claim whose release step never ran cannot hide the alert forever. A hash
+ * hold ages out by the same limit, so a submission whose answer was lost cannot
+ * hide a sample forever either.
  */
 export const DETONATE_TRANSIENT_DECISION_TTL_MS = 2 * 60 * 60 * 1000;
 
 /** Failed runs after which a sweep stops re-picking the same alert. */
 export const DETONATE_MAX_FAILED_RUNS = 3;
 
-/** Why a sweep leaves an alert alone: a terminal or fresh decision, a finished run, or the failure cap. */
-export type DetonateAlertOutcomeState = DetonateDecisionState | 'completed' | 'retry_capped';
+/**
+ * Why a sweep leaves an alert alone: a terminal or fresh decision, a finished
+ * run, the failure cap, or a fresh hold on the sample's hash.
+ *
+ * `submission_unknown` is not a decision and is never written to an alert: it
+ * only reports that the sample's submission may have been accepted, so a second
+ * one could start a second sandbox for the same sample.
+ */
+export type DetonateAlertOutcomeState =
+  | DetonateDecisionState
+  | 'completed'
+  | 'retry_capped'
+  | 'submission_unknown';
 
 export interface DetonateAlertOutcome {
   state: DetonateAlertOutcomeState;

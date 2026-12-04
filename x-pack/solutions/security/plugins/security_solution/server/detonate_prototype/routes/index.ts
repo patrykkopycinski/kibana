@@ -114,6 +114,7 @@ import {
   findLatestCompletedRun,
   getAlertOutcomes,
   writeAlertDecisions,
+  writeHashHold,
 } from '../results_store';
 import { IOC_ALERT_READ_LIMIT, readTaskAlerts, readTaskIocs } from '../ioc_extraction';
 import { categoryCountsForRun, countsByCategory } from '../behavior_diff';
@@ -457,6 +458,33 @@ export const registerDetonatePrototypeRoutes = ({
   };
 
   /**
+   * Hold a sample after a submission the service did not confirm: it may have
+   * started, so the next sweep must not submit it again. Best effort, because
+   * the analyst is already being told the submission was not confirmed; a hold
+   * that cannot be written is logged, and the request still fails as it would
+   * have.
+   */
+  const holdSample = async (spaceId: string, sampleHash: string): Promise<void> => {
+    try {
+      const esClient = await getInternalEsClient();
+      // A hold's fields were mapped before holds existed, so a failed mapping
+      // update costs only search on newer fields, not the hold itself.
+      await ensureResultsIndex(esClient, spaceId, (error) =>
+        logger.warn(
+          `Detonate prototype could not update the results mapping before holding a sample, writing anyway: ${error}`
+        )
+      );
+      await writeHashHold(esClient, spaceId, sampleHash, now());
+    } catch (error) {
+      logger.error(
+        `Detonate prototype could not hold the sample ${sampleHash.toLowerCase()} after an unconfirmed submission: ${
+          error instanceof Error ? error.stack : error
+        }`
+      );
+    }
+  };
+
+  /**
    * The results store only changes when something reads the run, so a run that ended since its last
    * read is stuck "running", and a complete run without a duration never gets one. Re-read the
    * page's live running hits and repairable complete hits, write the answer through, and return it
@@ -779,11 +807,15 @@ export const registerDetonatePrototypeRoutes = ({
 
           const { origin, ...serviceBody } = request.body;
           const client = getClient(request);
-          const task = await submitInSpace(
-            (scoped) => client.submitHash(scoped),
-            serviceBody,
-            spaceId
-          );
+          let task: DetonateTask;
+          try {
+            task = await submitInSpace((scoped) => client.submitHash(scoped), serviceBody, spaceId);
+          } catch (error) {
+            if (error instanceof DetonateServiceError && error.code === 'submit_outcome_unknown') {
+              await holdSample(spaceId, request.body.sample_hash);
+            }
+            throw error;
+          }
           void recordRun(spaceId, () =>
             toDetonationRecord(task, {
               spaceId,

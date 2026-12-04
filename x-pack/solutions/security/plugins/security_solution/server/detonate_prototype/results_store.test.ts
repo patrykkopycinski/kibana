@@ -24,6 +24,7 @@ import {
   setHandoffMarkers,
   upsertDetonationRecord,
   writeAlertDecisions,
+  writeHashHold,
 } from './results_store';
 
 const RECORD: DetonationRecord = {
@@ -547,6 +548,21 @@ describe('writeAlertDecisions', () => {
 describe('getAlertOutcomes', () => {
   const NOW = Date.parse('2026-02-01T12:00:00.000Z');
   const ago = (ms: number) => new Date(NOW - ms).toISOString();
+  const AHEAD = DETONATE_TRANSIENT_DECISION_TTL_MS * 2;
+  /** A hold is keyed by the lowercased hash, which is the id the read asks for. */
+  const HASH_ABC = 'abc';
+  /** A hold carries only fields the mapping already knows, so this is the whole document. */
+  const holdDoc = (sha256: string, timestamp: string) => ({
+    _index: 'i',
+    _id: sha256.toLowerCase(),
+    found: true,
+    _source: {
+      '@timestamp': timestamp,
+      'detonate.doc_kind': 'hash_hold',
+      'file.hash.sha256': sha256.toLowerCase(),
+      'detonate.space_id': 'team-a',
+    },
+  });
 
   const decisionDoc = (
     id: string,
@@ -605,7 +621,7 @@ describe('getAlertOutcomes', () => {
     return esClient;
   };
 
-  it('asks only the alerts it was given, and never reads decision documents as runs', async () => {
+  it('asks for the alerts and hashes it was given, and never reads other document kinds as runs', async () => {
     const esClient = setup({});
 
     await getAlertOutcomes(
@@ -615,14 +631,19 @@ describe('getAlertOutcomes', () => {
       NOW
     );
 
+    // The hash ids follow the alert ids in the same read: one round trip carries both kinds.
     expect(esClient.mget).toHaveBeenCalledWith(
-      expect.objectContaining({ index: '.kibana-detonate-results-team-a', ids: ['a1', 'a2'] }),
+      expect.objectContaining({
+        index: '.kibana-detonate-results-team-a',
+        ids: ['a1', 'a2', HASH_ABC],
+      }),
       expect.anything()
     );
     const search = esClient.search.mock.calls[0][0] as unknown as OutcomeSearch;
     expect(search.size).toBe(0);
     expect(search.query.bool.must_not).toEqual([
       { term: { 'detonate.doc_kind': 'alert_decision' } },
+      { term: { 'detonate.doc_kind': 'hash_hold' } },
     ]);
     expect(search.query.bool.filter[0].bool.should).toEqual([
       { terms: { 'detonate.alert_id': ['a1', 'a2'] } },
@@ -688,6 +709,19 @@ describe('getAlertOutcomes', () => {
 
     expect((await getAlertOutcomes(esClient, 'team-a', [{ alertId: 'a1' }], NOW)).size).toBe(0);
   });
+
+  it.each(['queued', 'running'] as const)(
+    'lets a %s decision stamped in the future through, since its age cannot be known',
+    async (state) => {
+      const esClient = setup({
+        decisions: [decisionDoc('a1', state, new Date(NOW + AHEAD).toISOString())],
+      });
+
+      const outcomes = await getAlertOutcomes(esClient, 'team-a', [{ alertId: 'a1' }], NOW);
+
+      expect(outcomes.size).toBe(0);
+    }
+  );
 
   it('reports a completed run for the alert with its verdict and task', async () => {
     const esClient = setup({ byAlert: [bucket('a1', { completed: 1, verdict: 'malicious' })] });
@@ -774,6 +808,151 @@ describe('getAlertOutcomes', () => {
     });
 
     expect((await getAlertOutcomes(esClient, 'team-a', [{ alertId: 'a1' }], NOW)).size).toBe(0);
+  });
+
+  it('leaves alone every alert sharing a hash whose submission may have been accepted', async () => {
+    const esClient = setup({ decisions: [holdDoc('ABC', ago(1000))] });
+
+    const outcomes = await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [
+        { alertId: 'a1', sha256: 'ABC' },
+        { alertId: 'a2', sha256: 'abc' },
+        { alertId: 'a3', sha256: 'other' },
+      ],
+      NOW
+    );
+
+    expect(outcomes.get('a1')).toEqual({ state: 'submission_unknown' });
+    expect(outcomes.get('a2')).toEqual({ state: 'submission_unknown' });
+    expect(outcomes.has('a3')).toBe(false);
+  });
+
+  it('stops holding a hash once the hold has aged out, so a lost answer cannot hide it forever', async () => {
+    const esClient = setup({
+      decisions: [holdDoc('ABC', ago(DETONATE_TRANSIENT_DECISION_TTL_MS))],
+    });
+
+    const outcomes = await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [{ alertId: 'a1', sha256: 'ABC' }],
+      NOW
+    );
+
+    expect(outcomes.size).toBe(0);
+  });
+
+  it('ignores a hold stamped in the future, whose age cannot be known', async () => {
+    const esClient = setup({ decisions: [holdDoc('ABC', new Date(NOW + AHEAD).toISOString())] });
+
+    const outcomes = await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [{ alertId: 'a1', sha256: 'ABC' }],
+      NOW
+    );
+
+    expect(outcomes.size).toBe(0);
+  });
+
+  it('reads a document of another kind under the hash id as no hold at all', async () => {
+    const esClient = setup({
+      decisions: [
+        {
+          _index: 'i',
+          _id: 'abc',
+          found: true,
+          _source: { 'detonate.doc_kind': 'run', 'file.hash.sha256': 'abc' },
+        },
+      ],
+    });
+
+    const outcomes = await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [{ alertId: 'a1', sha256: 'ABC' }],
+      NOW
+    );
+
+    expect(outcomes.size).toBe(0);
+  });
+
+  it('reports a verdict that was already reached over the hold on the same hash', async () => {
+    const esClient = setup({
+      decisions: [holdDoc('ABC', ago(1000))],
+      byAlert: [bucket('a1', { completed: 1, verdict: 'benign' })],
+    });
+
+    const outcomes = await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [
+        { alertId: 'a1', sha256: 'ABC' },
+        { alertId: 'a2', sha256: 'ABC' },
+      ],
+      NOW
+    );
+
+    expect(outcomes.get('a1')).toMatchObject({ state: 'completed', verdict: 'benign' });
+    expect(outcomes.get('a2')).toEqual({ state: 'submission_unknown' });
+  });
+
+  it('reads only hashes, after the alert ids, when no alert carries a hash', async () => {
+    const esClient = setup({});
+
+    await getAlertOutcomes(esClient, 'team-a', [{ alertId: 'a1' }], NOW);
+
+    expect(esClient.mget).toHaveBeenCalledWith(
+      expect.objectContaining({ ids: ['a1'] }),
+      expect.anything()
+    );
+  });
+
+  it('asks for each hash once, however many alerts share it', async () => {
+    const esClient = setup({});
+
+    await getAlertOutcomes(
+      esClient,
+      'team-a',
+      [
+        { alertId: 'a1', sha256: 'ABC' },
+        { alertId: 'a2', sha256: 'abc' },
+      ],
+      NOW
+    );
+
+    expect(esClient.mget).toHaveBeenCalledWith(
+      expect.objectContaining({ ids: ['a1', 'a2', HASH_ABC] }),
+      expect.anything()
+    );
+  });
+});
+
+describe('writeHashHold', () => {
+  it('writes one document per held hash, keyed by the lowercased hash, carrying only mapped fields', async () => {
+    const esClient = elasticsearchServiceMock.createElasticsearchClient();
+
+    await writeHashHold(esClient, 'team-a', 'ABC', new Date('2026-02-01T12:00:00.000Z'));
+
+    const [[request]] = esClient.update.mock.calls;
+    expect(request).toEqual({
+      index: '.kibana-detonate-results-team-a',
+      id: 'abc',
+      refresh: 'wait_for',
+      doc: {
+        '@timestamp': '2026-02-01T12:00:00.000Z',
+        'detonate.doc_kind': 'hash_hold',
+        'file.hash.sha256': 'abc',
+        'detonate.space_id': 'team-a',
+      },
+      doc_as_upsert: true,
+    });
+    expect(esClient.update).toHaveBeenLastCalledWith(expect.anything(), {
+      requestTimeout: 10000,
+      maxRetries: 1,
+    });
   });
 });
 

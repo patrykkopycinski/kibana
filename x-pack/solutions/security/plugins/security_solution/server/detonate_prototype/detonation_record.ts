@@ -50,6 +50,21 @@ export interface AlertDecisionRecord {
 }
 
 /**
+ * A submission the service may or may not have accepted, keyed by the lowercased
+ * sample hash. The index mapping is closed, so a hold reuses run fields that mean
+ * the same thing and adds none of its own. It is not a decision on any alert: it
+ * only keeps the next sweep from submitting the same sample again while the
+ * service may already be running it.
+ */
+export interface HashHoldRecord {
+  /** When the submission's answer was lost; a hold ages out by the transient TTL. */
+  '@timestamp': string;
+  'detonate.doc_kind': 'hash_hold';
+  'file.hash.sha256': string;
+  'detonate.space_id': string;
+}
+
+/**
  * Worker handoff state on a run document. Only the handoff update writes it, so
  * a late run write (a partial merge) can never clobber it and vice versa.
  */
@@ -61,13 +76,14 @@ export interface DetonationHandoffFields {
 }
 
 /**
- * A union of key sets, not an intersection of the shapes: the two `doc_kind`
+ * A union of key sets, not an intersection of the shapes: the three `doc_kind`
  * literals are disjoint, so the intersection is `never` and its `keyof` accepts any key.
  */
 type ResultsDocField =
   | keyof DetonationRecord
   | keyof AlertDecisionRecord
-  | keyof DetonationHandoffFields;
+  | keyof DetonationHandoffFields
+  | keyof HashHoldRecord;
 
 export type { DetonationRecordFieldType };
 

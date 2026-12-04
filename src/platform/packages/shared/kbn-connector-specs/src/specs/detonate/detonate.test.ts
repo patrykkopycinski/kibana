@@ -154,6 +154,55 @@ describe('Detonate', () => {
       ).rejects.toThrow(/^Detonate submitHash failed \(status 422\): .*Field required/);
     });
 
+    it('ends the message with the error code the service sent, so a caller can classify it', async () => {
+      mockClient.post.mockRejectedValue(
+        httpError(502, {
+          error: 'submit_outcome_unknown',
+          message: 'The task may have been created',
+        })
+      );
+
+      await expect(
+        Detonate.actions.submitHash.handler(mockContext, { sample_hash: SHA256 })
+      ).rejects.toThrow(
+        'Detonate submitHash failed (status 502): The task may have been created [error submit_outcome_unknown]'
+      );
+    });
+
+    it('ends the message with a short code like duplicate_hash too', async () => {
+      mockClient.post.mockRejectedValue(
+        httpError(409, { message: 'this hash was submitted recently', error: 'duplicate_hash' })
+      );
+
+      await expect(
+        Detonate.actions.submitHash.handler(mockContext, { sample_hash: SHA256 })
+      ).rejects.toThrow(
+        'Detonate submitHash failed (status 409): this hash was submitted recently [error duplicate_hash]'
+      );
+    });
+
+    it('ignores an error code that is not a short machine word', async () => {
+      mockClient.post.mockRejectedValue(
+        httpError(500, { message: 'database is locking', error: 'the db is locked; retry later' })
+      );
+
+      await expect(
+        Detonate.actions.submitHash.handler(mockContext, { sample_hash: SHA256 })
+      ).rejects.toThrow(/^Detonate submitHash failed \(status 500\): database is locking$/);
+    });
+
+    it('leaves the message without a marker when the service body carries no error code', async () => {
+      mockClient.post.mockRejectedValue(
+        httpError(409, { message: 'this hash was submitted recently' })
+      );
+
+      await expect(
+        Detonate.actions.submitHash.handler(mockContext, { sample_hash: SHA256 })
+      ).rejects.toThrow(
+        /^Detonate submitHash failed \(status 409\): this hash was submitted recently$/
+      );
+    });
+
     it('decodes the sample and sends the service multipart fields', async () => {
       mockClient.post.mockResolvedValue({ data: task('t-2') });
       const bytes = Buffer.from('MZ sample bytes');

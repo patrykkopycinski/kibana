@@ -73,7 +73,7 @@ const getBaseUrl = (ctx: ActionContext): string => {
 const taskPath = (ctx: ActionContext, taskId: string, suffix = ''): string =>
   `${getBaseUrl(ctx)}/tasks/${encodeURIComponent(taskId)}${suffix}`;
 
-type ErrorBody = { message?: string; detail?: unknown } | string;
+type ErrorBody = { error?: unknown; message?: string; detail?: unknown } | string;
 
 const describeErrorBody = (data: ErrorBody | undefined): string | undefined => {
   if (data === undefined || data === null) return undefined;
@@ -86,17 +86,36 @@ const describeErrorBody = (data: ErrorBody | undefined): string | undefined => {
 };
 
 /**
+ * The service names a refusal with a short machine-readable code (`error` in the
+ * body). Only a short lowercase word is taken, so free text in that field can
+ * not smuggle the body past the cap below.
+ */
+const ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+const readErrorCode = (data: ErrorBody | undefined): string | undefined =>
+  typeof data === 'object' &&
+  data !== null &&
+  typeof data.error === 'string' &&
+  ERROR_CODE_PATTERN.test(data.error)
+    ? data.error
+    : undefined;
+
+/**
  * The status code leads the message in a fixed shape so a server-side caller,
  * which only receives the message back from the actions framework, can still
  * tell a 404 (unknown or not-yet-indexed task) or 422 (rejected request) from
- * an outage.
+ * an outage. When the service sent an error code it is appended as a marker at
+ * the very end, leaving the leading shape untouched.
  */
 const formatDetonateError = (action: string, error: unknown): Error => {
   const { response } = error as AxiosError<ErrorBody>;
+  const code = readErrorCode(response?.data);
   const detail =
     describeErrorBody(response?.data) ?? (error instanceof Error ? error.message : String(error));
   return new Error(
-    `Detonate ${action} failed (status ${response?.status ?? 'unknown'}): ${detail}`
+    `Detonate ${action} failed (status ${response?.status ?? 'unknown'}): ${detail}${
+      code ? ` [error ${code}]` : ''
+    }`
   );
 };
 

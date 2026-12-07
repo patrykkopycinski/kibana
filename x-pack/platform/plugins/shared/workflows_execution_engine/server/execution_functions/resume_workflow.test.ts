@@ -152,7 +152,7 @@ describe('resumeWorkflow', () => {
       [RESUME_AS_CONTEXT_KEY]: { stepExecutionId: 'approval-step', responder },
     });
 
-    const resumeAs = async (context: Record<string, unknown>, runIdentity: string) => {
+    const resumeAs = async (context: Record<string, unknown>, runIdentity: string | null) => {
       jest.clearAllMocks();
       const dependencies = mockContextDependencies();
       const fakeRequest = createFakeKibanaRequest();
@@ -166,7 +166,9 @@ describe('resumeWorkflow', () => {
       jest
         .spyOn(dependencies.coreStart.security.authc, 'getCurrentUser')
         .mockReturnValue(
-          securityServiceMock.createMockAuthenticatedUser({ profile_uid: runIdentity })
+          runIdentity === null
+            ? null
+            : securityServiceMock.createMockAuthenticatedUser({ profile_uid: runIdentity })
         );
       const workflowExecutionRepository = new WorkflowExecutionRepository(
         createMockWorkflowDataClient()
@@ -281,6 +283,18 @@ describe('resumeWorkflow', () => {
       );
       expect(runs).toEqual([]);
       expect(withScopedRequestForWorkload).not.toHaveBeenCalled();
+    });
+
+    it('should fail the execution when the identity of a later run cannot be confirmed', async () => {
+      const { result, runs, stepExecutionRepository } = await resumeAs(record('u_analyst'), null);
+
+      await expect(result).rejects.toThrow('the identity of this run could not be confirmed');
+      expect(stepExecutionRepository.markNonTerminalStepsFailed).toHaveBeenCalledWith(
+        'run-resume-as',
+        expect.objectContaining({ type: 'ResumeAsResponderError' }),
+        undefined
+      );
+      expect(runs).toEqual([]);
     });
   });
 

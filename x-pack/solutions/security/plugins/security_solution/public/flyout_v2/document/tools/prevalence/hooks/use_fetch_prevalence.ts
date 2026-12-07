@@ -66,6 +66,12 @@ export interface UseFetchPrevalenceParams {
    * key, so a new array on every render refetches on every render.
    */
   indexPatterns?: string[];
+  /**
+   * When false, the query is not run. Used to wait for all the inputs that make up highlightedFieldsFilters
+   * (for example the investigation fields defined on the rule) before running the expensive aggregation,
+   * so we don't run it a second time when these inputs resolve. Defaults to true.
+   */
+  enabled?: boolean;
 }
 
 export interface UseFetchPrevalenceResult {
@@ -101,6 +107,7 @@ export const useFetchPrevalence = ({
   highlightedFieldsFilters,
   interval: { from, to },
   indexPatterns: indexPatternsOverride,
+  enabled = true,
 }: UseFetchPrevalenceParams): UseFetchPrevalenceResult => {
   const {
     services: {
@@ -128,13 +135,23 @@ export const useFetchPrevalence = ({
     shouldExcludeColdAndFrozenTiers
   );
 
+  // The signal provided by react-query is forwarded to the search, so that the (potentially long running) async search
+  // is cancelled when the query is no longer observed, for example when the flyout is closed.
   const { data, isLoading, isError } = useQuery(
     // The override joins the key only when passed, so callers without one keep the original key.
     indexPatternsOverride
       ? [QUERY_KEY, highlightedFieldsFilters, from, to, indexPatternsOverride]
       : [QUERY_KEY, highlightedFieldsFilters, from, to],
-    () => createFetchData<RawAggregatedDataResponse>(searchService, searchRequest)
+    ({ signal }) =>
+      createFetchData<RawAggregatedDataResponse>(searchService, searchRequest, signal),
+    { enabled }
   );
+
+  // The security QueryClient sets keepPreviousData, so a disabled query would return the previous filters' data as
+  // loaded. Report loading with no data instead, so the panel never shows prevalence that was not run for this document.
+  if (!enabled) {
+    return { loading: true, error: false, data: undefined };
+  }
 
   return {
     loading: isLoading,

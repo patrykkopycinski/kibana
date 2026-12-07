@@ -14,7 +14,7 @@ import { type CellActionRenderer } from '../../../shared/components/cell_actions
 import { EventKind } from '../constants/event_kinds';
 import { useRuleWithFallback } from '../../../../detection_engine/rule_management/logic/use_rule_with_fallback';
 import { FLYOUT_STORAGE_KEYS } from '../constants/local_storage';
-import { PREFIX } from '../../../../flyout/shared/test_ids';
+import { PREFIX } from '../../../shared/test_ids';
 import { ExpandableSection } from '../../../shared/components/expandable_section';
 import { useExpandSection } from '../../../shared/hooks/use_expand_section';
 import { isRulePreviewDocument } from '../../../shared/utils/is_rule_preview_document';
@@ -67,7 +67,7 @@ export const InsightsSection = memo(
     const expanded = useExpandSection({
       storageKey: FLYOUT_STORAGE_KEYS.OVERVIEW_TAB_EXPANDED_SECTIONS,
       title: LOCAL_STORAGE_SECTION_KEY,
-      defaultValue: true,
+      defaultValue: false,
     });
 
     const isAlert = useMemo(
@@ -86,7 +86,10 @@ export const InsightsSection = memo(
       [hit]
     );
     const isRulePreview = useMemo(() => isRulePreviewDocument(hit), [hit]);
-    const { rule } = useRuleWithFallback(ruleId);
+    // A cached rule is returned right away while it is refetched. Wait for that first fetch so prevalence does not run with
+    // outdated investigation fields, but not for later background refetches of the same rule (for example after saving an
+    // exception), as disabling and re-enabling the prevalence query would refetch the stale entry.
+    const { rule, isSettled: hasRuleSettled } = useRuleWithFallback(ruleId);
     const investigationFields = useMemo(
       () => rule?.investigation_fields?.field_names ?? [],
       [rule?.investigation_fields?.field_names]
@@ -173,6 +176,7 @@ export const InsightsSection = memo(
         <PrevalenceOverview
           hit={hit}
           investigationFields={investigationFields}
+          isLoadingInvestigationFields={!hasRuleSettled}
           showIcon={false}
           onShowPrevalenceDetails={onShowPrevalenceDetails}
         />

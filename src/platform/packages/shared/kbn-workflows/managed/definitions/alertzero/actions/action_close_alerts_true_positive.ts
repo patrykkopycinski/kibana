@@ -8,11 +8,11 @@
  */
 
 import type { ManagedWorkflowDefinition } from '../../../types';
+import { readManagedWorkflowYaml } from '../../read_managed_workflow_yaml';
 import {
   ALERTZERO_MANAGED_WORKFLOW_PLUGIN_ID,
   ALERTZERO_RULE_WORKFLOW_MANAGEMENT,
 } from '../constants';
-import { readManagedWorkflowYaml } from '../../read_managed_workflow_yaml';
 
 export const ALERTZERO_ACTION_CLOSE_ALERTS_TP_WORKFLOW_ID =
   'system-alertzero-action-close-alerts-tp';

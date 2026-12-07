@@ -226,19 +226,17 @@ export const ensureWorkerServiceAccounts = async (
   const { boundAccountIds } = options;
   const findRole = findBuiltInRole(http, options);
   const results = await Promise.all(
-    workerIds.map(
-      async (workerId): Promise<[string, WorkerServiceAccountResult]> => [
+    workerIds.map(async (workerId): Promise<[string, WorkerServiceAccountResult]> => [
+      workerId,
+      await ensureOne(
+        http,
+        serviceAccounts,
+        findRole,
+        accounts,
         workerId,
-        await ensureOne(
-          http,
-          serviceAccounts,
-          findRole,
-          accounts,
-          workerId,
-          boundAccountIds?.get(workerId)
-        ),
-      ]
-    )
+        boundAccountIds?.get(workerId)
+      ),
+    ])
   );
   return new Map(results);
 };

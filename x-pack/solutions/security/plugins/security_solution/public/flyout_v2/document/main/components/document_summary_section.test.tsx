@@ -19,6 +19,7 @@ import { DOCUMENT_SUMMARY_OPTIONS_MENU_BUTTON_TEST_ID } from './document_summary
 import { useFetchDocumentSummary } from '../hooks/use_fetch_document_summary';
 import { useBulkUpdateDocumentSummary } from '../hooks/use_bulk_update_document_summary';
 import { HEADER_TEST_ID } from '../../../shared/components/expandable_section';
+import { useExpandSection } from '../../../shared/hooks/use_expand_section';
 import { useKibana as mockUseKibana } from '../../../../common/lib/kibana/__mocks__';
 
 jest.mock('@kbn/inference-connectors', () => ({
@@ -78,11 +79,17 @@ jest.mock('../../../../common/lib/kibana', () => {
   };
 });
 
+jest.mock('../../../shared/hooks/use_expand_section', () => ({
+  useExpandSection: jest.fn(),
+}));
+
 describe('DocumentSummarySection', () => {
   const mockSendMessage = jest.fn();
+  const mockUseExpandSection = jest.mocked(useExpandSection);
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUseExpandSection.mockReturnValue(true);
     (useChatComplete as jest.Mock).mockReturnValue({
       sendMessage: mockSendMessage,
       abortStream: jest.fn(),
@@ -98,6 +105,20 @@ describe('DocumentSummarySection', () => {
       response: JSON.stringify({ summary: 'Unsaved summary text', recommendedActions: 'Act' }),
       isError: false,
     });
+  });
+
+  it('is collapsed by default when nothing is stored', () => {
+    const getPromptContext = jest.fn().mockResolvedValue({ 'host.name': ['h1'] });
+
+    render(
+      <TestProviders>
+        <DocumentSummarySection documentId="test-document-id" getPromptContext={getPromptContext} />
+      </TestProviders>
+    );
+
+    expect(mockUseExpandSection).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultValue: false })
+    );
   });
 
   it('should render the AI summary section with title, sparkles icon, and options menu', async () => {

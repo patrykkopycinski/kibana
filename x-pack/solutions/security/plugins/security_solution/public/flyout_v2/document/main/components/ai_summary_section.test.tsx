@@ -11,7 +11,7 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { AISummarySection } from './ai_summary_section';
 import { AI_SUMMARY_SECTION_TEST_ID } from './test_ids';
-import { useEventDetails } from '../../../../flyout/document_details/shared/hooks/use_event_details';
+import { useEventDetails } from '../../../shared/hooks/use_event_details';
 import { getRawData } from '../../../../assistant/helpers';
 import { useIsExperimentalFeatureEnabled } from '../../../../common/hooks/use_experimental_features';
 import { useDetonationCardRuns } from '../../../../detonate_prototype/hooks/use_detonate';
@@ -36,7 +36,7 @@ jest.mock('./document_summary_section', () => ({
 jest.mock('../../../../common/hooks/use_experimental_features');
 jest.mock('../../../../detonate_prototype/hooks/use_detonate');
 
-jest.mock('../../../../flyout/document_details/shared/hooks/use_event_details', () => ({
+jest.mock('../../../shared/hooks/use_event_details', () => ({
   useEventDetails: jest.fn(),
 }));
 
@@ -69,7 +69,7 @@ const createMockHit = (overrides: Record<string, unknown> = {}): DataTableRecord
       ...overrides,
     },
     isAnchor: false,
-  } as unknown as DataTableRecord);
+  }) as unknown as DataTableRecord;
 
 describe('AISummarySection', () => {
   const mockUseEventDetails = jest.mocked(useEventDetails);

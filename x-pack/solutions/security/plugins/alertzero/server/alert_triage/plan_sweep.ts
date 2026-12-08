@@ -6,7 +6,12 @@
  */
 
 import { getSweepBudget } from './allocate_budget';
-import { TAG_CHUNK_SIZE, TRIAGE_EXEC_TAG_PREFIX, TRIAGE_PENDING_TAG } from './constants';
+import {
+  TAG_CHUNK_SIZE,
+  TRIAGE_CLAIMED_AT_TAG_PREFIX,
+  TRIAGE_EXEC_TAG_PREFIX,
+  TRIAGE_PENDING_TAG,
+} from './constants';
 import { getExecutionIds, planBatches } from './plan_batches';
 import { selectPendingAlerts } from './select_pending_alerts';
 import type { HeadroomResult, SweepNumbers, SweepPlan, TriageAlert } from './types';
@@ -74,6 +79,7 @@ const releaseClaims = async (
   for (const alert of alerts) {
     const remove = [
       TRIAGE_PENDING_TAG,
+      ...alert.tags.filter((tag) => tag.startsWith(TRIAGE_CLAIMED_AT_TAG_PREFIX)),
       ...getExecutionIds(alert).map((id) => `${TRIAGE_EXEC_TAG_PREFIX}${id}`),
     ];
     const key = remove.join('\n');
@@ -90,7 +96,7 @@ const releaseClaims = async (
 
 /**
  * One sweep's planning pass: checks headroom, reclaims dead claims, picks the batches and claims
- * their alerts with `az:triage_pending`. Starting the batches and recording their execution ids is
+ * their alerts with `az:triage_pending` and the claim time. Starting the batches and recording their execution ids is
  * the caller's job. The sweep is the only writer of claims in a space, so no claim is contended.
  */
 export const planSweep = async (ports: SweepPorts, config: SweepConfig): Promise<SweepPlan> => {
@@ -144,7 +150,10 @@ export const planSweep = async (ports: SweepPorts, config: SweepConfig): Promise
   ]);
   await tagInChunks(ports.tagAlerts, {
     alertIds: plan.batches.flatMap(({ alerts: batchAlerts }) => batchAlerts.map(({ id }) => id)),
-    add: [TRIAGE_PENDING_TAG],
+    add: [
+      TRIAGE_PENDING_TAG,
+      `${TRIAGE_CLAIMED_AT_TAG_PREFIX}${new Date(config.now).toISOString()}`,
+    ],
     remove: [],
   });
 

@@ -45,6 +45,8 @@ export const ALERT_FETCH_LIMIT = 10_000;
 export const RULE_FETCH_LIMIT = 5 * IN_FLIGHT_CEILING;
 
 export const TRIAGE_PENDING_TAG = 'az:triage_pending';
+/** Written with the claim: the claim time as an ISO 8601 UTC string, so claim-to-outcome latency is computable. */
+export const TRIAGE_CLAIMED_AT_TAG_PREFIX = 'az:triage_claimed_at:';
 export const TRIAGE_EXEC_TAG_PREFIX = 'az:triage_exec:';
 export const TRIAGE_FAILED_TAG = 'az:triage_failed';
 

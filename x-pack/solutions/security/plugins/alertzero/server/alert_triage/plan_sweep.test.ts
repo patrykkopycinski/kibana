@@ -54,6 +54,20 @@ const claimed = (ruleId: string, executionId?: string) =>
   });
 
 describe('planSweep', () => {
+  it('releases a stale claim together with its claim-time tag', async () => {
+    const stamp = `az:triage_claimed_at:${new Date(NOW - HOUR_MS).toISOString()}`;
+    const alert = makeAlert({ tags: ['az:triage_pending', stamp, 'az:triage_exec:gone'] });
+    const { run, tagAlerts } = setup({ alerts: [alert], live: new Set() });
+
+    await run();
+
+    expect(tagAlerts).toHaveBeenCalledWith({
+      alertIds: [alert.id],
+      add: [],
+      remove: ['az:triage_pending', stamp, 'az:triage_exec:gone'],
+    });
+  });
+
   it('tells two live batches apart by their execution tags and plans a third rule with none', async () => {
     const alerts = [
       claimed('rule-a', 'exec-1'),
@@ -125,7 +139,7 @@ describe('planSweep', () => {
     expect(tagAlerts).not.toHaveBeenCalled();
   });
 
-  it('claims the planned alerts with the pending tag', async () => {
+  it('claims the planned alerts with the pending tag and the claim time', async () => {
     const fresh = makeAlerts(2);
     const { run, tagAlerts } = setup({ alerts: fresh });
 
@@ -133,7 +147,7 @@ describe('planSweep', () => {
 
     expect(tagAlerts).toHaveBeenCalledWith({
       alertIds: fresh.map(({ id }) => id),
-      add: ['az:triage_pending'],
+      add: ['az:triage_pending', `az:triage_claimed_at:${new Date(NOW).toISOString()}`],
       remove: [],
     });
   });

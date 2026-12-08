@@ -45,7 +45,11 @@ export const ALERT_FETCH_LIMIT = 10_000;
 export const RULE_FETCH_LIMIT = 5 * IN_FLIGHT_CEILING;
 
 export const TRIAGE_PENDING_TAG = 'az:triage_pending';
-/** Written with the claim: the claim time as an ISO 8601 UTC string, so claim-to-outcome latency is computable. */
+/**
+ * Written with the claim, as the claim time in ISO 8601 UTC. It outlives the claim on purpose: the batch workflow
+ * removes `az:triage_pending` when it writes the verdict, and never this tag, so the claim-to-verdict latency
+ * stays readable after the alert is triaged. Only a stale-claim release removes it, together with the claim.
+ */
 export const TRIAGE_CLAIMED_AT_TAG_PREFIX = 'az:triage_claimed_at:';
 export const TRIAGE_EXEC_TAG_PREFIX = 'az:triage_exec:';
 export const TRIAGE_FAILED_TAG = 'az:triage_failed';

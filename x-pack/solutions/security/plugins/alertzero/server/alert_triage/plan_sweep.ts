@@ -96,8 +96,8 @@ const releaseClaims = async (
 
 /**
  * One sweep's planning pass: checks headroom, reclaims dead claims, picks the batches and claims
- * their alerts with `az:triage_pending` and the claim time. Starting the batches and recording their execution ids is
- * the caller's job. The sweep is the only writer of claims in a space, so no claim is contended.
+ * their alerts with `az:triage_pending` and the claim time (`TRIAGE_CLAIMED_AT_TAG_PREFIX`). Starting the batches and
+ * recording their execution ids is the caller's job. The sweep is the only writer of claims in a space, so no claim is contended.
  */
 export const planSweep = async (ports: SweepPorts, config: SweepConfig): Promise<SweepPlan> => {
   const sweepBudget = getSweepBudget(config.budgetPerHour, config.intervalMinutes);

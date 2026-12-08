@@ -375,4 +375,37 @@ describe('reportOutcome', () => {
       })
     ).toBe(false);
   });
+
+  it('sends the run time and token fields of the envelope with the outcome', () => {
+    const report = jest.fn().mockReturnValue(true);
+    reportOutcome({
+      envelope: {
+        ...envelope,
+        ended_at: '2026-12-08T10:05:00.000Z',
+        input_tokens: 100,
+        output_tokens: 20,
+        started_at: '2026-12-08T10:00:00.000Z',
+        total_tokens: 120,
+      },
+      input: {
+        alerts_analyzed: 1,
+        attacks_generated: 1,
+        attacks_persisted: 1,
+        batches_failed: 0,
+        batches_total: 1,
+        event: 'ad_worker_run_completed',
+        run_outcome: 'produced',
+      },
+      report,
+    });
+    expect(report).toHaveBeenCalledWith(
+      ALERTZERO_TELEMETRY_EVENTS.AdWorkerRunCompleted,
+      expect.objectContaining({
+        ended_at: '2026-12-08T10:05:00.000Z',
+        run_outcome: 'produced',
+        started_at: '2026-12-08T10:00:00.000Z',
+        total_tokens: 120,
+      })
+    );
+  });
 });

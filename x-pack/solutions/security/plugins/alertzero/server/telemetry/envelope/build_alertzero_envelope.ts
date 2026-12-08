@@ -21,9 +21,10 @@ import { usesConfiguredAutonomy } from './uses_configured_autonomy';
 export type AlertZeroEnvelopeRoot = Pick<
   WorkflowExecutionDto,
   'context' | 'id' | 'originManagedWorkflowId' | 'spaceId' | 'triggeredBy'
-> & {
-  workflowDefinition?: Pick<WorkflowYaml, 'consts'> | null;
-};
+> &
+  Partial<Pick<WorkflowExecutionDto, 'finishedAt' | 'startedAt' | 'usage'>> & {
+    workflowDefinition?: Pick<WorkflowYaml, 'consts'> | null;
+  };
 
 export interface BuildAlertZeroEnvelopeParams {
   /** The execution reporting the event, which may be a descendant of the root. */
@@ -47,6 +48,18 @@ export const buildAlertZeroEnvelope = ({
     : undefined;
   return {
     ...catalogFields,
+    ...(root.startedAt ? { started_at: root.startedAt } : {}),
+    ...(root.finishedAt ? { ended_at: root.finishedAt } : {}),
+    ...(root.usage
+      ? {
+          input_tokens: root.usage.inputTokens,
+          output_tokens: root.usage.outputTokens,
+          total_tokens: root.usage.totalTokens,
+          ...(root.usage.cachedTokens !== undefined
+            ? { cached_tokens: root.usage.cachedTokens }
+            : {}),
+        }
+      : {}),
     ...(autonomyLevel
       ? { autonomy_level: autonomyLevel, autonomy_mode: deriveAutonomyMode(autonomyLevel) }
       : {}),

@@ -44,7 +44,7 @@ export type DetonateLogType = (typeof DETONATE_LOG_TYPES)[number];
 
 /**
  * The most log one read pulls into memory, so a runaway sample cannot make the
- * Kibana route answer an unbounded body. The connector spec caps at the same number.
+ * Kibana route answer an unbounded body.
  */
 export const DETONATE_LOG_MAX_CHARS = 200_000;
 
@@ -389,7 +389,7 @@ export const detonateRunLogPath = (taskId: string, logType: DetonateLogType) =>
 /* Requests and responses                                                      */
 /* -------------------------------------------------------------------------- */
 
-/** Longest execution wait the connector accepts; the server's connector client imports it. */
+/** Longest execution wait a submit may ask for. */
 export const DETONATE_MAX_EXEC_WAIT_SECS = 900;
 
 /**

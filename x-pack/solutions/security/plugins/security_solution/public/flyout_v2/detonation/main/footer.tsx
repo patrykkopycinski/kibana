@@ -173,8 +173,8 @@ export const Footer = memo(({ task }: FooterProps) => {
   });
 
   // Re-run. A failed or inconclusive run is most often a timeout, so the pre-filled wait is
-  // doubled from the wait the run actually used; the cap is the connector's, so the form never
-  // offers a wait it would clamp.
+  // doubled from the wait the run actually used; the cap is the submit form's, so the form never
+  // offers a wait it would refuse.
   const rerunInitialTags = useMemo(
     () => task.tags.filter((tag) => !tag.startsWith(SPACE_TAG_PREFIX)),
     [task.tags]

@@ -292,8 +292,8 @@ export interface DetonateRoutesDeps {
   /**
    * Resolved lazily so the routes exist even when the service is unreachable:
    * a misconfigured prototype answers 502 with an explanation, rather than
-   * breaking Kibana's route registration at startup. Takes the request because
-   * a connector-backed client runs as the requesting user.
+   * breaking Kibana's route registration at startup. Takes the request so a
+   * per-request client can replace the shared one without touching the routes.
    */
   getClient: (request: KibanaRequest) => DetonateClient;
   /** Resolves the active space, which scopes every run. */

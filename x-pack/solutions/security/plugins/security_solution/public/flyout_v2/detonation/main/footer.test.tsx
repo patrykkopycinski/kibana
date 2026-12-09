@@ -243,7 +243,7 @@ describe('<Footer />', () => {
       expect(mockSubmitModalProps).toEqual(expect.objectContaining({ initialExecWaitSecs: 900 }));
     });
 
-    it('never pre-fills a wait above the connector cap', () => {
+    it('never pre-fills a wait above the submit cap', () => {
       renderFooter(failedTask({ exec_wait_secs: 800 } as Partial<DetonateTask>));
 
       expect(screen.getByTestId(DETONATION_FOOTER_RERUN_TEST_ID)).toHaveTextContent(

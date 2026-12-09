@@ -246,11 +246,6 @@ export const configSchema = schema.object({
     schema.object({
       serviceUrl: schema.maybe(schema.uri({ scheme: ['http', 'https'] })),
       /**
-       * A `.detonate` connector to call the service through instead. It holds
-       * the address and the API key, and runs as the requesting user.
-       */
-      connectorId: schema.maybe(schema.string({ minLength: 1, maxLength: 256 })),
-      /**
        * Runs per space per UTC month. Display-only except for Supervised
        * auto-detonate, which stops at it.
        */

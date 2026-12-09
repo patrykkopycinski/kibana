@@ -751,12 +751,10 @@ export class Plugin implements ISecuritySolutionPlugin {
       router,
       logger,
       serviceUrl: config.detonatePrototype?.serviceUrl,
-      connectorId: config.detonatePrototype?.connectorId,
       monthlyAllowance: config.detonatePrototype?.monthlyAllowance,
       enabled: config.experimentalFeatures.detonatePrototypeEnabled,
       endpointAppContextService: this.endpointAppContextService,
       getSecurityStart: async () => (await core.getStartServices())[1].security,
-      getActionsStart: async () => (await core.getStartServices())[1].actions,
       getInternalEsClient: async () =>
         (await core.getStartServices())[0].elasticsearch.client.asInternalUser,
       getScopedEsClient: async (request) =>

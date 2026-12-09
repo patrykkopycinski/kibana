@@ -15,7 +15,6 @@
  */
 
 import type { ElasticsearchClient, KibanaRequest, Logger } from '@kbn/core/server';
-import type { PluginStartContract as ActionsPluginStartContract } from '@kbn/actions-plugin/server';
 import type { SecurityPluginStart } from '@kbn/security-plugin/server';
 
 import { DETONATE_DEFAULT_MONTHLY_ALLOWANCE } from '../../common/detonate_prototype';
@@ -23,7 +22,6 @@ import type { SecuritySolutionPluginRouter } from '../types';
 import type { EndpointAppContextService } from '../endpoint/endpoint_app_context_services';
 import type { DetonateClient } from './client';
 import { createDetonateClient } from './client';
-import { createConnectorDetonateClient } from './connector_client';
 import { registerDetonatePrototypeRoutes } from './routes';
 import { createRunRecorder } from './results_store';
 import type { RecordRun } from './results_store';
@@ -48,13 +46,6 @@ export interface DetonatePrototypeSetupDeps {
   logger: Logger;
   /** `xpack.securitySolution.detonatePrototype.serviceUrl`, when set. */
   serviceUrl?: string;
-  /**
-   * `xpack.securitySolution.detonatePrototype.connectorId`. When set, every
-   * call goes through that `.detonate` connector as the requesting user and
-   * `serviceUrl` is ignored. The service's API key is a connector secret, so
-   * it never appears in `kibana.yml`.
-   */
-  connectorId?: string;
   /** `xpack.securitySolution.detonatePrototype.monthlyAllowance`; unset when the block is. */
   monthlyAllowance?: number;
   /** The experimental flag that gates the entire prototype. */
@@ -63,8 +54,6 @@ export interface DetonatePrototypeSetupDeps {
   endpointAppContextService: EndpointAppContextService;
   /** Resolves the Detonate sub-feature privilege. */
   getSecurityStart: () => Promise<SecurityPluginStart>;
-  /** Resolves the Actions plugin, which runs the connector. */
-  getActionsStart: () => Promise<ActionsPluginStartContract>;
   /** Kibana's internal user, which writes the hidden sandbox stream. */
   getInternalEsClient: () => Promise<ElasticsearchClient>;
   /** The caller's own ES client routed across the space's projects. */
@@ -93,12 +82,10 @@ export const setupDetonatePrototype = ({
   router,
   logger,
   serviceUrl,
-  connectorId,
   monthlyAllowance = DETONATE_DEFAULT_MONTHLY_ALLOWANCE,
   enabled,
   endpointAppContextService,
   getSecurityStart,
-  getActionsStart,
   getInternalEsClient,
   getScopedEsClient,
 }: DetonatePrototypeSetupDeps): DetonatePrototype | undefined => {
@@ -107,35 +94,19 @@ export const setupDetonatePrototype = ({
   }
 
   const scopedLogger = logger.get('detonatePrototype');
-  let getClient: GetDetonateClient;
-
-  if (connectorId) {
-    getClient = (request) =>
-      createConnectorDetonateClient({
-        getActionsClient: async () =>
-          (await getActionsStart()).getActionsClientWithRequest(request),
-        connectorId,
-        requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-        logger: scopedLogger,
-      });
-    scopedLogger.info(
-      `Detonate prototype enabled; calling the detonation service through connector ${connectorId}`
-    );
-  } else {
-    const baseUrl = serviceUrl ?? DEFAULT_SERVICE_URL;
-    // Constructed once and shared. The client holds no connection, so building
-    // it eagerly costs nothing and keeps the surfaces from disagreeing about
-    // timeouts or the base URL.
-    const client = createDetonateClient({
-      baseUrl,
-      requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-      logger: scopedLogger,
-    });
-    getClient = () => client;
-    scopedLogger.info(
-      `Detonate prototype enabled; proxying to the detonation service configured at ${baseUrl}`
-    );
-  }
+  const baseUrl = serviceUrl ?? DEFAULT_SERVICE_URL;
+  // Constructed once and shared. The client holds no connection, so building
+  // it eagerly costs nothing and keeps the surfaces from disagreeing about
+  // timeouts or the base URL.
+  const client = createDetonateClient({
+    baseUrl,
+    requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+    logger: scopedLogger,
+  });
+  const getClient: GetDetonateClient = () => client;
+  scopedLogger.info(
+    `Detonate prototype enabled; proxying to the detonation service configured at ${baseUrl}`
+  );
 
   const hasDetonatePrivilege = createDetonatePrivilegeChecker({
     endpointAppContextService,

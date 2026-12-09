@@ -54,10 +54,9 @@ const jsonResponse = (body: unknown, status = 200) =>
 describe('createDetonateClient', () => {
   let fetchMock: jest.SpyInstance;
 
-  const client = (apiKey?: string) =>
+  const client = () =>
     createDetonateClient({
       baseUrl: 'http://localhost:8787/',
-      apiKey,
       requestTimeoutMs: 1_000,
       logger: loggerMock.create(),
     });
@@ -117,34 +116,29 @@ describe('createDetonateClient', () => {
     });
   });
 
-  describe('Auth header', () => {
-    it('sends the gateway Auth header when a key is configured', async () => {
-      fetchMock.mockResolvedValue(jsonResponse(rawTask()));
-
-      await client('secret-key').getTask('task-1');
-
-      const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('http://localhost:8787/v1/detonate/tasks/task-1');
-      expect(init.headers).toEqual({ Auth: 'secret-key' });
-    });
-
-    it('sends no Auth header when no key is configured', async () => {
+  describe('credentials', () => {
+    // The client carries no caller credential: the gateway's identity model is
+    // an open design question, and a key that no setting supplies would only
+    // suggest one. A per-request header still reaches the service untouched.
+    it('sends no Auth header on a read', async () => {
       fetchMock.mockResolvedValue(jsonResponse(rawTask()));
 
       await client().getTask('task-1');
 
-      expect(fetchMock.mock.calls[0][1].headers).toEqual({});
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('http://localhost:8787/v1/detonate/tasks/task-1');
+      expect(new Headers(init.headers).has('auth')).toBe(false);
+      expect([...new Headers(init.headers).keys()]).toEqual([]);
     });
 
-    it('keeps the Auth header alongside request headers', async () => {
+    it('sends only the request headers on a write', async () => {
       fetchMock.mockResolvedValue(jsonResponse(rawTask()));
 
-      await client('secret-key').submitHash({ sample_hash: 'a'.repeat(64) });
+      await client().submitHash({ sample_hash: 'a'.repeat(64) });
 
-      expect(fetchMock.mock.calls[0][1].headers).toEqual({
-        Auth: 'secret-key',
-        'content-type': 'application/json',
-      });
+      const headers = new Headers(fetchMock.mock.calls[0][1].headers);
+      expect(headers.has('auth')).toBe(false);
+      expect([...headers.keys()]).toEqual(['content-type']);
     });
   });
 

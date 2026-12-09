@@ -46,8 +46,6 @@ const API_PREFIX = '/v1/detonate';
 export interface DetonateClientOptions {
   /** Base URL of the detonation service, from configuration. */
   baseUrl: string;
-  /** Sent as the gateway's `Auth` header when configured; a local simulator needs none. */
-  apiKey?: string;
   /** Per-request ceiling. A detonation is polled, so no single call is slow. */
   requestTimeoutMs: number;
   logger: Logger;
@@ -143,12 +141,10 @@ export interface DetonateClient {
 
 export const createDetonateClient = ({
   baseUrl,
-  apiKey,
   requestTimeoutMs,
   logger,
 }: DetonateClientOptions): DetonateClient => {
   const url = (path: string) => `${baseUrl.replace(/\/$/, '')}${API_PREFIX}${path}`;
-  const authHeaders: Record<string, string> = apiKey ? { Auth: apiKey } : {};
 
   /**
    * Every call is bounded by an AbortSignal. Without it an unreachable service
@@ -167,7 +163,6 @@ export const createDetonateClient = ({
       try {
         return await fetch(target, {
           ...init,
-          headers: { ...authHeaders, ...(init?.headers as Record<string, string> | undefined) },
           signal,
         });
       } catch (error) {

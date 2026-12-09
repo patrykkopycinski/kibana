@@ -33,16 +33,16 @@ export const ALERTZERO_WORKER_FORENSICS_DETONATE_SAMPLE_WORKFLOW_ID =
 /**
  * File Detonation worker (detonate prototype) on the Forensics Watch. Owns
  * the sweep cadence and the per-run detonation chain behind one definition:
- * the sweep mode reports untriaged hashes and, on Supervised autonomy under
- * the monthly allowance, dispatches the high/critical ones through the
- * detonate triage relay, which hands back to this worker's per-run mode.
+ * the sweep mode reports untriaged hashes and, on Supervised autonomy,
+ * dispatches the high/critical ones through the detonate triage relay, which
+ * hands back to this worker's per-run mode.
  */
 export const ALERTZERO_WORKER_FORENSICS_DETONATE_SAMPLE_WORKFLOW = {
   billable: false,
   id: ALERTZERO_WORKER_FORENSICS_DETONATE_SAMPLE_WORKFLOW_ID,
   management: ALERTZERO_WORKER_MANAGEMENT,
   pluginId: ALERTZERO_MANAGED_WORKFLOW_PLUGIN_ID,
-  version: 12,
+  version: 13,
   yamlTemplate: (values: ScheduledWorkerTemplateValues): string =>
     renderScheduledWorkerYaml(
       FORENSICS_DETONATE_SAMPLE_YAML,

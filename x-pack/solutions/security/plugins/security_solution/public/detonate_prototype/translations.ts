@@ -229,16 +229,6 @@ export const STATUS_NOT_ANALYZED = i18n.translate(
   { defaultMessage: 'Not analyzed' }
 );
 
-export const STATUS_ALLOWANCE_REACHED = i18n.translate(
-  'xpack.securitySolution.detonatePrototype.status.allowanceReached',
-  { defaultMessage: 'Allowance reached' }
-);
-
-export const STATUS_ALLOWANCE_REACHED_DESCRIPTION = i18n.translate(
-  'xpack.securitySolution.detonatePrototype.status.allowanceReachedDescription',
-  { defaultMessage: 'Submitting is disabled until the monthly allowance resets.' }
-);
-
 export const STATUS_UNSUPPORTED_OS = i18n.translate(
   'xpack.securitySolution.detonatePrototype.status.unsupportedOs',
   { defaultMessage: 'Unsupported OS' }
@@ -447,24 +437,6 @@ export const SUBMIT_MODAL_LIMITATIONS = i18n.translate(
     defaultMessage:
       'No anti-evasion hardening and no outbound internet. Samples that check for a VM or need a live C2 may show little activity and return an inconclusive verdict.',
   }
-);
-
-export const SUBMIT_MODAL_USAGE = ({ used, allowance }: { used: number; allowance: number }) =>
-  i18n.translate('xpack.securitySolution.detonatePrototype.submitModal.usage', {
-    defaultMessage: '{used} of {allowance} detonations used this month',
-    values: { used, allowance },
-  });
-
-export const SUBMIT_MODAL_ALLOWANCE_EXHAUSTED = (resetsAt: string) =>
-  i18n.translate('xpack.securitySolution.detonatePrototype.submitModal.allowanceExhausted', {
-    defaultMessage:
-      'Monthly allowance used. Submitting is disabled until the allowance resets on {resetsAt}.',
-    values: { resetsAt },
-  });
-
-export const SUBMIT_MODAL_USAGE_UNAVAILABLE = i18n.translate(
-  'xpack.securitySolution.detonatePrototype.submitModal.usageUnavailable',
-  { defaultMessage: 'Allowance unavailable' }
 );
 
 export const SUBMIT_MODAL_PRIOR_RUN = i18n.translate(

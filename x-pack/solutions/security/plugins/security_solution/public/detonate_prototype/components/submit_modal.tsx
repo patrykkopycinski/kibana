@@ -11,8 +11,7 @@
  * One component, two surfaces: the Detonate page (button in the header) and
  * the alert flyout (Take action → "Detonate file"). The hash input is
  * validated client-side so an obviously-wrong digest never spends a confirm
- * cycle, and the allowance line is the analyst's only cost signal before the
- * confirm.
+ * cycle.
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
@@ -42,23 +41,14 @@ import {
 import type { EuiComboBoxOptionOption } from '@elastic/eui';
 import { KbnDangerCallout, KbnInfoCallout, KbnWarningCallout } from '@kbn/ui-callout';
 
-import {
-  DETONATE_MAX_EXEC_WAIT_SECS,
-  DETONATE_VM_OS_FAMILIES,
-  isAllowanceExhausted,
-} from '../../../common/detonate_prototype';
+import { DETONATE_MAX_EXEC_WAIT_SECS, DETONATE_VM_OS_FAMILIES } from '../../../common/detonate_prototype';
 import type {
   DetonateSubmitOrigin,
   DetonateSubmitSource,
   DetonateTask,
   DetonateVmOsFamily,
 } from '../../../common/detonate_prototype';
-import {
-  useCompletedDetonationByHash,
-  useDetonateUsage,
-  useSubmitFile,
-  useSubmitHash,
-} from '../hooks/use_detonate';
+import { useCompletedDetonationByHash, useSubmitFile, useSubmitHash } from '../hooks/use_detonate';
 import { useCanSubmitDetonation } from '../hooks/use_can_submit_detonation';
 import * as i18n from '../translations';
 import { submitAndNotify } from './submit_and_notify';
@@ -71,11 +61,8 @@ export const SUBMIT_MODAL_BUTTON_TEST_ID = 'detonatePrototypeSubmitButton';
 export const SUBMIT_MODAL_ERROR_TEST_ID = 'detonatePrototypeSubmitError';
 export const SUBMIT_MODAL_READ_ONLY_TEST_ID = 'detonatePrototypeSubmitReadOnly';
 export const SUBMIT_MODAL_LIMITATIONS_TEST_ID = 'detonatePrototypeSubmitLimitations';
-export const SUBMIT_MODAL_USAGE_TEST_ID = 'detonatePrototypeSubmitUsage';
 export const SUBMIT_MODAL_PRIOR_RUN_TEST_ID = 'detonatePrototypeSubmitPriorRun';
-export const SUBMIT_MODAL_ALLOWANCE_EXHAUSTED_TEST_ID = 'detonatePrototypeSubmitAllowanceExhausted';
 export const SUBMIT_MODAL_HASH_ERROR_TEST_ID = 'detonatePrototypeSubmitHashError';
-export const SUBMIT_MODAL_USAGE_ERROR_TEST_ID = 'detonatePrototypeSubmitUsageError';
 export const SUBMIT_CONFIRM_TEST_ID = 'detonatePrototypeSubmitConfirm';
 
 type SubmitMode = 'hash' | 'file';
@@ -168,14 +155,6 @@ export const SubmitModal = React.memo<Props>(
     const [lastSubmitted, setLastSubmitted] = useState<SubmitMode | undefined>();
     const active =
       lastSubmitted === 'file' ? submitFile : lastSubmitted === 'hash' ? submitHash : undefined;
-    const usageQuery = useDetonateUsage();
-    // React Query keeps the last data when a refetch fails. Submit stays blocked and the
-    // exhausted line stays up from that last data, because Kibana does not enforce the
-    // allowance on submit and a failed refetch must not re-enable it. Only the count is
-    // hidden on error, since it may be out of date; the error line shows instead.
-    // With no usage loaded yet, submit stays open: the service's own quota still
-    // refuses, and a usage outage should not block every submission.
-    const usageData = usageQuery.data;
     // No architecture select: the service's submit contract has no architecture field yet.
     // The run's architecture is shown read-only in the result.
 
@@ -192,7 +171,6 @@ export const SubmitModal = React.memo<Props>(
     );
 
     const hasSubmitPrivilege = useCanSubmitDetonation();
-    const allowanceExhausted = usageData ? isAllowanceExhausted(usageData) : false;
 
     // Run docs store only the SHA-256, so only that digest can have a prior run.
     const priorRunLookup = useMemo(
@@ -209,7 +187,7 @@ export const SubmitModal = React.memo<Props>(
         (!Number.isInteger(execWaitSecs) ||
           execWaitSecs < 0 ||
           execWaitSecs > DETONATE_MAX_EXEC_WAIT_SECS));
-    const canSubmit = hasSubmitPrivilege && hasSample && !allowanceExhausted && !execWaitInvalid;
+    const canSubmit = hasSubmitPrivilege && hasSample && !execWaitInvalid;
 
     const doSubmit = useCallback(async () => {
       setLastSubmitted(mode);
@@ -375,38 +353,6 @@ export const SubmitModal = React.memo<Props>(
             title={i18n.SUBMIT_MODAL_LIMITATIONS}
             data-test-subj={SUBMIT_MODAL_LIMITATIONS_TEST_ID}
           />
-
-          {usageQuery.isError && (
-            <EuiText size="s" color="subdued" data-test-subj={SUBMIT_MODAL_USAGE_ERROR_TEST_ID}>
-              {i18n.SUBMIT_MODAL_USAGE_UNAVAILABLE}
-            </EuiText>
-          )}
-
-          {usageData && !usageQuery.isError && (
-            <EuiText size="s" color="subdued" data-test-subj={SUBMIT_MODAL_USAGE_TEST_ID}>
-              {i18n.SUBMIT_MODAL_USAGE({
-                used: usageData.used,
-                allowance: usageData.allowance,
-              })}
-            </EuiText>
-          )}
-
-          {allowanceExhausted && usageData && (
-            <EuiText
-              size="s"
-              color="danger"
-              data-test-subj={SUBMIT_MODAL_ALLOWANCE_EXHAUSTED_TEST_ID}
-            >
-              {i18n.SUBMIT_MODAL_ALLOWANCE_EXHAUSTED(
-                new Date(usageData.resetsAt).toLocaleDateString(undefined, {
-                  timeZone: 'UTC',
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })
-              )}
-            </EuiText>
-          )}
 
           {active?.isError && (
             <>

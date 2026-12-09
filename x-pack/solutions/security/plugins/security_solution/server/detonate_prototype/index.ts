@@ -17,7 +17,6 @@
 import type { ElasticsearchClient, KibanaRequest, Logger } from '@kbn/core/server';
 import type { SecurityPluginStart } from '@kbn/security-plugin/server';
 
-import { DETONATE_DEFAULT_MONTHLY_ALLOWANCE } from '../../common/detonate_prototype';
 import type { SecuritySolutionPluginRouter } from '../types';
 import type { EndpointAppContextService } from '../endpoint/endpoint_app_context_services';
 import type { DetonateClient } from './client';
@@ -46,8 +45,6 @@ export interface DetonatePrototypeSetupDeps {
   logger: Logger;
   /** `xpack.securitySolution.detonatePrototype.serviceUrl`, when set. */
   serviceUrl?: string;
-  /** `xpack.securitySolution.detonatePrototype.monthlyAllowance`; unset when the block is. */
-  monthlyAllowance?: number;
   /** The experimental flag that gates the entire prototype. */
   enabled: boolean;
   /** Resolves the Security Solution privileges and the acting user. */
@@ -82,7 +79,6 @@ export const setupDetonatePrototype = ({
   router,
   logger,
   serviceUrl,
-  monthlyAllowance = DETONATE_DEFAULT_MONTHLY_ALLOWANCE,
   enabled,
   endpointAppContextService,
   getSecurityStart,
@@ -122,7 +118,6 @@ export const setupDetonatePrototype = ({
     endpointAppContextService,
     recordRun,
     hasDetonatePrivilege,
-    monthlyAllowance,
     getInternalEsClient,
     getScopedEsClient,
   });

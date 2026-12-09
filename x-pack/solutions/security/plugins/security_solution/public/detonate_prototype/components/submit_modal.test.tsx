@@ -11,21 +11,20 @@
  * The acceptance criteria: a submit never reaches the API without an explicit
  * confirm (a detonation spends a VM), cancelling submits nothing, an untouched
  * modal sends only the hash and its source, a malformed hash is stopped before
- * the service sees it, and an exhausted allowance disables submit.
+ * the service sees it.
  */
 
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 
 import { DETONATE_VM_OS_FAMILIES } from '../../../common/detonate_prototype';
-import type { DetonateTask, DetonateUsage } from '../../../common/detonate_prototype';
+import type { DetonateTask } from '../../../common/detonate_prototype';
 import * as kibana from '../../common/lib/kibana';
 import * as useDetonate from '../hooks/use_detonate';
 import * as i18n from '../translations';
 import {
   isValidSampleHash,
   SubmitModal,
-  SUBMIT_MODAL_ALLOWANCE_EXHAUSTED_TEST_ID,
   SUBMIT_MODAL_BUTTON_TEST_ID,
   SUBMIT_MODAL_FILE_INPUT_TEST_ID,
   SUBMIT_MODAL_HASH_ERROR_TEST_ID,
@@ -36,8 +35,6 @@ import {
   SUBMIT_MODAL_TEST_ID,
   SUBMIT_MODAL_ERROR_TEST_ID,
   SUBMIT_MODAL_EXEC_WAIT_TEST_ID,
-  SUBMIT_MODAL_USAGE_ERROR_TEST_ID,
-  SUBMIT_MODAL_USAGE_TEST_ID,
 } from './submit_modal';
 
 jest.mock('../../common/lib/kibana', () => ({
@@ -54,9 +51,6 @@ const mockCapabilities = (security: Record<string, boolean>) =>
   jest.mocked(kibana.useKibana).mockReturnValue({
     services: { http: {}, application: { capabilities: { siemV5: security } } },
   } as never);
-
-const mockUsage = (usage: DetonateUsage | undefined, isError = false) =>
-  jest.spyOn(useDetonate, 'useDetonateUsage').mockReturnValue({ data: usage, isError } as never);
 
 const mockPriorRun = (completedRun: { id: string } | undefined) =>
   jest
@@ -76,7 +70,6 @@ const renderModal = (props: Partial<React.ComponentProps<typeof SubmitModal>> = 
 beforeEach(() => {
   jest.clearAllMocks();
   mockCapabilities({ show: true, crud: true });
-  mockUsage(undefined);
   mockPriorRun(undefined);
   mutateAsync.mockResolvedValue({ id: 'task-1' } as DetonateTask);
   mutateFileAsync.mockResolvedValue({ id: 'task-2' } as DetonateTask);
@@ -551,95 +544,6 @@ describe('SubmitModal', () => {
 
       expect(screen.queryByText(i18n.SUBMIT_MODAL_INVALID_HASH)).toBeNull();
       expect(screen.queryByTestId(SUBMIT_MODAL_HASH_ERROR_TEST_ID)).toBeNull();
-    });
-  });
-
-  describe('allowance', () => {
-    it('shows the remaining allowance line', () => {
-      mockUsage({
-        used: 3,
-        allowance: 10,
-        resetsAt: '2026-12-01T00:00:00.000Z',
-      } as DetonateUsage);
-      renderModal();
-
-      expect(screen.getByTestId(SUBMIT_MODAL_USAGE_TEST_ID)).toHaveTextContent(
-        i18n.SUBMIT_MODAL_USAGE({ used: 3, allowance: 10 })
-      );
-      typeHash();
-      expect(screen.getByTestId(SUBMIT_MODAL_BUTTON_TEST_ID)).toBeEnabled();
-    });
-
-    it('disables submit and shows the reset date when the allowance is exhausted', () => {
-      const resetsAt = '2026-12-01T00:00:00.000Z';
-      mockUsage({ used: 10, allowance: 10, resetsAt } as DetonateUsage);
-      renderModal({ initialHash: SHA256 });
-
-      expect(screen.getByTestId(SUBMIT_MODAL_BUTTON_TEST_ID)).toBeDisabled();
-      expect(screen.getByTestId(SUBMIT_MODAL_ALLOWANCE_EXHAUSTED_TEST_ID)).toHaveTextContent(
-        i18n.SUBMIT_MODAL_ALLOWANCE_EXHAUSTED(
-          new Date(resetsAt).toLocaleDateString(undefined, {
-            timeZone: 'UTC',
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-          })
-        )
-      );
-    });
-
-    it('formats the reset date in UTC whatever the host zone is', () => {
-      // The jest sandbox cannot change the process zone, so pin the option, not the output.
-      const toLocaleDate = jest.spyOn(Date.prototype, 'toLocaleDateString');
-      try {
-        mockUsage({
-          used: 10,
-          allowance: 10,
-          resetsAt: '2026-12-01T00:00:00.000Z',
-        } as DetonateUsage);
-        renderModal({ initialHash: SHA256 });
-
-        expect(toLocaleDate).toHaveBeenCalledWith(
-          undefined,
-          expect.objectContaining({ timeZone: 'UTC' })
-        );
-      } finally {
-        toLocaleDate.mockRestore();
-      }
-    });
-
-    it('says the allowance is unavailable when the usage fetch fails', () => {
-      mockUsage(undefined, true);
-      renderModal();
-
-      expect(screen.getByTestId(SUBMIT_MODAL_USAGE_ERROR_TEST_ID)).toHaveTextContent(
-        i18n.SUBMIT_MODAL_USAGE_UNAVAILABLE
-      );
-      expect(screen.queryByTestId(SUBMIT_MODAL_USAGE_TEST_ID)).toBeNull();
-    });
-
-    it('keeps submit disabled and the exhausted line when a refetch fails after the allowance was used up', () => {
-      mockUsage(
-        { used: 10, allowance: 10, resetsAt: '2026-12-01T00:00:00.000Z' } as DetonateUsage,
-        true
-      );
-      renderModal({ initialHash: SHA256 });
-
-      expect(screen.getByTestId(SUBMIT_MODAL_BUTTON_TEST_ID)).toBeDisabled();
-      expect(screen.getByTestId(SUBMIT_MODAL_ALLOWANCE_EXHAUSTED_TEST_ID)).toBeInTheDocument();
-      expect(screen.getByTestId(SUBMIT_MODAL_USAGE_ERROR_TEST_ID)).toBeInTheDocument();
-      expect(screen.queryByTestId(SUBMIT_MODAL_USAGE_TEST_ID)).toBeNull();
-    });
-
-    it('hides the stale count when a refetch failed but the last data is still held', () => {
-      mockUsage(
-        { used: 3, allowance: 10, resetsAt: '2026-12-01T00:00:00.000Z' } as DetonateUsage,
-        true
-      );
-      renderModal();
-
-      expect(screen.getByTestId(SUBMIT_MODAL_USAGE_ERROR_TEST_ID)).toBeInTheDocument();
-      expect(screen.queryByTestId(SUBMIT_MODAL_USAGE_TEST_ID)).toBeNull();
     });
   });
 

@@ -78,24 +78,14 @@ describe('config', () => {
     });
   });
 
-  describe('detonatePrototype.monthlyAllowance', () => {
+  describe('detonatePrototype', () => {
     test('leaves the block unset when it is not configured', () => {
       expect(configSchema.validate({}).detonatePrototype).toBeUndefined();
     });
 
-    test('defaults to 500 when the block is configured', () => {
-      expect(
-        configSchema.validate({ detonatePrototype: { serviceUrl: 'http://localhost:8787' } })
-          .detonatePrototype?.monthlyAllowance
-      ).toBe(500);
-    });
-
-    test('rejects a negative allowance and one above what the count can read', () => {
-      expect(() => configSchema.validate({ detonatePrototype: { monthlyAllowance: -1 } })).toThrow(
-        /monthlyAllowance/
-      );
+    test('rejects the removed monthlyAllowance key', () => {
       expect(() =>
-        configSchema.validate({ detonatePrototype: { monthlyAllowance: 10001 } })
+        configSchema.validate({ detonatePrototype: { monthlyAllowance: 100 } })
       ).toThrow(/monthlyAllowance/);
     });
   });

@@ -109,7 +109,7 @@ describe('Detonate sample worker (Forensics Watch)', () => {
       expect(stepByName('build_candidate_lookup')).toBeUndefined();
     });
 
-    it('passes the positional rows through, so map: first in mark_queued yields alert ids', () => {
+    it('passes the positional rows through unchanged', () => {
       expect(String(stepByName('resolve_candidates')?.with?.candidate_rows)).toBe(
         '${{ steps.find_candidates.output.values }}'
       );
@@ -165,31 +165,6 @@ describe('Detonate sample worker (Forensics Watch)', () => {
     });
   });
 
-  describe('allowance', () => {
-    it('reads the usage route without a body, as a GET', () => {
-      const check = stepByName('check_allowance');
-      expect(check?.with?.method).toBe('GET');
-      expect(String(check?.with?.path)).toBe(
-        '/s/{{ workflow.spaceId }}/internal/detonate_prototype/usage'
-      );
-    });
-
-    it('marks only the auto-candidates queued, never the manual-mode backlog', () => {
-      const queued = stepByName('mark_queued');
-      expect(queued?.type).toBe('kibana.request');
-      expect(String(queued?.if)).toContain('variables.auto_count > 0');
-      expect(String(queued?.if)).toContain('variables.allowance_exhausted == true');
-      expect(queued?.with?.path).toBe(DECISIONS_PATH);
-      expect(queued?.['on-failure']).toEqual({ continue: true });
-      expect(queued?.with?.body).toEqual({
-        decisions: '${{ variables.queued_decisions_json | json_parse }}',
-      });
-      expect(String(stepByName('count_candidates')?.with?.queued_decisions_json)).toContain(
-        '"state":"queued"'
-      );
-    });
-  });
-
   describe('fan-out', () => {
     const fanOut = stepByName('detonate_fan_out');
     const branch = stepByName('detonate_hash');
@@ -199,9 +174,8 @@ describe('Detonate sample worker (Forensics Watch)', () => {
       expect(fanOut?.mode).toBe('settled');
     });
 
-    it('dispatches from the auto-candidate set only when the allowance holds', () => {
-      expect(String(fanOut?.if)).toContain('variables.auto_count > 0');
-      expect(String(fanOut?.if)).toContain('variables.allowance_exhausted != true');
+    it('dispatches from the auto-candidate set', () => {
+      expect(String(fanOut?.if)).toBe('${{ inputs.sha256 == blank and variables.auto_count > 0 }}');
       expect(String(fanOut?.foreach)).toBe('${{ variables.auto_rows }}');
     });
 
@@ -333,12 +307,6 @@ describe('Detonate sample worker (Forensics Watch)', () => {
       expect(skipReason({ candidate_count: 3 }, { scanned: 12, truncated: true })).toBe(
         'manual_autonomy'
       );
-      expect(
-        skipReason(
-          { candidate_count: 3, allowance_exhausted: true },
-          { scanned: 12, truncated: true }
-        )
-      ).toBe('allowance_reached');
     });
   });
 

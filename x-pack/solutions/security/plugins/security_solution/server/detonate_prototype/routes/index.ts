@@ -66,8 +66,6 @@ import {
   DETONATE_SWEEP_CANDIDATES_PATH,
   DETONATE_SWEEP_PAGE_SIZE,
   DETONATE_DECISIONS_PATH,
-  DETONATE_USAGE_PATH,
-  detonateAllowanceWindow,
   detonateSandboxStreamName,
   deriveDetonateVerdict,
   diffCategoryCounts,
@@ -90,7 +88,6 @@ import type {
   DetonateSandboxIngestResult,
   DetonateTask,
   DetonateTaskLog,
-  DetonateUsage,
 } from '../../../common/detonate_prototype';
 import { DEFAULT_INDEX_KEY } from '../../../common/constants';
 import type { SecuritySolutionPluginRouter } from '../../types';
@@ -100,7 +97,6 @@ import { readCompletedUpdates } from '../completed_updates';
 import { DetonateServiceError } from '../client';
 import type { HasDetonatePrivilege } from '../authz';
 import {
-  countRunsInSpaceSince,
   getTaskInSpace,
   listTasksInSpace,
   lookupPriorRunsInSpace,
@@ -139,9 +135,9 @@ const DETONATE_ROUTE_SECURITY = {
 };
 
 /**
- * The run record and the allowance usage are also read from AlertZero (the Detonation attachment,
- * the Worker config panel), whose users may hold AlertZero read without Security access. Both are
- * read-only, run as the requesting user, and are space-scoped like every other route.
+ * The run record is also read from AlertZero (the Detonation attachment, the
+ * Worker config panel), whose users may hold AlertZero read without Security access. It is
+ * read-only, runs as the requesting user, and is space-scoped like every other route.
  */
 export const DETONATE_RECORD_ROUTE_SECURITY = {
   authz: {
@@ -306,8 +302,6 @@ export interface DetonateRoutesDeps {
    * handlers, the same check the Agent Builder tool performs.
    */
   hasDetonatePrivilege: HasDetonatePrivilege;
-  /** Runs per space per UTC month, reported by the usage route. */
-  monthlyAllowance: number;
   /**
    * Kibana's internal user: the sandbox stream is a hidden `.kibana-` stream
    * that analysts cannot write to, and the route checks the run's space first.
@@ -380,7 +374,6 @@ export const registerDetonatePrototypeRoutes = ({
   endpointAppContextService,
   recordRun,
   hasDetonatePrivilege,
-  monthlyAllowance,
   getInternalEsClient,
   getScopedEsClient,
   ensureResultsIndex = createResultsIndexEnsurer(),
@@ -1211,32 +1204,6 @@ export const registerDetonatePrototypeRoutes = ({
         }
       }
     );
-
-  /**
-   * Every submission from this space this UTC month counts, whoever started it. Reputation hits
-   * never submit, so they never count. A batch checks once, so it can overshoot by its size.
-   */
-  router.versioned
-    .get({
-      access: 'internal',
-      path: DETONATE_USAGE_PATH,
-      security: DETONATE_RECORD_ROUTE_SECURITY,
-    })
-    .addVersion({ version: '1', validate: false }, async (_context, request, response) => {
-      try {
-        const window = detonateAllowanceWindow(now());
-        const { count, truncated } = await countRunsInSpaceSince(
-          getClient(request),
-          spaceIdFromRequest(request),
-          window.since
-        );
-        return response.ok<DetonateUsage>({
-          body: { used: count, allowance: monthlyAllowance, ...window, truncated },
-        });
-      } catch (error) {
-        return toErrorResponse(error, response);
-      }
-    });
 
   /** The runs whose alerts wait for the Hunt or the Detection Worker in this space. */
   router.versioned

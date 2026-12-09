@@ -32,11 +32,6 @@ const STATE_DISPLAY: Readonly<
     description: i18n.STATUS_QUEUED_DESCRIPTION,
   },
   not_analyzed: { label: i18n.STATUS_NOT_ANALYZED, color: 'default' },
-  allowance_reached: {
-    label: i18n.STATUS_ALLOWANCE_REACHED,
-    color: 'warning',
-    description: i18n.STATUS_ALLOWANCE_REACHED_DESCRIPTION,
-  },
   unsupported_os: {
     label: i18n.STATUS_UNSUPPORTED_OS,
     color: 'default',

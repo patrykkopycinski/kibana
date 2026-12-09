@@ -751,7 +751,6 @@ export class Plugin implements ISecuritySolutionPlugin {
       router,
       logger,
       serviceUrl: config.detonatePrototype?.serviceUrl,
-      monthlyAllowance: config.detonatePrototype?.monthlyAllowance,
       enabled: config.experimentalFeatures.detonatePrototypeEnabled,
       endpointAppContextService: this.endpointAppContextService,
       getSecurityStart: async () => (await core.getStartServices())[1].security,

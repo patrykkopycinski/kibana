@@ -13,13 +13,9 @@ import { __IntlProvider as IntlProvider } from '@kbn/i18n-react';
 import { useIsExperimentalFeatureEnabled } from '../../../../common/hooks/use_experimental_features';
 import { useFlyoutApi } from '../../../use_flyout_api';
 import { useCanSubmitDetonation } from '../../../../detonate_prototype/hooks/use_can_submit_detonation';
-import {
-  useDetonateUsage,
-  useDetonationCardRuns,
-} from '../../../../detonate_prototype/hooks/use_detonate';
+import { useDetonationCardRuns } from '../../../../detonate_prototype/hooks/use_detonate';
 import { VERDICT_BADGE_TEST_ID } from '../../../../detonate_prototype/components/verdict_badge';
 import {
-  DETONATION_OVERVIEW_ALLOWANCE_TEST_ID,
   DETONATION_OVERVIEW_CONTENT_TEST_ID,
   DETONATION_OVERVIEW_COUNTS_TEST_ID,
   DETONATION_OVERVIEW_ALERT_RUNS_UNAVAILABLE_TEST_ID,
@@ -110,11 +106,6 @@ describe('DetonationOverview', () => {
       hashRuns: query(hashHits),
     } as never);
 
-  const setUsage = (usage: { used: number; allowance: number } | undefined) =>
-    jest.mocked(useDetonateUsage).mockReturnValue({
-      data: usage && { ...usage, resetsAt: '2026-12-01T00:00:00.000Z' },
-    } as never);
-
   const renderCard = (hit = alertHit()) =>
     render(
       <IntlProvider locale="en">
@@ -128,7 +119,6 @@ describe('DetonationOverview', () => {
     jest.mocked(useFlyoutApi).mockReturnValue({ openDetonationFlyout } as never);
     jest.mocked(useCanSubmitDetonation).mockReturnValue(true);
     setRuns([]);
-    setUsage({ used: 1, allowance: 500 });
   });
 
   it('renders nothing when the feature flag is off', () => {
@@ -167,14 +157,6 @@ describe('DetonationOverview', () => {
     expect(counts).toHaveTextContent('Indicators: 3');
     expect(queryByTestId(DETONATION_OVERVIEW_DETONATE_TEST_ID)).not.toBeInTheDocument();
     expect(queryByTestId(DETONATION_OVERVIEW_RERUN_TEST_ID)).not.toBeInTheDocument();
-  });
-
-  it('makes no usage decision for a card that already has a run', () => {
-    setUsage({ used: 500, allowance: 500 });
-    setRuns([run()]);
-    const { queryByTestId } = renderCard();
-    expect(queryByTestId(DETONATION_OVERVIEW_ALLOWANCE_TEST_ID)).not.toBeInTheDocument();
-    expect(useDetonateUsage).not.toHaveBeenCalled();
   });
 
   it('shows the step and no counts for a running run', () => {
@@ -234,13 +216,6 @@ describe('DetonationOverview', () => {
     setRuns([run()], [run({ 'detonate.task_id': 'task-elsewhere' })]);
     const { queryByTestId } = renderCard();
     expect(queryByTestId(DETONATION_OVERVIEW_PRIOR_RUN_TEST_ID)).not.toBeInTheDocument();
-  });
-
-  it('replaces the Detonate button with the allowance message once the allowance is spent', () => {
-    setUsage({ used: 500, allowance: 500 });
-    const { getByTestId, queryByTestId } = renderCard();
-    expect(getByTestId(DETONATION_OVERVIEW_ALLOWANCE_TEST_ID)).toHaveTextContent('Dec 1, 2026');
-    expect(queryByTestId(DETONATION_OVERVIEW_DETONATE_TEST_ID)).not.toBeInTheDocument();
   });
 
   it('lists the supported operating systems for an unsupported host OS', () => {

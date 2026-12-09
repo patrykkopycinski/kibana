@@ -5,9 +5,9 @@ description: >
   a scheduled sweep over open alerts for file hashes no detonation has triaged
   yet, and a per-run mode that detonates one hash and writes the verdict back
   to its alert. Autonomy follows the deck contract: detonation sends a file
-  out and consumes allowance, so Manual (the default) reports candidates and
+  out and spends a sandbox VM, so Manual (the default) reports candidates and
   never detonates on its own; Supervised auto-detonates high or critical
-  alerts with no verdict, under the monthly allowance. Every enforcement
+  alerts with no verdict. Every enforcement
   action (blocklist, exception proposal, close proposal) passes a human gate
   on both levels.
 enabled: false
@@ -143,13 +143,6 @@ steps:
     with:
       candidate_count: "${{ variables.candidate_rows | size }}"
       auto_count: "${{ variables.auto_rows | size }}"
-      queued_decisions_json: |-
-        [
-        {%- for row in variables.auto_rows -%}
-        {%- unless forloop.first -%},{%- endunless -%}
-        {"alert_id":{{ row[0] | json }},"state":"queued","sha256":{{ row[1] | json }},"execution_id":{{ execution.id | json }}}
-        {%- endfor -%}
-        ]
 
   # ---------------------------------------------------------------------------
   # 2. Open the sweep's Investigation. Every detonation verdict of this sweep
@@ -175,59 +168,6 @@ steps:
           Automated detonation sweep over open alerts with undecided file
           hashes.
 
-  # ---------------------------------------------------------------------------
-  # 3. Allowance. Supervised detonations draw on the space's monthly
-  #    allowance, so the sweep reads the usage route once per run before
-  #    dispatching. A failed read fails open (the step continues and the
-  #    comparison reads false): the usage route is reporting, not enforcement,
-  #    and an observability gap must not silently stop detonations. Manual
-  #    mode never detonates, so it never checks.
-  # ---------------------------------------------------------------------------
-  - name: check_allowance
-    type: kibana.request
-    if: "${{ inputs.sha256 == blank and execution.triggeredBy == 'scheduled' and consts.worker_settings.autonomy == 'supervised' and variables.candidate_count > 0 }}"
-    on-failure:
-      continue: true
-    with:
-      method: GET
-      path: "/s/{{ workflow.spaceId }}/internal/detonate_prototype/usage"
-      headers:
-        kbn-xsrf: "true"
-        elastic-api-version: "1"
-
-  - name: resolve_allowance
-    type: data.set
-    if: "${{ steps.check_allowance.output != blank }}"
-    # The kibana.request step's output IS the response body (no wrapper); the
-    # usage route returns the allowance counters flat.
-    with:
-      allowance_exhausted: '${{ steps.check_allowance.output.used >= steps.check_allowance.output.allowance }}'
-
-  # Over the allowance nothing is dispatched; the auto-candidates get a queued
-  # decision so the alert state badge shows why, and the Investigation says
-  # when detonation resumes. A fresh queued decision keeps the alert out of the
-  # next sweeps until it expires (DETONATE_TRANSIENT_DECISION_TTL_MS), which is
-  # the intent: the allowance is exhausted, so re-picking it would only
-  # re-queue. A failed write is tolerated: the alert is simply picked again
-  # next sweep. (Manual mode never dispatches, so never queues; the manual
-  # journal message says detonation is a person's decision.) Nothing clears the
-  # claim here: it expires on its own, and the first sweep after that under the
-  # allowance dispatches. The decisions route takes an array,
-  # which Liquid cannot build, so the body is a JSON string parsed back.
-  - name: mark_queued
-    type: kibana.request
-    if: "${{ variables.auto_count > 0 and variables.allowance_exhausted == true }}"
-    on-failure:
-      continue: true
-    with:
-      method: POST
-      path: "/s/{{ workflow.spaceId }}/internal/detonate_prototype/decisions"
-      headers:
-        kbn-xsrf: "true"
-        elastic-api-version: "1"
-      body:
-        decisions: "${{ variables.queued_decisions_json | json_parse }}"
-
   # One message stating the sweep's plan, whatever the autonomy decided —
   # the Investigation is where "detonation shows up as work to do". The
   # plural form is spelled inline (`{% if … != 1 %}`), the shipped pattern:
@@ -242,11 +182,7 @@ steps:
       message: >-
         {%- assign candidate_count = variables.candidate_count -%}
         {%- assign auto_count = variables.auto_count -%}
-        {%- if variables.allowance_exhausted == true -%}
-        Monthly detonation allowance reached ({{ steps.check_allowance.output.used }}/{{ steps.check_allowance.output.allowance }}):
-        {{ auto_count }} high/critical sample hash{% if auto_count != 1 %}es{% endif %} of {{ candidate_count }} undecided marked queued, detonation resumes after
-        {{ steps.check_allowance.output.resetsAt | slice: 0, 10 }}.
-        {%- elsif execution.triggeredBy == 'scheduled' and consts.worker_settings.autonomy == 'supervised' -%}
+        {%- if execution.triggeredBy == 'scheduled' and consts.worker_settings.autonomy == 'supervised' -%}
         {{ auto_count }} high/critical sample hash{% if auto_count != 1 %}es{% endif %}
         of {{ candidate_count }} undecided queued for detonation (autonomy Supervised).
         {%- else -%}
@@ -256,7 +192,7 @@ steps:
         {%- endif -%}
 
   # ---------------------------------------------------------------------------
-  # 4. Dispatch. Each branch is the thin detonate triage relay, which hands
+  # 3. Dispatch. Each branch is the thin detonate triage relay, which hands
   #    straight back to this Worker's per-run mode (the engine forbids a
   #    workflow from triggering itself, so the relay is the load-bearing hop).
   #    executeAsync returns once started, so the sweep never waits for a
@@ -268,7 +204,7 @@ steps:
   - name: detonate_fan_out
     type: parallel
     mode: settled
-    if: "${{ inputs.sha256 == blank and variables.auto_count > 0 and variables.allowance_exhausted != true }}"
+    if: "${{ inputs.sha256 == blank and variables.auto_count > 0 }}"
     foreach: "${{ variables.auto_rows }}"
     steps:
       - name: detonate_hash
@@ -282,7 +218,7 @@ steps:
             conversation_id: "{{ steps.create_investigation.output.conversation_id }}"
 
   # --------------------------------------------------------------------------- 
-  # 5. Report the sweep.
+  # 4. Report the sweep.
   # --------------------------------------------------------------------------- 
   # No `.size` here: workflow.output renders against a context narrowed to the
   # referenced paths, and `values.size` is not a real key of the array, so the
@@ -299,15 +235,13 @@ steps:
     with:
       skip_reason: >-
         {%- if variables.candidate_count > 0 -%}
-        {%- if variables.allowance_exhausted == true -%}allowance_reached
-        {%- elsif execution.triggeredBy == 'scheduled' and consts.worker_settings.autonomy == 'supervised' -%}dispatched
+        {%- if execution.triggeredBy == 'scheduled' and consts.worker_settings.autonomy == 'supervised' -%}dispatched
         {%- else -%}manual_autonomy{%- endif -%}
         {%- elsif steps.find_candidates.output.truncated == true -%}scan_truncated
         {%- elsif steps.find_candidates.output.scanned > 0 -%}candidates_exhausted
         {%- else -%}no_candidates{%- endif -%}
       candidates: "${{ variables.candidate_count }}"
       auto_dispatched: "${{ variables.auto_count }}"
-      allowance_exhausted: "${{ variables.allowance_exhausted | default: false }}"
       investigation_conversation_id: "{{ steps.create_investigation.output.conversation_id }}"
 
   # ===========================================================================

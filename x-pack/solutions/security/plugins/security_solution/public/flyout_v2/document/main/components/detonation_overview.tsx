@@ -12,7 +12,6 @@ import { getFieldValue } from '@kbn/discover-utils';
 import { EuiButton, EuiButtonEmpty, EuiFlexGroup, EuiFlexItem, EuiText } from '@elastic/eui';
 import { css } from '@emotion/react';
 import { FormattedRelative } from '@kbn/i18n-react';
-import { KbnWarningCallout } from '@kbn/ui-callout';
 import { useIsExperimentalFeatureEnabled } from '../../../../common/hooks/use_experimental_features';
 import { ExpandablePanel } from '../../../shared/components/expandable_panel';
 import { useFlyoutApi } from '../../../use_flyout_api';
@@ -21,16 +20,12 @@ import { DetonateVerdictNameBadge } from '../../../../detonate_prototype/compone
 import { SubmitModal } from '../../../../detonate_prototype/components/submit_modal';
 import { getDetonatableHash } from '../../../../detonate_prototype/hooks/detonatable_hash';
 import { useCanSubmitDetonation } from '../../../../detonate_prototype/hooks/use_can_submit_detonation';
-import {
-  useDetonateUsage,
-  useDetonationCardRuns,
-} from '../../../../detonate_prototype/hooks/use_detonate';
+import { useDetonationCardRuns } from '../../../../detonate_prototype/hooks/use_detonate';
 import { CONFIDENCE_LABEL } from '../../../detonation/main/utils/detonation_labels';
 import * as i18n from '../../../../detonate_prototype/translations';
 import {
   DETONATE_VM_OS_FAMILIES,
   detonateOsFamilyFromHostOsType,
-  isAllowanceExhausted,
 } from '../../../../../common/detonate_prototype';
 import type {
   DetonateTask,
@@ -46,8 +41,6 @@ export const DETONATION_OVERVIEW_OPEN_RESULT_TEST_ID =
 export const DETONATION_OVERVIEW_DETONATE_TEST_ID =
   `${DETONATION_OVERVIEW_TEST_ID}Detonate` as const;
 export const DETONATION_OVERVIEW_RERUN_TEST_ID = `${DETONATION_OVERVIEW_TEST_ID}Rerun` as const;
-export const DETONATION_OVERVIEW_ALLOWANCE_TEST_ID =
-  `${DETONATION_OVERVIEW_TEST_ID}Allowance` as const;
 export const DETONATION_OVERVIEW_UNSUPPORTED_OS_TEST_ID =
   `${DETONATION_OVERVIEW_TEST_ID}UnsupportedOs` as const;
 export const DETONATION_OVERVIEW_PRIOR_RUN_TEST_ID =
@@ -97,13 +90,7 @@ interface DetonateButtonProps {
   'data-test-subj': string;
 }
 
-/**
- * Submit button that gives way to the allowance message once the allowance is spent. Usage is read
- * here so a card showing a finished run makes no usage request.
- *
- * Epic #20877 §6: no "Request more allowance" button, only the reset date; pending product answer.
- * Epic #20877 §6 (decided): the allowance check is computed in the browser, not stored on the run.
- */
+/** The card's submit button, hidden from a user who may not submit. */
 const DetonateButton: FC<DetonateButtonProps> = ({
   label,
   isLink = false,
@@ -111,27 +98,9 @@ const DetonateButton: FC<DetonateButtonProps> = ({
   'data-test-subj': dataTestSubj,
 }) => {
   const canSubmit = useCanSubmitDetonation();
-  const { data: usage } = useDetonateUsage();
 
   if (!canSubmit) {
     return null;
-  }
-  if (usage && isAllowanceExhausted(usage)) {
-    return (
-      <KbnWarningCallout
-        announceOnMount
-        size="s"
-        title={i18n.SUBMIT_MODAL_ALLOWANCE_EXHAUSTED(
-          new Date(usage.resetsAt).toLocaleDateString(undefined, {
-            timeZone: 'UTC',
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-          })
-        )}
-        data-test-subj={DETONATION_OVERVIEW_ALLOWANCE_TEST_ID}
-      />
-    );
   }
   return isLink ? (
     <EuiButtonEmpty size="s" flush="left" onClick={onClick} data-test-subj={dataTestSubj}>

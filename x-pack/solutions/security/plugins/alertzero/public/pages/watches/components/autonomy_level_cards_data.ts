@@ -340,7 +340,7 @@ const AUTONOMY_LEVEL_CARDS: Record<string, AutonomyLevelCardsCopy> = {
             ),
             value: factValue(
               'xpack.alertzero.watches.settings.autonomyCards.forensicsDetonateSample.supervised.detonateValue',
-              '<worker> detonates high-severity untriaged samples automatically, within the sandbox allowance'
+              '<worker> detonates high-severity untriaged samples automatically'
             ),
           },
           {

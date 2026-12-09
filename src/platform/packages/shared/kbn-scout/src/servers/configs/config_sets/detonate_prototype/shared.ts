@@ -51,11 +51,6 @@ export const detonatePrototypeServerArgs = [
   `--xpack.securitySolution.detonatePrototype.serviceUrl=${
     process.env.DETONATE_SERVICE_URL ?? DEFAULT_LOCAL_SERVICE_URL
   }`,
-  ...(process.env.DETONATE_MONTHLY_ALLOWANCE
-    ? [
-        `--xpack.securitySolution.detonatePrototype.monthlyAllowance=${process.env.DETONATE_MONTHLY_ALLOWANCE}`,
-      ]
-    : []),
   ...(process.env.DETONATE_ALERTZERO ? alertzeroServerArgs : []),
 ];
 

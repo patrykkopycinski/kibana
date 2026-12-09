@@ -74,9 +74,9 @@ export const ENDPOINT_ANALYSIS_WORKER_SETTINGS_DEFAULTS = {
 } as const satisfies WorkerSettingsDefaults;
 
 export const DETONATE_SAMPLE_WORKER_SETTINGS_DEFAULTS = {
-  // Supervised auto-detonates high/critical file alerts with no verdict, under
-  // the monthly allowance; every enforcement action (blocklist, exception,
-  // close) passes a human gate on both levels, so there is no unattended level.
+  // Supervised auto-detonates high/critical file alerts with no verdict; every
+  // enforcement action (blocklist, exception, close) passes a human gate on
+  // both levels, so there is no unattended level.
   allowedAutonomyLevels: ['manual', 'supervised'],
   scheduleInterval: { defaultValue: '1h' },
 } as const satisfies WorkerSettingsDefaults;

@@ -37,7 +37,6 @@ import type {
   DetonateTaskLog,
   DetonateTaskSearchResponse,
   DetonateTaskUpdate,
-  DetonateUsage,
   DetonationRecord,
   DetonationRunGroupsQuery,
   DetonationRunGroupsResponse,
@@ -75,7 +74,6 @@ const diffKey = (taskId: string) => [DETONATE_QUERY_KEY, 'diff', taskId] as cons
 // prefix, and this key must not match it, or every submit would refetch the logs still on screen.
 const logKey = (taskId: string, logType: DetonateLogType) =>
   [DETONATE_QUERY_KEY, 'log', taskId, logType] as const;
-const usageKey = [DETONATE_QUERY_KEY, 'usage'] as const;
 
 /** Is the detonation service reachable and configured? */
 export const useDetonateHealthcheck = () => {
@@ -139,23 +137,6 @@ export const useDetonationRecord = (taskId: string | undefined, isComplete: bool
     queryFn: ({ signal }) => detonateApi.getRunRecord(http, taskId as string, signal),
     staleTime: 60_000,
     refetchOnWindowFocus: false,
-  });
-};
-
-/**
- * Month-to-date usage against the space's allowance. Cached for a minute:
- * the modal reads it on open, and a stale-by-seconds count is fine. Kibana
- * does not enforce the allowance on submit; the modal only reads this to block
- * the button, and the external service's own quota (429) is the only
- * server-side refusal.
- */
-export const useDetonateUsage = () => {
-  const { http } = useKibana().services;
-
-  return useQuery<DetonateUsage>({
-    queryKey: usageKey,
-    queryFn: ({ signal }) => detonateApi.getUsage(http, signal),
-    staleTime: 60_000,
   });
 };
 
@@ -519,18 +500,13 @@ export const useCompletedDetonationHistoryByHash = (hash: string | undefined) =>
 
 /**
  * Submitting invalidates the list so a new run shows up without a manual
- * refresh, and the usage query so the allowance line counts the new run. It
- * deliberately does not invalidate on error: a failed submit may still have
- * reached the service, and refetching would not tell us either way.
+ * refresh. It deliberately does not invalidate on error: a failed submit may
+ * still have reached the service, and refetching would not tell us either way.
  */
 const useInvalidateAfterSubmit = () => {
   const queryClient = useQueryClient();
   return useCallback(
-    () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: [DETONATE_QUERY_KEY, 'tasks'] }),
-        queryClient.invalidateQueries({ queryKey: usageKey }),
-      ]),
+    () => queryClient.invalidateQueries({ queryKey: [DETONATE_QUERY_KEY, 'tasks'] }),
     [queryClient]
   );
 };

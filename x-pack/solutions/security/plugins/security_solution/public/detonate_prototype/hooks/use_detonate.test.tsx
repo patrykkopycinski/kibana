@@ -6,8 +6,7 @@
  */
 
 /**
- * A successful submit must refresh both the run list and the allowance line;
- * a failed one must refresh neither.
+ * A successful submit must refresh the run list; a failed one must refresh nothing.
  */
 
 import React from 'react';
@@ -61,7 +60,7 @@ describe('submit mutations', () => {
     jest.mocked(detonateApi.submitFile).mockResolvedValue(task as never);
   });
 
-  it('useSubmitHash invalidates the task list and the usage allowance on success', async () => {
+  it('useSubmitHash invalidates the task list on success', async () => {
     const { invalidate, wrapper } = setup();
     const { result } = renderHook(() => useSubmitHash(), { wrapper });
 
@@ -69,15 +68,10 @@ describe('submit mutations', () => {
       await result.current.mutateAsync({ sample_hash: 'a'.repeat(64) });
     });
 
-    expect(invalidatedKeys(invalidate)).toEqual(
-      expect.arrayContaining([
-        [DETONATE_QUERY_KEY, 'tasks'],
-        [DETONATE_QUERY_KEY, 'usage'],
-      ])
-    );
+    expect(invalidatedKeys(invalidate)).toEqual([[DETONATE_QUERY_KEY, 'tasks']]);
   });
 
-  it('useSubmitFile invalidates the task list and the usage allowance on success', async () => {
+  it('useSubmitFile invalidates the task list on success', async () => {
     const { invalidate, wrapper } = setup();
     const { result } = renderHook(() => useSubmitFile(), { wrapper });
 
@@ -85,12 +79,7 @@ describe('submit mutations', () => {
       await result.current.mutateAsync({ file: new File(['MZ'], 'sample.exe') });
     });
 
-    expect(invalidatedKeys(invalidate)).toEqual(
-      expect.arrayContaining([
-        [DETONATE_QUERY_KEY, 'tasks'],
-        [DETONATE_QUERY_KEY, 'usage'],
-      ])
-    );
+    expect(invalidatedKeys(invalidate)).toEqual([[DETONATE_QUERY_KEY, 'tasks']]);
   });
 
   it('invalidates nothing when the submit fails', async () => {

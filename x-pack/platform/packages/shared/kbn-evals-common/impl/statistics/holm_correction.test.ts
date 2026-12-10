@@ -5,23 +5,7 @@
  * 2.0.
  */
 
-import type { ComparisonResult } from '../schemas/experiments/compare_experiments_route.gen';
-import { applyHolmCorrection, getEffectivePValue, holmBonferroniAdjust } from './holm_correction';
-
-const makeResult = (overrides: Partial<ComparisonResult> = {}): ComparisonResult => ({
-  datasetId: 'ds-1',
-  datasetName: 'Dataset One',
-  evaluatorName: 'Correctness',
-  sampleSize: 20,
-  baseline: { mean: 0.7, used: 20, missing: 0, stability: null },
-  target: { mean: 0.8, used: 20, missing: 0, stability: null },
-  repetitionWarning: false,
-  pValue: 0.03,
-  direction: 'maximize',
-  metricType: 'continuous_bounded',
-  hypothesisTest: { id: 'wilcoxon_signed_rank', method: 'exact', statistic: 5 },
-  ...overrides,
-});
+import { holmBonferroniAdjust } from './holm_correction';
 
 describe('holmBonferroniAdjust', () => {
   it('matches the textbook example (p.adjust(c(0.01, 0.04, 0.03, 0.005), "holm"))', () => {
@@ -71,41 +55,5 @@ describe('holmBonferroniAdjust', () => {
     adjusted.forEach((value, i) => expect(value).toBeGreaterThanOrEqual(raw[i]));
     const byRaw = raw.map((p, i) => ({ p, a: adjusted[i] })).sort((x, y) => x.p - y.p);
     byRaw.slice(1).forEach(({ a }, i) => expect(a).toBeGreaterThanOrEqual(byRaw[i].a));
-  });
-});
-
-describe('applyHolmCorrection', () => {
-  it('adds adjusted p-values and excludes rows without a p-value from the family size', () => {
-    const results = [
-      makeResult({ evaluatorName: 'A', pValue: 0.01 }),
-      makeResult({ evaluatorName: 'B', pValue: 0.04 }),
-      makeResult({ evaluatorName: 'C', pValue: null }),
-      makeResult({ evaluatorName: 'D', pValue: Number.NaN }),
-    ];
-
-    const corrected = applyHolmCorrection(results);
-
-    expect(corrected.map((r) => r.adjustedPValue)).toEqual([0.02, 0.04, null, null]);
-    expect(corrected.map((r) => r.pValue)).toEqual([0.01, 0.04, null, Number.NaN]);
-  });
-
-  it('turns a raw p below alpha into a non-significant adjusted p with many comparisons', () => {
-    const results = Array.from({ length: 10 }, (_, i) =>
-      makeResult({ evaluatorName: `E${i}`, pValue: i === 0 ? 0.03 : 0.9 })
-    );
-
-    const [first] = applyHolmCorrection(results);
-
-    expect(first.adjustedPValue).toBeCloseTo(0.3, 10);
-  });
-});
-
-describe('getEffectivePValue', () => {
-  it('prefers the adjusted p-value and falls back to the raw one when no correction ran', () => {
-    expect(getEffectivePValue({ ...makeResult({ pValue: 0.01 }), adjustedPValue: 0.2 })).toBe(0.2);
-    expect(
-      getEffectivePValue({ ...makeResult({ pValue: 0.01 }), adjustedPValue: null })
-    ).toBeNull();
-    expect(getEffectivePValue(makeResult({ pValue: 0.01 }))).toBe(0.01);
   });
 });

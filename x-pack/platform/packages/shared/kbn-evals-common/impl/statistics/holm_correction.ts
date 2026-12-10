@@ -5,19 +5,6 @@
  * 2.0.
  */
 
-import type { ComparisonResult } from '../schemas/experiments/compare_experiments_route.gen';
-
-/**
- * A comparison row that may carry a multiplicity-adjusted p-value. `undefined` means no
- * correction was applied; `null` means the row had no p-value to adjust.
- */
-export type CorrectableComparisonResult = ComparisonResult & {
-  adjustedPValue?: number | null;
-};
-
-const isUsablePValue = (value: number | null): value is number =>
-  value !== null && Number.isFinite(value);
-
 /**
  * Holm-Bonferroni step-down adjustment, in input order, capped at 1. Non-finite inputs are not
  * p-values: they stay out of the family, so they do not inflate the correction, and come back as NaN.
@@ -37,23 +24,3 @@ export const holmBonferroniAdjust = (pValues: readonly number[]): number[] => {
   });
   return adjusted;
 };
-
-/** Holm-adjusts every row; rows without a p-value get `null` and stay out of the family. */
-export const applyHolmCorrection = (
-  results: readonly ComparisonResult[]
-): CorrectableComparisonResult[] => {
-  const usable = results.flatMap((result) =>
-    isUsablePValue(result.pValue) ? [{ result, pValue: result.pValue }] : []
-  );
-  const adjusted = holmBonferroniAdjust(usable.map(({ pValue }) => pValue));
-  const adjustedByRow = new Map(usable.map(({ result }, i) => [result, adjusted[i]]));
-
-  return results.map((result) => ({
-    ...result,
-    adjustedPValue: adjustedByRow.get(result) ?? null,
-  }));
-};
-
-/** The p-value significance should be judged on: adjusted when a correction was applied. */
-export const getEffectivePValue = (result: CorrectableComparisonResult): number | null =>
-  result.adjustedPValue !== undefined ? result.adjustedPValue : result.pValue;

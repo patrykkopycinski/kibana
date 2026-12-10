@@ -158,7 +158,6 @@ describe('formatRegressionReportMarkdown', () => {
       verdict: 'fail' as const,
       relativeChange: 0.2,
       pValue: 0.01,
-      adjustedPValue: null,
       reason: 'worsened',
     };
     const markdown = formatRegressionReportMarkdown(
@@ -255,7 +254,6 @@ describe('formatRegressionReportMarkdown', () => {
       verdict: 'warn' as const,
       relativeChange: 0.2,
       pValue: 0.03,
-      adjustedPValue: null,
       reason: 'significant worsening',
     };
     const markdown = formatRegressionReportMarkdown(report({ verdict: 'warn', warnings: [gate] }), {

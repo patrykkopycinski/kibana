@@ -304,9 +304,13 @@ fail on a significant worsening of at least `failRelativeChange` of the baseline
 never blocks a PR. The thresholds are placeholders until the suite's noise floor is measured.
 
 Significance is judged on each slice's raw p-value unless `multipleComparisons` is `"holm"`,
-which judges it on the Holm-adjusted p-value across all gated slices and can turn a borderline
-fail into a warn. A warn on a slice with too few pairs for its test to ever reach `alpha` says so
-in its reason.
+which judges it on the Holm-adjusted p-value across the gated slices (not excluded, not neutral,
+not improved, not a zero baseline, with a finite p-value) and can turn a borderline fail into a
+warn. The report then shows the adjusted p-value next to the raw one.
+
+Independently of `multipleComparisons`, a warn on a slice with too few pairs for its test to ever
+reach `alpha` gets a note appended to its reason ("cannot reach p<alpha with n pairs"). The note is
+additive text, appears by default, and never changes a verdict.
 
 **Who pins, and how.** A baseline exists per (suite, task model) and is only created or moved
 deliberately:

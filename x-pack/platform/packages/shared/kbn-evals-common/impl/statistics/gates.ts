@@ -69,10 +69,10 @@ export interface GateResult {
   relativeChange: number | null;
   pValue: number | null;
   /**
-   * Holm-adjusted p-value that significance was judged on; null when no correction was
+   * Holm-adjusted p-value that significance was judged on. Absent when no correction was
    * configured or the slice is outside the corrected family.
    */
-  adjustedPValue: number | null;
+  adjustedPValue?: number;
   reason: string;
 }
 
@@ -98,12 +98,16 @@ const meetsThreshold = (relativeChange: number, threshold: number): boolean =>
 
 type SliceGate = Pick<GateResult, 'verdict' | 'relativeChange' | 'reason'>;
 
-const gateSlice = (
-  result: ComparisonResult,
-  thresholds: RegressionReportThresholds,
-  pValue: number | null,
-  pLabel: string
-): SliceGate => {
+const worseDirectionChange = (result: ComparisonResult): number =>
+  result.direction === 'maximize'
+    ? result.baseline.mean - result.target.mean
+    : result.target.mean - result.baseline.mean;
+
+/**
+ * The verdict for slices that never reach the thresholds, or null when the slice is judged on
+ * its p-value. Shared with the Holm family so the family is exactly the slices this skips past.
+ */
+const gateWithoutPValue = (result: ComparisonResult): SliceGate | null => {
   if (result.direction === 'neutral') {
     return {
       verdict: 'pass',
@@ -112,13 +116,8 @@ const gateSlice = (
     };
   }
 
-  const worseChange =
-    result.direction === 'maximize'
-      ? result.baseline.mean - result.target.mean
-      : result.target.mean - result.baseline.mean;
-
   // Improvements are reported by the comparison itself, never gated.
-  if (worseChange <= 0) {
+  if (worseDirectionChange(result) <= 0) {
     return { verdict: 'pass', relativeChange: null, reason: 'no worse-direction change' };
   }
 
@@ -131,7 +130,19 @@ const gateSlice = (
       reason: 'worsened from a zero baseline mean',
     };
   }
+  return null;
+};
 
+const gateSlice = (
+  result: ComparisonResult,
+  thresholds: RegressionReportThresholds,
+  pValue: number | null,
+  pLabel: string
+): SliceGate => {
+  const withoutPValue = gateWithoutPValue(result);
+  if (withoutPValue) return withoutPValue;
+
+  const worseChange = worseDirectionChange(result);
   const relativeChange = worseChange / Math.abs(result.baseline.mean);
   const significant = pValue != null && pValue < thresholds.alpha;
 
@@ -165,17 +176,21 @@ const withReachableFloor = (
   result: ComparisonResult,
   alpha: number
 ): SliceGate => {
-  if (gated.verdict !== 'warn' || gated.relativeChange === null) return gated;
+  if (gated.verdict !== 'warn' || gated.relativeChange === null || alpha <= 0) return gated;
+  // sampleSize includes zero-difference pairs, which the Wilcoxon drops: the floor can be
+  // lower than the test's real one, so the note can be missed but is never shown wrongly.
   const floor = minimumReachablePValue(result.hypothesisTest.id, result.sampleSize);
   if (!(floor >= alpha)) return gated;
   return {
     ...gated,
-    reason: `${gated.reason} (cannot reach p<${alpha} with ${result.sampleSize} pairs)`,
+    reason: `${gated.reason} (cannot reach p<${alpha} with ${result.sampleSize} ${
+      result.sampleSize === 1 ? 'pair' : 'pairs'
+    })`,
   };
 };
 
 const isGated = (result: ComparisonResult, excluded: Set<string>): boolean =>
-  result.direction !== 'neutral' &&
+  gateWithoutPValue(result) === null &&
   !excluded.has(result.evaluatorName) &&
   result.pValue !== null &&
   Number.isFinite(result.pValue);
@@ -206,13 +221,13 @@ export function buildRegressionReport(
       ? adjustGatedPValues(results, excluded)
       : new Map<ComparisonResult, number>();
   const gateResults = results.map((result): GateResult => {
-    const adjustedPValue = adjustedByResult.get(result) ?? null;
+    const adjustedPValue = adjustedByResult.get(result);
     const common = {
       datasetId: result.datasetId,
       datasetName: result.datasetName,
       evaluatorName: result.evaluatorName,
       pValue: result.pValue,
-      adjustedPValue,
+      ...(adjustedPValue === undefined ? {} : { adjustedPValue }),
     };
     const thresholds: RegressionReportThresholds = {
       ...config.defaults,
@@ -223,7 +238,7 @@ export function buildRegressionReport(
         result,
         thresholds,
         adjustedPValue ?? result.pValue,
-        adjustedPValue === null ? 'p' : 'adjusted p'
+        adjustedPValue === undefined ? 'p' : 'adjusted p'
       ),
       result,
       thresholds.alpha

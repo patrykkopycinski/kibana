@@ -321,7 +321,7 @@ export const formatRegressionReportMarkdown = (
           GATE_ICONS[gate.verdict]
         } ${gate.verdict} | ${formatGateChange(gate.relativeChange)} | ${
           gate.pValue?.toFixed(4) ?? '—'
-        }${gate.adjustedPValue === null ? '' : ` (${gate.adjustedPValue.toFixed(4)})`} |`
+        }${gate.adjustedPValue === undefined ? '' : ` (${gate.adjustedPValue.toFixed(4)})`} |`
       );
     }
   }

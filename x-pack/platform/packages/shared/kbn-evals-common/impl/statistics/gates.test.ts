@@ -236,7 +236,7 @@ describe('buildRegressionReport with multiple comparisons', () => {
     expect(report.results.find((r) => r.evaluatorName === 'Factuality')?.reason).toBe(
       'worsened 25% (p=0.0100)'
     );
-    expect(report.results.every((r) => r.adjustedPValue === null)).toBe(true);
+    expect(report.results.every((r) => !('adjustedPValue' in r))).toBe(true);
   });
 
   it('flips a borderline fail to warn once the Holm-adjusted p misses alpha', () => {
@@ -274,6 +274,68 @@ describe('buildRegressionReport with multiple comparisons', () => {
     const factuality = report.results.find((r) => r.evaluatorName === 'Factuality');
     expect(factuality?.adjustedPValue).toBeCloseTo(0.04, 10);
     expect(factuality?.verdict).toBe('fail');
+  });
+
+  it('keeps improved and zero-baseline slices out of the family', () => {
+    // Only the worsened slice is gated, so its adjusted p stays 0.03. Counting the improved
+    // slice (p=0.9) or the zero-baseline slice would double it to 0.06 and flip fail to warn.
+    const report = buildRegressionReport(
+      [
+        significantDrop('Factuality', 0.03),
+        slice({
+          evaluatorName: 'Improved',
+          target: { mean: 0.95, used: 30, missing: 0, stability: null },
+          pValue: 0.9,
+        }),
+        slice({
+          evaluatorName: 'Errors',
+          direction: 'minimize',
+          baseline: { mean: 0, used: 30, missing: 0, stability: null },
+          target: { mean: 3, used: 30, missing: 0, stability: null },
+          pValue: 0.9,
+        }),
+      ],
+      HOLM
+    );
+
+    const [factuality, improved, errors] = report.results;
+    expect(factuality.adjustedPValue).toBeCloseTo(0.03, 10);
+    expect(factuality.verdict).toBe('fail');
+    expect(improved).not.toHaveProperty('adjustedPValue');
+    expect(errors).not.toHaveProperty('adjustedPValue');
+  });
+
+  it('writes "1 pair" when the floor note concerns a single pair', () => {
+    const report = buildRegressionReport([
+      slice({
+        sampleSize: 1,
+        target: { mean: 0.6, used: 1, missing: 0, stability: null },
+        baseline: { mean: 0.8, used: 1, missing: 0, stability: null },
+        pValue: 1,
+        hypothesisTest: { id: 'wilcoxon_signed_rank', method: 'exact', statistic: 0 },
+      }),
+    ]);
+
+    expect(report.results[0].reason).toBe(
+      'worsened 25% without significance (cannot reach p<0.05 with 1 pair)'
+    );
+  });
+
+  it('omits the floor note when alpha is not positive', () => {
+    const report = buildRegressionReport(
+      [
+        slice({
+          sampleSize: 5,
+          target: { mean: 0.6, used: 5, missing: 0, stability: null },
+          baseline: { mean: 0.8, used: 5, missing: 0, stability: null },
+          pValue: 0.0625,
+          hypothesisTest: { id: 'wilcoxon_signed_rank', method: 'exact', statistic: 0 },
+        }),
+      ],
+      { defaults: { ...DEFAULT_REGRESSION_REPORT_CONFIG.defaults, alpha: 0 } }
+    );
+
+    expect(report.results[0].reason).toBe('worsened 25% without significance');
   });
 
   it('states when a slice has too few pairs for its test to reach alpha', () => {

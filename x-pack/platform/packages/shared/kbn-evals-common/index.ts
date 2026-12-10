@@ -49,14 +49,9 @@ export {
   PARAMETRIC_UPGRADE_MIN_PAIRS,
   buildRegressionReport,
   DEFAULT_REGRESSION_REPORT_CONFIG,
-  holmBonferroniAdjust,
-  applyHolmCorrection,
-  getEffectivePValue,
-  minimumReachablePValue,
 } from './impl/statistics';
 export type {
   PairedScore,
-  CorrectableComparisonResult,
   GateVerdict,
   GateResult,
   RegressionReportConfig,

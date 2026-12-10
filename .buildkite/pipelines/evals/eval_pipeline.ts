@@ -82,6 +82,8 @@ export interface EvalsRegressionReportGates {
   evaluators?: Record<string, EvalsRegressionReportThresholds>;
   /** Evaluators reported but never gated (noise floor above any useful threshold). */
   excludeEvaluators?: string[];
+  /** `holm` judges significance on Holm-adjusted p-values across the gated slices. */
+  multipleComparisons?: 'none' | 'holm';
 }
 
 function pathExistsInGitTree(repoRelativePath: string): boolean {

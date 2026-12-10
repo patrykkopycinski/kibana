@@ -44,8 +44,22 @@ describe('parseRegressionReportConfig', () => {
     expect(config.excludeEvaluators).toEqual(['HitRate@10', 'Cached Tokens']);
   });
 
+  it.each(['none', 'holm'] as const)('accepts multipleComparisons "%s"', (mode) => {
+    const config = parseRegressionReportConfig(JSON.stringify({ multipleComparisons: mode }));
+    expect(config.multipleComparisons).toBe(mode);
+  });
+
+  it('leaves multipleComparisons unset when the file does not mention it', () => {
+    expect(parseRegressionReportConfig('{}').multipleComparisons).toBeUndefined();
+  });
+
   it.each([
     ['a null alpha silently disables significance', { defaults: { alpha: null } }],
+    [
+      'an unknown correction method would silently skip the correction',
+      { multipleComparisons: 'bonferroni' },
+    ],
+    ['a boolean is not a correction method', { multipleComparisons: true }],
     ['excludeEvaluators must hold names, not objects', { excludeEvaluators: [{}] }],
     ['an empty evaluator name is a typo', { excludeEvaluators: [''] }],
     [
@@ -144,6 +158,7 @@ describe('formatRegressionReportMarkdown', () => {
       verdict: 'fail' as const,
       relativeChange: 0.2,
       pValue: 0.01,
+      adjustedPValue: null,
       reason: 'worsened',
     };
     const markdown = formatRegressionReportMarkdown(
@@ -209,6 +224,45 @@ describe('formatRegressionReportMarkdown', () => {
     expect(markdown).toContain('Excluded from gating');
     expect(markdown).toContain('`HitRate@10`');
     expect(markdown).toContain('`Cached Tokens`');
+  });
+
+  it('shows the raw p-value with the adjusted one in brackets when Holm is on', () => {
+    const gate = {
+      datasetId: 'd1',
+      datasetName: 'Suite',
+      evaluatorName: 'Factuality',
+      verdict: 'warn' as const,
+      relativeChange: 0.2,
+      pValue: 0.03,
+      adjustedPValue: 0.06,
+      reason: 'significant worsening',
+    };
+    const markdown = formatRegressionReportMarkdown(report({ verdict: 'warn', warnings: [gate] }), {
+      config: {
+        defaults: { failRelativeChange: 0.15, warnRelativeChange: 0.08, alpha: 0.05 },
+        multipleComparisons: 'holm',
+      },
+    });
+    expect(markdown).toContain('Holm-adjusted');
+    expect(markdown).toContain('| 0.0300 (0.0600) |');
+  });
+
+  it('keeps the plain p-value column and omits the Holm note by default', () => {
+    const gate = {
+      datasetId: 'd1',
+      datasetName: 'Suite',
+      evaluatorName: 'Factuality',
+      verdict: 'warn' as const,
+      relativeChange: 0.2,
+      pValue: 0.03,
+      adjustedPValue: null,
+      reason: 'significant worsening',
+    };
+    const markdown = formatRegressionReportMarkdown(report({ verdict: 'warn', warnings: [gate] }), {
+      config: DEFAULT_REGRESSION_REPORT_CONFIG,
+    });
+    expect(markdown).not.toContain('Holm');
+    expect(markdown).toContain('| 0.0300 |');
   });
 
   it('warns about gate config entries that matched no compared slice', () => {

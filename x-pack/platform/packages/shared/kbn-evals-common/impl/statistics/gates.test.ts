@@ -6,7 +6,11 @@
  */
 
 import type { ComparisonResult } from '../schemas/experiments/compare_experiments_route.gen';
-import { buildRegressionReport, DEFAULT_REGRESSION_REPORT_CONFIG } from './gates';
+import {
+  buildRegressionReport,
+  DEFAULT_REGRESSION_REPORT_CONFIG,
+  type RegressionReportConfig,
+} from './gates';
 
 const slice = (overrides: Partial<ComparisonResult>): ComparisonResult =>
   ({
@@ -182,5 +186,121 @@ describe('buildRegressionReport', () => {
     );
 
     expect(report.verdict).toBe('fail');
+  });
+});
+
+describe('buildRegressionReport with multiple comparisons', () => {
+  const HOLM: RegressionReportConfig = {
+    ...DEFAULT_REGRESSION_REPORT_CONFIG,
+    multipleComparisons: 'holm',
+  };
+  const significantDrop = (evaluatorName: string, pValue: number): ComparisonResult =>
+    slice({
+      evaluatorName,
+      target: { mean: 0.6, used: 30, missing: 0, stability: null },
+      pValue,
+    });
+
+  it('leaves every verdict and reason unchanged when no correction is configured', () => {
+    const results = [
+      significantDrop('Factuality', 0.01),
+      slice({
+        evaluatorName: 'Relevance',
+        target: { mean: 0.6, used: 30, missing: 0, stability: null },
+        pValue: 0.2,
+      }),
+      slice({ evaluatorName: 'Analysis', direction: 'neutral', pValue: null }),
+      slice({
+        evaluatorName: 'Errors',
+        direction: 'minimize',
+        baseline: { mean: 0, used: 30, missing: 0, stability: null },
+        target: { mean: 3, used: 30, missing: 0, stability: null },
+        pValue: 0.001,
+      }),
+      slice({
+        evaluatorName: 'Improved',
+        target: { mean: 0.99, used: 30, missing: 0, stability: null },
+      }),
+    ];
+
+    const report = buildRegressionReport(results, DEFAULT_REGRESSION_REPORT_CONFIG);
+
+    expect(report.verdict).toBe('fail');
+    expect(report.results.map(({ verdict }) => verdict)).toEqual([
+      'fail',
+      'warn',
+      'pass',
+      'warn',
+      'pass',
+    ]);
+    expect(report.results.find((r) => r.evaluatorName === 'Factuality')?.reason).toBe(
+      'worsened 25% (p=0.0100)'
+    );
+    expect(report.results.every((r) => r.adjustedPValue === null)).toBe(true);
+  });
+
+  it('flips a borderline fail to warn once the Holm-adjusted p misses alpha', () => {
+    // p=0.03 is significant on its own, but the smallest of a family of two comes out at 0.06.
+    const results = [significantDrop('Factuality', 0.03), significantDrop('Relevance', 0.04)];
+
+    expect(buildRegressionReport(results).verdict).toBe('fail');
+
+    const report = buildRegressionReport(results, HOLM);
+
+    expect(report.verdict).toBe('warn');
+    expect(report.regressions).toEqual([]);
+    expect(report.results.map(({ verdict }) => verdict)).toEqual(['warn', 'warn']);
+    expect(
+      report.results.map(({ pValue, adjustedPValue }) => ({ pValue, adjustedPValue }))
+    ).toEqual([
+      { pValue: 0.03, adjustedPValue: 0.06 },
+      { pValue: 0.04, adjustedPValue: 0.06 },
+    ]);
+    expect(report.results[0].reason).toBe('worsened 25% without significance');
+  });
+
+  it('counts only gated slices towards the family', () => {
+    // Two gated slices give 0.02 -> 0.04. Counting the excluded and neutral ones would give 0.08.
+    const report = buildRegressionReport(
+      [
+        significantDrop('Factuality', 0.02),
+        significantDrop('HitRate@10', 0.02),
+        significantDrop('Relevance', 0.9),
+        slice({ evaluatorName: 'Analysis', direction: 'neutral', pValue: 0.9 }),
+      ],
+      { ...HOLM, excludeEvaluators: ['HitRate@10'] }
+    );
+
+    const factuality = report.results.find((r) => r.evaluatorName === 'Factuality');
+    expect(factuality?.adjustedPValue).toBeCloseTo(0.04, 10);
+    expect(factuality?.verdict).toBe('fail');
+  });
+
+  it('states when a slice has too few pairs for its test to reach alpha', () => {
+    // Five pairs of a Wilcoxon test cannot go below 2/2^5 = 0.0625.
+    const small = slice({
+      evaluatorName: 'Small',
+      sampleSize: 5,
+      target: { mean: 0.6, used: 5, missing: 0, stability: null },
+      baseline: { mean: 0.8, used: 5, missing: 0, stability: null },
+      pValue: 0.0625,
+      hypothesisTest: { id: 'wilcoxon_signed_rank', method: 'exact', statistic: 0 },
+    });
+
+    const report = buildRegressionReport([small]);
+
+    expect(report.verdict).toBe('warn');
+    const result = report.results[0];
+    expect(result.reason).toBe(
+      'worsened 25% without significance (cannot reach p<0.05 with 5 pairs)'
+    );
+  });
+
+  it('does not state the floor when alpha is reachable', () => {
+    const report = buildRegressionReport([
+      slice({ target: { mean: 0.6, used: 30, missing: 0, stability: null }, pValue: 0.0625 }),
+    ]);
+
+    expect(report.results[0].reason).not.toMatch(/cannot reach/);
   });
 });

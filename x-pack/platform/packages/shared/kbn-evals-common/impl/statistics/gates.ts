@@ -6,6 +6,8 @@
  */
 
 import type { ComparisonResult } from '../schemas/experiments/compare_experiments_route.gen';
+import { holmBonferroniAdjust } from './holm_correction';
+import { minimumReachablePValue } from './reachable_p_value';
 
 export type GateVerdict = 'pass' | 'warn' | 'fail';
 
@@ -32,6 +34,12 @@ export interface RegressionReportConfig {
    * floor drowns the gate (measured via repeat runs), until the noise source is understood.
    */
   excludeEvaluators?: string[];
+  /**
+   * `holm` judges significance on the Holm-Bonferroni adjusted p-value over the gated slices,
+   * so a run with many slices does not fail on one lucky p. Defaults to `none`: the thresholds
+   * were calibrated on raw p-values.
+   */
+  multipleComparisons?: 'none' | 'holm';
 }
 
 /**
@@ -60,6 +68,11 @@ export interface GateResult {
    */
   relativeChange: number | null;
   pValue: number | null;
+  /**
+   * Holm-adjusted p-value that significance was judged on; null when no correction was
+   * configured or the slice is outside the corrected family.
+   */
+  adjustedPValue: number | null;
   reason: string;
 }
 
@@ -83,10 +96,14 @@ const RELATIVE_THRESHOLD_EPSILON = 1e-9;
 const meetsThreshold = (relativeChange: number, threshold: number): boolean =>
   relativeChange >= threshold * (1 - RELATIVE_THRESHOLD_EPSILON);
 
+type SliceGate = Pick<GateResult, 'verdict' | 'relativeChange' | 'reason'>;
+
 const gateSlice = (
   result: ComparisonResult,
-  thresholds: RegressionReportThresholds
-): Pick<GateResult, 'verdict' | 'relativeChange' | 'reason'> => {
+  thresholds: RegressionReportThresholds,
+  pValue: number | null,
+  pLabel: string
+): SliceGate => {
   if (result.direction === 'neutral') {
     return {
       verdict: 'pass',
@@ -116,13 +133,13 @@ const gateSlice = (
   }
 
   const relativeChange = worseChange / Math.abs(result.baseline.mean);
-  const significant = result.pValue != null && result.pValue < thresholds.alpha;
+  const significant = pValue != null && pValue < thresholds.alpha;
 
   if (meetsThreshold(relativeChange, thresholds.failRelativeChange) && significant) {
     return {
       verdict: 'fail',
       relativeChange,
-      reason: `worsened ${formatPercent(relativeChange)} (p=${result.pValue?.toFixed(4)})`,
+      reason: `worsened ${formatPercent(relativeChange)} (${pLabel}=${pValue?.toFixed(4)})`,
     };
   }
   if (meetsThreshold(relativeChange, thresholds.warnRelativeChange) || significant) {
@@ -130,13 +147,47 @@ const gateSlice = (
       verdict: 'warn',
       relativeChange,
       reason: significant
-        ? `significant worsening of ${formatPercent(relativeChange)} (p=${result.pValue?.toFixed(
+        ? `significant worsening of ${formatPercent(relativeChange)} (${pLabel}=${pValue?.toFixed(
             4
           )})`
         : `worsened ${formatPercent(relativeChange)} without significance`,
     };
   }
   return { verdict: 'pass', relativeChange, reason: 'within thresholds' };
+};
+
+/**
+ * Explains a warning that no amount of evidence could have turned into a failure: the test
+ * cannot produce a p-value below alpha with this few pairs. Report-only, the verdict stays.
+ */
+const withReachableFloor = (
+  gated: SliceGate,
+  result: ComparisonResult,
+  alpha: number
+): SliceGate => {
+  if (gated.verdict !== 'warn' || gated.relativeChange === null) return gated;
+  const floor = minimumReachablePValue(result.hypothesisTest.id, result.sampleSize);
+  if (!(floor >= alpha)) return gated;
+  return {
+    ...gated,
+    reason: `${gated.reason} (cannot reach p<${alpha} with ${result.sampleSize} pairs)`,
+  };
+};
+
+const isGated = (result: ComparisonResult, excluded: Set<string>): boolean =>
+  result.direction !== 'neutral' &&
+  !excluded.has(result.evaluatorName) &&
+  result.pValue !== null &&
+  Number.isFinite(result.pValue);
+
+/** Holm-adjusted p-values keyed by result, over the slices that are actually gated. */
+const adjustGatedPValues = (
+  results: ComparisonResult[],
+  excluded: Set<string>
+): Map<ComparisonResult, number> => {
+  const family = results.filter((result) => isGated(result, excluded));
+  const adjusted = holmBonferroniAdjust(family.map(({ pValue }) => pValue as number));
+  return new Map(family.map((result, i) => [result, adjusted[i]]));
 };
 
 /**
@@ -150,18 +201,33 @@ export function buildRegressionReport(
   config: RegressionReportConfig = DEFAULT_REGRESSION_REPORT_CONFIG
 ): RegressionReport {
   const excluded = new Set(config.excludeEvaluators);
+  const adjustedByResult =
+    config.multipleComparisons === 'holm'
+      ? adjustGatedPValues(results, excluded)
+      : new Map<ComparisonResult, number>();
   const gateResults = results.map((result): GateResult => {
+    const adjustedPValue = adjustedByResult.get(result) ?? null;
     const common = {
       datasetId: result.datasetId,
       datasetName: result.datasetName,
       evaluatorName: result.evaluatorName,
       pValue: result.pValue,
+      adjustedPValue,
     };
     const thresholds: RegressionReportThresholds = {
       ...config.defaults,
       ...config.evaluators?.[result.evaluatorName],
     };
-    const gated = gateSlice(result, thresholds);
+    const gated = withReachableFloor(
+      gateSlice(
+        result,
+        thresholds,
+        adjustedPValue ?? result.pValue,
+        adjustedPValue === null ? 'p' : 'adjusted p'
+      ),
+      result,
+      thresholds.alpha
+    );
     if (excluded.has(result.evaluatorName)) {
       // Exclusion forces the verdict, never the measurement: the computed change stays
       // on the result so the report can say what the excluded metric did.

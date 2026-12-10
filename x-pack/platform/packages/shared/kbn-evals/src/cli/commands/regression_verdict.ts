@@ -23,6 +23,13 @@ const GATE_ICONS = { pass: '✅', warn: '⚠️', fail: '❌' } as const;
 
 const THRESHOLD_KEYS = ['failRelativeChange', 'warnRelativeChange', 'alpha'] as const;
 
+const TOP_LEVEL_KEYS: readonly string[] = [
+  'defaults',
+  'evaluators',
+  'excludeEvaluators',
+  'multipleComparisons',
+];
+
 const validateThresholds = (value: unknown, label: string): Partial<RegressionReportThresholds> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be an object of gate thresholds.`);
@@ -72,13 +79,28 @@ export const parseRegressionReportConfig = (json: string): RegressionReportConfi
     throw new Error('the gates file must hold an object with "defaults" and/or "evaluators".');
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'defaults' && key !== 'evaluators' && key !== 'excludeEvaluators') {
-      throw new Error(
-        `unknown top-level key "${key}" (known: defaults, evaluators, excludeEvaluators).`
-      );
+    if (!TOP_LEVEL_KEYS.includes(key)) {
+      throw new Error(`unknown top-level key "${key}" (known: ${TOP_LEVEL_KEYS.join(', ')}).`);
     }
   }
-  const raw = parsed as { defaults?: unknown; evaluators?: unknown; excludeEvaluators?: unknown };
+  const raw = parsed as {
+    defaults?: unknown;
+    evaluators?: unknown;
+    excludeEvaluators?: unknown;
+    multipleComparisons?: unknown;
+  };
+
+  if (
+    raw.multipleComparisons !== undefined &&
+    raw.multipleComparisons !== 'none' &&
+    raw.multipleComparisons !== 'holm'
+  ) {
+    throw new Error(
+      `"multipleComparisons" must be "none" or "holm", got ${JSON.stringify(
+        raw.multipleComparisons
+      )}.`
+    );
+  }
 
   const defaults: RegressionReportThresholds = {
     ...DEFAULT_REGRESSION_REPORT_CONFIG.defaults,
@@ -121,7 +143,7 @@ export const parseRegressionReportConfig = (json: string): RegressionReportConfi
     }
   }
 
-  return { defaults, evaluators, excludeEvaluators };
+  return { defaults, evaluators, excludeEvaluators, multipleComparisons: raw.multipleComparisons };
 };
 
 /**
@@ -255,6 +277,13 @@ export const formatRegressionReportMarkdown = (
       lines.push('');
       lines.push('</details>');
     }
+    if (config.multipleComparisons === 'holm') {
+      lines.push('');
+      lines.push(
+        `_Significance is judged on the Holm-adjusted p-value across the gated slices; ` +
+          `the table lists the raw p-value with the adjusted one in brackets._`
+      );
+    }
     if (config.excludeEvaluators?.length) {
       lines.push('');
       lines.push(
@@ -292,7 +321,7 @@ export const formatRegressionReportMarkdown = (
           GATE_ICONS[gate.verdict]
         } ${gate.verdict} | ${formatGateChange(gate.relativeChange)} | ${
           gate.pValue?.toFixed(4) ?? '—'
-        } |`
+        }${gate.adjustedPValue === null ? '' : ` (${gate.adjustedPValue.toFixed(4)})`} |`
       );
     }
   }

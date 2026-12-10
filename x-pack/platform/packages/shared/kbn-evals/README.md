@@ -293,7 +293,8 @@ supply the report thresholds (without it the CLI's built-in placeholders apply):
 "pinnedBaseline": true,
 "regressionReportGates": {
   "defaults": { "failRelativeChange": 0.15, "warnRelativeChange": 0.08, "alpha": 0.05 },
-  "evaluators": { "Factuality": { "warnRelativeChange": 0.05 } }
+  "evaluators": { "Factuality": { "warnRelativeChange": 0.05 } },
+  "multipleComparisons": "holm"
 }
 ```
 
@@ -301,6 +302,11 @@ The PR comment then opens with a report-only verdict over every (dataset, evalua
 fail on a significant worsening of at least `failRelativeChange` of the baseline mean, warn at
 `warnRelativeChange` or on any significant worsening. Unlike the merge gate above, the report
 never blocks a PR. The thresholds are placeholders until the suite's noise floor is measured.
+
+Significance is judged on each slice's raw p-value unless `multipleComparisons` is `"holm"`,
+which judges it on the Holm-adjusted p-value across all gated slices and can turn a borderline
+fail into a warn. A warn on a slice with too few pairs for its test to ever reach `alpha` says so
+in its reason.
 
 **Who pins, and how.** A baseline exists per (suite, task model) and is only created or moved
 deliberately:

@@ -21,3 +21,6 @@ export type {
   RegressionReportThresholds,
   RegressionReport,
 } from './gates';
+export { holmBonferroniAdjust, applyHolmCorrection, getEffectivePValue } from './holm_correction';
+export type { CorrectableComparisonResult } from './holm_correction';
+export { minimumReachablePValue } from './reachable_p_value';

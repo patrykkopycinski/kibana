@@ -676,6 +676,15 @@ describe('transcriptCmd', () => {
         // that clears on retry is a degraded read (see the retry tests); one that persists would
         // otherwise print a report of "unavailable" cells and exit 0, like a 401 would.
         jest.useFakeTimers();
+        // Scores carry trace ids, so a trace read would happen if the stop were not fatal.
+        getExperimentScoresWithTotal.mockImplementation(async (experimentId: string) => ({
+          scores: [
+            score(experimentId, 'ex-1', 1, `trace-${experimentId}-1`),
+            score(experimentId, 'ex-2', 0, `trace-${experimentId}-2`),
+          ],
+          total: 2,
+          capped: false,
+        }));
         getExperimentExampleDetails.mockRejectedValue(
           Object.assign(new Error('Too Many Requests'), { response: { status: 429 } })
         );

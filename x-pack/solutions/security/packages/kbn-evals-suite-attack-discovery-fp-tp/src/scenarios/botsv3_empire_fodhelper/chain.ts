@@ -15,7 +15,7 @@ export const BOTSV3_HOST = 'LT-ENG-117';
 
 export const BOTSV3_USER = 'r.okafor';
 
-export const BOTSV3_ATTACK_ID = 'ad-fp-tp-botsv3-empire-fodhelper-attack';
+export const BOTSV3_ATTACK_ID = 'ad-fp-tp-lt-eng-117-attack';
 
 /** The Edge broker the replayed chain starts under. Its own parent is not in the source. */
 export const BROWSER_BROKER_PARENT: FpTpChainParentProcess = {

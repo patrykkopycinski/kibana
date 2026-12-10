@@ -9,7 +9,7 @@ import type { FpTpChainDefinition, FpTpChainParentProcess, FpTpChainProcess } fr
 
 export const BOTSV3_FP_HOST = 'LT-ENG-204';
 
-export const BOTSV3_FP_ATTACK_ID = 'ad-fp-tp-botsv3-update-service-attack';
+export const BOTSV3_FP_ATTACK_ID = 'ad-fp-tp-lt-eng-204-attack';
 
 /**
  * The service host that runs the Task Scheduler. Its `taskhostw.exe` children in the same

@@ -32,6 +32,8 @@ The dataset is every example of every scenario registered in `src/scenarios/inde
 
 `botsv3-empire-fodhelper` replays the user-context part of the PowerShell Empire intrusion in [BOTSv3](https://github.com/splunk/botsv3) from its Sysmon process events: an encoded stager under the Edge broker, a `fodhelper.exe` UAC bypass, a new local administrator, and the firewall turned off. Its benign twin is SYSTEM Windows Update maintenance from the same dataset. Its 11 examples are those two base worlds and variants of them. The replay has no network events, so its TP gold rests on the process parent. See [its README](src/scenarios/botsv3_empire_fodhelper/README.md) for the table.
 
+`otrf-empire-launcher-vbs` replays the Empire VBScript launcher capture from the [OTRF Security Datasets](https://github.com/OTRF/Security-Datasets) from its Sysmon process and network events: the user's shell starts `wscript.exe` on a desktop script, which starts a hidden encoded PowerShell stager that calls back over HTTP to a numeric address and runs `whoami`. Its benign twin is the Microsoft Monitoring Agent running a management-pack script as SYSTEM, from two other captures of the same dataset. Its 13 examples are those two base worlds and variants of them. See [its README](src/scenarios/otrf_empire_launcher_vbs/README.md) for the table.
+
 `fp-events-truncated` reaches `inconclusive` deterministically. The analysis reads at most 50 raw events, oldest first, so the FP twin's own events stay on the page and the model still sees a false positive; the extra hits mark the page truncated, and `block_truncated_clear` rewrites `false_positive` to `inconclusive`. It has no `checks`, because the verdict rules do not model truncation.
 
 A missing source is one-sided: it blocks `false_positive` (missing evidence cannot clear an alert) but not `true_positive`, which needs a supporting raw-event check (`process_parent` or `network_destination`). `entity_role` alone never escalates, so `tp-events-missing` stays `inconclusive`.
@@ -58,6 +60,7 @@ src/
     encoded_powershell/   One authored scenario: ids, attack, entities, event overlays, gold, examples
     mimicrat_clickfix/    One replayed chain, its benign mimic, and their variants
     botsv3_empire_fodhelper/  One replayed BOTSv3 chain, a replayed benign twin, and their variants
+    otrf_empire_launcher_vbs/  One replayed OTRF chain, a replayed benign twin, and their variants
   worker_mode/            QA seeder for the AD Worker: plan, seeding, manifest
   workflow_task.ts        Runs the workflow and reads its output
   evaluators.ts

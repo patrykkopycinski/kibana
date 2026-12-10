@@ -8,7 +8,6 @@
 import Fs from 'fs';
 import { createFailError, createFlagError } from '@kbn/dev-cli-errors';
 import type { Command, FlagsReader } from '@kbn/dev-cli-runner';
-import { KbnClient } from '@kbn/kbn-client';
 import {
   compareScores,
   pairScores,
@@ -18,11 +17,9 @@ import {
   type RegressionReportConfig,
 } from '@kbn/evals-common';
 import type { BaselineExperiment } from '../../utils/evals_client';
-import { EvalsClient } from '../../utils/evals_client';
-import { getEvaluationsKbnClient } from '../../utils/evaluations_kbn_client';
 import { getSpaceIdsFromEnv } from '../../utils/space_ids';
 import { buildExecutionCompareUrl } from '../../utils/evals_ui_url';
-import { readSpaceIdsFlag } from '../run_helpers';
+import { createEvalsClientFromEnv, createStderrLog, readSpaceIdsFlag } from '../run_helpers';
 import { formatCompareReport } from '../../utils/reporting/compare_report';
 import { formatMarkdownCompareReport } from '../../utils/reporting/compare_markdown_report';
 import {
@@ -41,8 +38,6 @@ import {
   inconclusiveVerdict,
   validateRegressionGateConfig,
 } from '../../utils/reporting/regression_gate';
-
-const DEFAULT_EVAL_KBN_URL = 'http://elastic:changeme@localhost:5601';
 
 const readNumberFlag = (flagsReader: FlagsReader, name: string): number => {
   const value = Number(flagsReader.string(name));
@@ -159,7 +154,10 @@ export const compareCmd: Command<void> = {
       --verdict-output     Write the regression gate verdict as JSON to this file
     `,
   },
-  run: async ({ log, flagsReader }) => {
+  run: async ({ log, flags, flagsReader }) => {
+    // Progress and warnings go to stderr: a markdown report redirected from stdout must not
+    // contain them. The terminal report is itself logged, so it stays on `log`.
+    const progress = createStderrLog(flags);
     const positionals = flagsReader.getPositionals();
     const baselineBranch = flagsReader.string('baseline-branch');
     const baselinePinned = flagsReader.boolean('baseline-pinned');
@@ -215,7 +213,7 @@ export const compareCmd: Command<void> = {
       const content = `### ${heading}\n\n${message}\n\n`;
       if (outputPath) {
         Fs.appendFileSync(outputPath, content);
-        log.info(`Markdown report appended to ${outputPath}`);
+        progress.info(`Markdown report appended to ${outputPath}`);
       } else {
         process.stdout.write(content);
       }
@@ -226,7 +224,7 @@ export const compareCmd: Command<void> = {
     // cleanly, but in terminal mode there is no comment to carry it, so the command
     // fails for callers to see that no verdict was computed.
     const abortComparison = (heading: string, message: string): void => {
-      log.error(message);
+      progress.error(message);
       if (format !== 'markdown') {
         throw createFailError(message);
       }
@@ -243,43 +241,13 @@ export const compareCmd: Command<void> = {
       throw createFlagError('The --gate-* flags require --suite.');
     }
     const writeVerdict = (verdict: RegressionGateVerdict) => {
-      log.info(`Regression gate: ${verdict.state} (${verdict.summary})`);
+      progress.info(`Regression gate: ${verdict.state} (${verdict.summary})`);
       if (verdictOutputPath) {
         Fs.writeFileSync(verdictOutputPath, JSON.stringify(verdict));
       }
     };
 
-    const evaluationsKbnUrl = process.env.EVAL_KBN_URL;
-    if (!evaluationsKbnUrl) {
-      log.warning(`EVAL_KBN_URL not set; defaulting to ${DEFAULT_EVAL_KBN_URL}.`);
-    }
-
-    const defaultKbnClient = new KbnClient({ log, url: DEFAULT_EVAL_KBN_URL });
-    const kbnClient = getEvaluationsKbnClient({
-      kbnClient: defaultKbnClient,
-      log,
-      evaluationsKbnUrl,
-      evaluationsKbnApiKey: process.env.EVAL_KBN_API_KEY,
-    });
-    const evalsClient = new EvalsClient(kbnClient, log, { spaceIds });
-
-    try {
-      await evalsClient.assertPluginEnabled();
-    } catch (error) {
-      throw createFlagError(
-        [
-          error instanceof Error ? error.message : String(error),
-          'Set EVAL_KBN_URL to a Kibana instance with xpack.evals.enabled=true and xpack.evals.mode=full.',
-          'Set EVAL_KBN_API_KEY when authenticating to a non-local target.',
-        ].join('\n')
-      );
-    }
-
-    try {
-      await evalsClient.assertSpacesExist();
-    } catch (error) {
-      throw createFlagError(error instanceof Error ? error.message : String(error));
-    }
+    const evalsClient = await createEvalsClientFromEnv(progress, spaceIds);
 
     let targetExperimentId: string;
     let baselineExperimentId: string;
@@ -307,10 +275,10 @@ export const compareCmd: Command<void> = {
           baseExecutionId: targetExperimentId,
         });
         if (resolved) {
-          log.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
+          progress.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
           targetExperimentId = resolved.executionId;
         } else {
-          log.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
+          progress.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
         }
       }
 
@@ -327,7 +295,7 @@ export const compareCmd: Command<void> = {
       }
       const taskModelId = targetExperimentId.split('::').pop();
 
-      log.info(`Looking up pinned baseline for suite "${suiteId}" (model: ${taskModelId})...`);
+      progress.info(`Looking up pinned baseline for suite "${suiteId}" (model: ${taskModelId})...`);
 
       let pinned;
       try {
@@ -345,7 +313,7 @@ export const compareCmd: Command<void> = {
         const message =
           `No pinned baseline found for suite \`${suiteId}\` and model \`${taskModelId}\`. ` +
           `Seed one from a green run on main: \`node scripts/evals ext pin-baseline --suite ${suiteId} --execution-id <id>\``;
-        log.warning(message);
+        progress.warning(message);
         emitMarkdownNote('ℹ️ No pinned baseline', message);
         return;
       }
@@ -360,7 +328,7 @@ export const compareCmd: Command<void> = {
         gitCommitSha: pinned.git_commit_sha ?? null,
         gitBranch: pinned.git_branch ?? null,
       };
-      log.info(
+      progress.info(
         `Found pinned baseline ${pinned.baseline_id} (execution ${pinned.execution_id}, pinned at ${pinned.pinned_at})`
       );
     } else if (baselineBranch) {
@@ -384,10 +352,10 @@ export const compareCmd: Command<void> = {
           baseExecutionId: targetExperimentId,
         });
         if (resolved) {
-          log.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
+          progress.info(`Resolved PR experiment: ${targetExperimentId} → ${resolved.executionId}`);
           targetExperimentId = resolved.executionId;
         } else {
-          log.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
+          progress.warning(`Could not resolve base ID "${targetExperimentId}"; using raw ID.`);
         }
       }
 
@@ -397,7 +365,7 @@ export const compareCmd: Command<void> = {
         ? targetExperimentId.split('::').pop()
         : undefined;
 
-      log.info(
+      progress.info(
         `Looking up latest baseline experiment for suite "${suiteId}" on branch "${baselineBranch}"${
           taskModelId ? ` (model: ${taskModelId})` : ''
         }...`
@@ -411,7 +379,7 @@ export const compareCmd: Command<void> = {
       });
 
       if (!baselineMetadata) {
-        log.warning(
+        progress.warning(
           `No baseline experiment found for suite ${suiteId} on branch ${baselineBranch}. Nothing to compare.`
         );
         if (regressionGate) {
@@ -421,7 +389,7 @@ export const compareCmd: Command<void> = {
       }
 
       baselineExperimentId = baselineMetadata.executionId;
-      log.info(`Found baseline experiment: ${baselineExperimentId}`);
+      progress.info(`Found baseline experiment: ${baselineExperimentId}`);
     } else {
       [targetExperimentId, baselineExperimentId] = positionals;
       if (!targetExperimentId || !baselineExperimentId) {
@@ -446,10 +414,10 @@ export const compareCmd: Command<void> = {
             baseExecutionId: id,
           });
           if (resolved) {
-            log.info(`Resolved experiment ${id} → ${resolved.executionId}`);
+            progress.info(`Resolved experiment ${id} → ${resolved.executionId}`);
             return resolved.executionId;
           }
-          log.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
+          progress.warning(`Could not resolve experiment for base ID "${id}"; using raw ID.`);
           return id;
         };
 
@@ -585,7 +553,7 @@ export const compareCmd: Command<void> = {
       throw new Error('No overlapping datasets found between the two experiments.');
     }
 
-    log.info(`Found ${overlappingDatasetIds.length} overlapping dataset(s).`);
+    progress.info(`Found ${overlappingDatasetIds.length} overlapping dataset(s).`);
 
     const overlappingDatasetSet = new Set(overlappingDatasetIds);
     const filteredTargetScores = targetExperimentScores.filter((score) =>
@@ -611,23 +579,17 @@ export const compareCmd: Command<void> = {
       throw new Error('No paired scores found between the two experiments.');
     }
 
-    log.info(
+    progress.info(
       `Built ${pairs.length} pairs with repetition policy "${repetitionPolicy}" (skipped ${skippedMissingPairs} unpaired, ${skippedNullScores} null scores).`
     );
     if (rejectedSlices.length > 0) {
-      log.warning(
+      progress.warning(
         `Left out of the median comparison (score outside [0, 1]): ${rejectedNames.join(', ')}.`
       );
     }
 
+    // One result per (dataset, evaluator) slice, and at least one pair was checked above.
     const results = compareScores(pairs, repetitions);
-    if (results.length === 0) {
-      log.warning('No comparison results returned.');
-      if (regressionGate) {
-        writeVerdict(inconclusiveVerdict('no comparison results'));
-      }
-      return;
-    }
 
     // Coverage is checked per (dataset, evaluator) slice against what was actually
     // gated, not per dataset: a dataset that lost one evaluator (nulled-out scores, a
@@ -683,7 +645,7 @@ export const compareCmd: Command<void> = {
     }
 
     if (format === 'markdown') {
-      const effectiveKibanaUrl = kibanaUrl ?? evaluationsKbnUrl;
+      const effectiveKibanaUrl = kibanaUrl ?? process.env.EVAL_KBN_URL;
       // The UI comparison page reads live scores only: a pinned baseline's execution may
       // have aged out of the scores retention, so the link would 404. Omit it.
       const comparePageUrl =
@@ -697,7 +659,7 @@ export const compareCmd: Command<void> = {
             })
           : undefined;
       if (effectiveKibanaUrl && !pinnedBaselineId && !comparePageUrl) {
-        log.warning('Invalid Kibana URL for compare page link.');
+        progress.warning('Invalid Kibana URL for compare page link.');
       }
 
       const verdictMarkdown = regressionReport
@@ -726,7 +688,7 @@ export const compareCmd: Command<void> = {
 
       if (outputPath) {
         Fs.appendFileSync(outputPath, verdictMarkdown + markdown + '\n\n');
-        log.info(`Markdown report appended to ${outputPath}`);
+        progress.info(`Markdown report appended to ${outputPath}`);
       } else {
         process.stdout.write(verdictMarkdown + markdown + '\n');
       }

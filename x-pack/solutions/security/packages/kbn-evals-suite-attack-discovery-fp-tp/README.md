@@ -12,7 +12,7 @@ The workflow's `ai.agent` step runs `alertzero-thin-agent` with no tools and res
 
 ## Dataset
 
-The dataset is every example of every scenario registered in `src/scenarios/index.ts`. There are three scenarios.
+The dataset is every example of every scenario registered in `src/scenarios/index.ts`. There are four scenarios.
 
 `encoded-powershell` is authored: encoded PowerShell on a workstation vs. an Intune/SCCM box (see [its README](src/scenarios/encoded_powershell/README.md)):
 

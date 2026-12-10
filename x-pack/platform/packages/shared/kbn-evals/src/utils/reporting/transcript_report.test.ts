@@ -1429,7 +1429,7 @@ describe('transcript report', () => {
   });
 
   describe('cap warning', () => {
-    it('does not claim that examples are missing, because the scores API cannot report that', () => {
+    it('says examples are missing when the scores API reports more scores than it returned', () => {
       const report = buildTranscriptReport({
         droppedExamples: 0,
         experiments: [
@@ -1444,8 +1444,7 @@ describe('transcript report', () => {
 
       const warning = report.warnings.find((line) => line.includes('exp-a'));
       expect(warning).toContain('reached the');
-      expect(warning).toMatch(/may be missing/);
-      expect(warning).not.toMatch(/are missing/);
+      expect(warning).toMatch(/are missing from this report/);
     });
 
     it('names every experiment that hit the scores API cap', () => {

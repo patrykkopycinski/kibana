@@ -15,7 +15,7 @@ export interface TranscriptExperiment {
   experimentId: string;
   scores: EvaluationScoreDocument[];
   /**
-   * True when the scores read reached the scores API cap, so later examples may be missing.
+   * True when the scores API cap cut the read off, so later examples are missing.
    * The route reports `total` as the number of scores it returned, so this cannot be known.
    */
   capped: boolean;
@@ -518,7 +518,7 @@ export const buildTranscriptReport = ({
         (experiment) =>
           `Experiment ${experiment.experimentId} reached the ${MAX_SCORES_PER_QUERY.toLocaleString(
             'en-US'
-          )}-score-document cap of the scores API; examples beyond it may be missing from this report.`
+          )}-score-document cap of the scores API; examples beyond it are missing from this report.`
       )
   );
 

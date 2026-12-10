@@ -45,7 +45,7 @@ const trace = (spans: ReturnType<typeof span>[]): GetTraceResponse =>
       { ...span('invoke_agent Elastic AI Agent', 'root', 0), parent_span_id: undefined },
       ...spans,
     ],
-  } as unknown as GetTraceResponse);
+  }) as unknown as GetTraceResponse;
 
 describe('summarizeTraceSpans answer extraction', () => {
   it('keeps whitespace-only text parts so joined words stay apart', () => {

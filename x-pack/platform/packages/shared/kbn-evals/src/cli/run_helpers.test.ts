@@ -345,7 +345,7 @@ describe('createEvalsClientFromEnv', () => {
       .mocked(EvalsClient)
       .mockReset()
       .mockImplementation(
-        () => ({ assertPluginEnabled, assertSpacesExist } as unknown as EvalsClient)
+        () => ({ assertPluginEnabled, assertSpacesExist }) as unknown as EvalsClient
       );
   });
 

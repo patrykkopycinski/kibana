@@ -378,8 +378,8 @@ const buildCell = ({
   const toolTrailSource: AnswerSource = storedToolsKnown
     ? 'output'
     : traceSummary
-    ? 'trace'
-    : 'unavailable';
+      ? 'trace'
+      : 'unavailable';
 
   const byEvaluator = new Map<string, number[]>();
   const missing = new Set<string>();
@@ -401,7 +401,7 @@ const buildCell = ({
     model: first.task.model?.id,
     answer,
     answerSource,
-    toolTrail: toolTrailSource === 'output' ? storedTools : traceSummary?.toolIds ?? [],
+    toolTrail: toolTrailSource === 'output' ? storedTools : (traceSummary?.toolIds ?? []),
     toolTrailSource,
     inputTokens: traceSummary?.inputTokens,
     outputTokens: traceSummary?.outputTokens,

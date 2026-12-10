@@ -34,7 +34,7 @@ const score = (experimentId: string, exampleId: string, value: number): Evaluati
     },
     evaluator: { name: 'Factuality', score: value },
     metadata: { execution_id: experimentId, suite_id: 'suite', total_repetitions: 1 },
-  } as unknown as EvaluationScoreDocument);
+  }) as unknown as EvaluationScoreDocument;
 
 describe('compareCmd', () => {
   const originalEnv = {

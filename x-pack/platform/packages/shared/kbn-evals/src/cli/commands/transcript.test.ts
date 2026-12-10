@@ -41,7 +41,7 @@ const score = (
     },
     evaluator: { name: 'Factuality', score: value },
     metadata: { execution_id: experimentId, suite_id: 'suite', total_repetitions: 1 },
-  } as unknown as EvaluationScoreDocument);
+  }) as unknown as EvaluationScoreDocument;
 
 const storedDetails = (answer: string) => ({
   example: { input: { question: 'Full question?' } },
@@ -168,13 +168,9 @@ describe('transcriptCmd', () => {
       expect(report).toContain('answer from exp-a');
       expect(report).toContain('answer from exp-b');
       expect(getExperimentScoresWithTotal).toHaveBeenCalledWith('exp-a', undefined);
-      expect(getExperimentExampleDetails).toHaveBeenCalledWith(
-        'exp-a',
-        'ds-1',
-        'ex-1',
-        0,
-        { retries: 0 }
-      );
+      expect(getExperimentExampleDetails).toHaveBeenCalledWith('exp-a', 'ds-1', 'ex-1', 0, {
+        retries: 0,
+      });
     });
 
     it('renders html with --format html', async () => {

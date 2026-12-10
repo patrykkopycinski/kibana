@@ -7,6 +7,8 @@
 
 import { configSchema } from './config';
 
+const TLS = { certificate: '/etc/kibana/detonate.crt', key: '/etc/kibana/detonate.key' };
+
 describe('config', () => {
   describe('alertIgnoreFields', () => {
     test('should default to an empty array', () => {
@@ -87,6 +89,49 @@ describe('config', () => {
       expect(() =>
         configSchema.validate({ detonatePrototype: { monthlyAllowance: 100 } })
       ).toThrow(/monthlyAllowance/);
+    });
+
+    describe('api', () => {
+      test('accepts an address with PEM paths for the client certificate', () => {
+        expect(
+          configSchema.validate({
+            detonatePrototype: { api: { url: 'https://detonate.example', tls: TLS } },
+          }).detonatePrototype
+        ).toEqual({
+          api: { url: 'https://detonate.example', tls: TLS },
+        });
+      });
+
+      test('accepts an address without TLS material', () => {
+        expect(
+          configSchema.validate({ detonatePrototype: { api: { url: 'http://localhost:8787' } } })
+            .detonatePrototype
+        ).toEqual({ api: { url: 'http://localhost:8787' } });
+      });
+
+      test('rejects TLS material without an address', () => {
+        expect(() => configSchema.validate({ detonatePrototype: { api: { tls: TLS } } })).toThrow(
+          /api\.url/
+        );
+      });
+
+      test('rejects TLS material next to a plain http address', () => {
+        expect(() =>
+          configSchema.validate({
+            detonatePrototype: { api: { url: 'http://localhost:8787', tls: TLS } },
+          })
+        ).toThrow(/https:/);
+      });
+
+      test('rejects a certificate path without a key path', () => {
+        expect(() =>
+          configSchema.validate({
+            detonatePrototype: {
+              api: { url: 'https://detonate.example', tls: { certificate: TLS.certificate } },
+            },
+          })
+        ).toThrow(/key/);
+      });
     });
   });
 });

@@ -751,6 +751,8 @@ export class Plugin implements ISecuritySolutionPlugin {
       router,
       logger,
       serviceUrl: config.detonatePrototype?.serviceUrl,
+      apiUrl: config.detonatePrototype?.api?.url,
+      tls: config.detonatePrototype?.api?.tls,
       enabled: config.experimentalFeatures.detonatePrototypeEnabled,
       endpointAppContextService: this.endpointAppContextService,
       getSecurityStart: async () => (await core.getStartServices())[1].security,
@@ -1382,6 +1384,7 @@ export class Plugin implements ISecuritySolutionPlugin {
     this.siemMigrationsService.stop();
     securityWorkflowInsightsService.stop();
     licenseService.stop();
+    this.detonatePrototype?.stop().catch(() => {});
     this.securityEventBus?.removeAllListeners();
   }
 }

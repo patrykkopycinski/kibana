@@ -6,6 +6,7 @@
  */
 
 import { loggerMock } from '@kbn/logging-mocks';
+import type { Dispatcher } from 'undici';
 
 import type { DetonateTask } from '../../common/detonate_prototype';
 import {
@@ -401,6 +402,35 @@ describe('createDetonateClient', () => {
         statusCode: 503,
         message: expect.stringContaining('did not respond'),
       });
+    });
+  });
+
+  describe('dispatcher', () => {
+    it('passes a configured dispatcher to every call', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(rawTask()));
+      const dispatcher = { dispatch: jest.fn() } as unknown as Dispatcher;
+
+      await createDetonateClient({
+        baseUrl: 'https://detonate.example',
+        requestTimeoutMs: 1_000,
+        logger: loggerMock.create(),
+        dispatcher,
+      }).submitHash({ sample_hash: 'a'.repeat(64) });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://detonate.example/v1/detonate/submit-hash',
+        expect.objectContaining({ dispatcher })
+      );
+    });
+
+    it('leaves the dispatcher out when none is configured', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(rawTask()));
+
+      await client().submitHash({ sample_hash: 'a'.repeat(64) });
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect(init.signal).toBeDefined();
+      expect(init.dispatcher).toBeUndefined();
     });
   });
 });

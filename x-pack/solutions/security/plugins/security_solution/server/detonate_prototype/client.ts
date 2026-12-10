@@ -21,6 +21,7 @@
 
 import type { Logger } from '@kbn/core/server';
 import { timeoutSignal } from '@kbn/std';
+import type { Dispatcher } from 'undici';
 
 import type {
   DetonateAlertDoc,
@@ -49,6 +50,12 @@ export interface DetonateClientOptions {
   /** Per-request ceiling. A detonation is polled, so no single call is slow. */
   requestTimeoutMs: number;
   logger: Logger;
+  /**
+   * Carries the configured TLS material, a client certificate included. Node's
+   * global `fetch` is undici's and ignores an `https.Agent`; a dispatcher is
+   * the only way to have it present one. Absent for a plain `http` address.
+   */
+  dispatcher?: Dispatcher;
 }
 /**
  * Raised when the detonation service is unreachable or answers an error. The
@@ -143,8 +150,14 @@ export const createDetonateClient = ({
   baseUrl,
   requestTimeoutMs,
   logger,
+  dispatcher,
 }: DetonateClientOptions): DetonateClient => {
   const url = (path: string) => `${baseUrl.replace(/\/$/, '')}${API_PREFIX}${path}`;
+
+  /** `dispatcher` is not part of the DOM `RequestInit` type, which is all the global `fetch` types declare. */
+  interface DispatchInit extends RequestInit {
+    dispatcher?: Dispatcher;
+  }
 
   /**
    * Every call is bounded by an AbortSignal. Without it an unreachable service
@@ -161,10 +174,8 @@ export const createDetonateClient = ({
 
     try {
       try {
-        return await fetch(target, {
-          ...init,
-          signal,
-        });
+        const requestInit: DispatchInit = { ...init, signal, dispatcher };
+        return await fetch(target, requestInit);
       } catch (error) {
         const reason =
           error instanceof Error && error.name === 'TimeoutError'

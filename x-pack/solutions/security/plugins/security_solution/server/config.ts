@@ -237,10 +237,37 @@ export const configSchema = schema.object({
    * `common/experimental_features.ts`). The service address is operator
    * configuration and has no default here on purpose: no deployment address
    * belongs in this repository.
+   *
+   * `api` is the AutoOps-style shape: the address plus the TLS material the
+   * client presents. `serviceUrl` is the same address one level up, kept
+   * because both keys are read; `api.url` wins when both are set. `tls` is
+   * paths to PEM files, never the material itself, and is refused for a plain
+   * `http` address where it would never be used.
    */
   detonatePrototype: schema.maybe(
     schema.object({
       serviceUrl: schema.maybe(schema.uri({ scheme: ['http', 'https'] })),
+      api: schema.maybe(
+        schema.object(
+          {
+            url: schema.maybe(schema.uri({ scheme: ['http', 'https'] })),
+            tls: schema.maybe(
+              schema.object({
+                certificate: schema.string(),
+                key: schema.string(),
+                ca: schema.maybe(schema.string()),
+              })
+            ),
+          },
+          {
+            validate: (api) => {
+              if (api.tls && !api.url?.startsWith('https:')) {
+                return 'must specify an [api.url] starting with [https:] when [api.tls] is set';
+              }
+            },
+          }
+        )
+      ),
     })
   ),
   cdn: schema.maybe(

@@ -15,8 +15,8 @@ export interface TranscriptExperiment {
   experimentId: string;
   scores: EvaluationScoreDocument[];
   /**
-   * True when the scores API cap cut the read off, so later examples are missing.
-   * The route reports `total` as the number of scores it returned, so this cannot be known.
+   * True when the scores API cap cut the read off. The route tracks the exact total, so later
+   * examples are known to be missing.
    */
   capped: boolean;
 }

@@ -485,6 +485,7 @@ describe('EvalsClient', () => {
         path: EVALS_TRACE_URL.replace('{traceId}', 'trace%2F1'),
         method: 'GET',
         headers: { 'elastic-api-version': '1' },
+        retries: 0,
       });
     });
 
@@ -1180,6 +1181,21 @@ describe('EvalsClient', () => {
 
       expect(kbnClient.request).toHaveBeenCalledWith(
         expect.objectContaining({ query: { execution_id: 'bk-1::suite::model' } })
+      );
+    });
+
+    it('turns off the client retries when the caller asks', async () => {
+      const kbnClient = createMockKbnClient();
+      kbnClient.request.mockResolvedValue(asKbnResponse(details));
+      const client = new EvalsClient(kbnClient, createLog());
+
+      await client.getExperimentExampleDetails('exp', 'ds', 'ex', 0, {
+        executionId: 'bk-1::suite::model',
+        retries: 0,
+      });
+
+      expect(kbnClient.request).toHaveBeenCalledWith(
+        expect.objectContaining({ query: { execution_id: 'bk-1::suite::model' }, retries: 0 })
       );
     });
 

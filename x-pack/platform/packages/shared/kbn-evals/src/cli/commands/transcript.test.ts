@@ -173,7 +173,7 @@ describe('transcriptCmd', () => {
         'ds-1',
         'ex-1',
         0,
-        undefined
+        { retries: 0 }
       );
     });
 
@@ -221,7 +221,7 @@ describe('transcriptCmd', () => {
         'ds-1',
         'ex-1',
         0,
-        { executionId: 'bk-1::suite::model-x' }
+        { executionId: 'bk-1::suite::model-x', retries: 0 }
       );
     });
 

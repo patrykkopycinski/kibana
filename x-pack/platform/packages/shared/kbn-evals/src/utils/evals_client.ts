@@ -390,6 +390,8 @@ export class EvalsClient {
       path: this.path(EVALS_TRACE_URL.replace('{traceId}', encodeURIComponent(traceId))),
       method: 'GET',
       headers: VERSIONED_HEADERS,
+      // The transcript command, the only caller, applies its own single retry.
+      retries: 0,
     });
     return GetTraceResponse.parse(getResponseData(response));
   }
@@ -489,7 +491,10 @@ export class EvalsClient {
     datasetId: string,
     exampleId: string,
     repetitionIndex: number,
-    options?: Pick<GetExperimentFilters, 'executionId'>
+    options?: Pick<GetExperimentFilters, 'executionId'> & {
+      /** Pass 0 when the caller applies its own retry policy. */
+      retries?: 0;
+    }
   ): Promise<GetEvaluationExperimentExampleDetailsResponse> {
     const response = await this.kbnClient.request({
       path: this.path(
@@ -502,8 +507,11 @@ export class EvalsClient {
           .replace('{repetitionIndex}', String(repetitionIndex))
       ),
       method: 'GET',
-      ...(options?.executionId ? { query: buildExperimentQuery(options) } : {}),
+      ...(options?.executionId
+        ? { query: buildExperimentQuery({ executionId: options.executionId }) }
+        : {}),
       headers: VERSIONED_HEADERS,
+      ...(options?.retries === 0 ? { retries: 0 } : {}),
     });
     return GetEvaluationExperimentExampleDetailsResponse.parse(getResponseData(response));
   }

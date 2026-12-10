@@ -271,7 +271,7 @@ export const transcriptCmd: Command<void> = {
           ref.datasetId,
           ref.exampleId,
           ref.repetitionIndex,
-          exampleDetailsFilters(suiteId, ref.experimentId)
+          { ...exampleDetailsFilters(suiteId, ref.experimentId), retries: 0 }
         )
       )
     );

@@ -124,8 +124,12 @@ describe('compareCmd', () => {
 
     expect(createEvalsClientFromEnv).toHaveBeenCalledWith(expect.any(ToolingLog), undefined);
     // Both experiments are read with no suite filter in direct mode.
-    expect(getExperimentScores).toHaveBeenCalledWith('exp-target', undefined);
-    expect(getExperimentScores).toHaveBeenCalledWith('exp-baseline', undefined);
+    expect(getExperimentScores).toHaveBeenCalledWith('exp-target', undefined, {
+      requireComplete: false,
+    });
+    expect(getExperimentScores).toHaveBeenCalledWith('exp-baseline', undefined, {
+      requireComplete: false,
+    });
 
     const markdown = printed();
     expect(markdown).toContain('exp-target');
@@ -209,7 +213,8 @@ describe('compareCmd', () => {
     );
     expect(getExperimentScores).toHaveBeenCalledWith(
       'bk-target::suite::model-x',
-      expect.objectContaining({ suiteId: 'suite' })
+      expect.objectContaining({ suiteId: 'suite' }),
+      { requireComplete: false }
     );
   });
 

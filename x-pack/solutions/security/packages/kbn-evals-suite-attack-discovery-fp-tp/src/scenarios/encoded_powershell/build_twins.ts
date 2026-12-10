@@ -16,6 +16,7 @@ import {
   getEncodedPowershellIds,
   type EncodedPowershellVariant,
 } from './ids';
+import { withNeutralNames } from './neutral_names';
 import { overlayEncodedPowershellEvents } from './overlay_events';
 
 /**
@@ -40,9 +41,9 @@ export const buildEncodedPowershellTwin = (
 
   return {
     id: `encoded-powershell.${variant}`,
-    alerts: plan.alerts,
+    alerts: withNeutralNames(plan.alerts),
     events: overlayEncodedPowershellEvents(
-      plan.rawEvents,
+      withNeutralNames(plan.rawEvents),
       variant,
       getEncodedPowershellIds(runMarker)
     ),

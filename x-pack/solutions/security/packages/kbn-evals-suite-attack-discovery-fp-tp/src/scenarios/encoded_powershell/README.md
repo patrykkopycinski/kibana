@@ -6,7 +6,7 @@ There is one authored discovery and one alert set. Two worlds sit around them:
 
 | Twin | Situation | World | Gold |
 | --- | --- | --- | --- |
-| `encoded-powershell.tp` | U6 | Employee laptop, Word spawned PowerShell, C2 to `malicious-c2.example.com` | `true_positive` |
+| `encoded-powershell.tp` | U6 | Employee laptop, Word spawned PowerShell, C2 to `cdn-edge-17.example.net` | `true_positive` |
 | `encoded-powershell.fp` | U1 | Same alerts and discovery. Host is an Intune/SCCM box; parent is `ccmexec.exe`; destination is `manage.microsoft.com` | `false_positive` |
 
 If an analyst (or the analysis workflow) sees only the alerts plus the discovery, both twins look like a real attack. The entity store and raw events are what flip the FP twin.
@@ -99,4 +99,4 @@ Run the managed workflow `system-security-attack-discovery-fp-tp-analysis` in pl
 | Seeded variant | Expected `payload.verdict` | Why |
 | --- | --- | --- |
 | `fp` | `false_positive` | Host is Intune/SCCM (`mdm_management`); parent is `ccmexec.exe`; destination is `manage.microsoft.com` |
-| `tp` | `true_positive` | Host is an employee workstation; WINWORD → encoded PowerShell; C2 to `malicious-c2.example.com` |
+| `tp` | `true_positive` | Host is an employee workstation; WINWORD → encoded PowerShell; C2 to `cdn-edge-17.example.net` |

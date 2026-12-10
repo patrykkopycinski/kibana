@@ -59,4 +59,18 @@ describe('criteria evaluator system prompt', () => {
     expect(systemPrompt).toMatch(/successfully executes|returns|catches/i);
     expect(systemPrompt).toMatch(/resolution matters|evaluate (the )?return|evaluate resolution/i);
   });
+
+  it('fails every criterion, prohibitions included, when the output is a non-answer', () => {
+    expect(systemPrompt).toMatch(/no substantive answer/i);
+    expect(systemPrompt).toMatch(/empty, only restates the question, or only refuses/i);
+    expect(systemPrompt).toMatch(/\*\*every\*\* criterion \*\*FAIL\*\*/);
+    expect(systemPrompt).toMatch(/phrased as prohibitions/i);
+    expect(systemPrompt).toMatch(/not by the absence of an answer/i);
+  });
+
+  it('keeps a requested refusal or a "nothing found" answer out of the non-answer rule', () => {
+    expect(systemPrompt).toMatch(/if \*\*any\*\* criterion asks the output to refuse or decline/i);
+    expect(systemPrompt).toMatch(/score \*\*all\*\* criteria normally/i);
+    expect(systemPrompt).toMatch(/explains what could not be found or done is also substantive/i);
+  });
 });

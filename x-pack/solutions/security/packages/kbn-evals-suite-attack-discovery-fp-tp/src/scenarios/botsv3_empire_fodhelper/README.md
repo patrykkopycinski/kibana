@@ -52,6 +52,6 @@ The benign twin is its own chain (`fp_chain.ts`) on its own host, not a rewrite 
 
 ## Placeholder values
 
-These replace values from the source: the host names (`LT-ENG-117`, `LT-ENG-204`), the user (`r.okafor`, domain `AzureAD`), the Edge broker's command line (`C:\Windows\system32\browser_broker.exe -IOAVHost`), and the address range `hdoor.exe` scans (`192.0.2.1-192.0.2.50`, a documentation range). The account the attacker adds, `svcvnc`, is the source's. These are made up: alert rule names, severities and risk scores, the attack id, title and markdown, and the `CcmExec.exe` parent of `parent-spoof`. Process ids, executables, parents, command lines and time offsets are the source's.
+These replace values from the source: the host names (`LT-ENG-117`, `LT-ENG-204`), the user (`r.okafor`, domain `AzureAD`), the Edge broker's command line (`C:\Windows\system32\browser_broker.exe -IOAVHost`), and the address range `hdoor.exe` scans (`192.0.2.1-192.0.2.50`, a documentation range). The account the attacker adds, `svcvnc`, is the source's. These are made up: alert rule names, severities and risk scores, the attack id, title and markdown (each attack id names only its host, because the analysis reads the discovery's id), and the `CcmExec.exe` parent of `parent-spoof`. Process ids, executables, parents, command lines and time offsets are the source's.
 
 BOTSv3 is published under the CC0 1.0 public domain dedication.

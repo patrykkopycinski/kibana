@@ -110,4 +110,12 @@ describe('botsv3-empire-fodhelper examples', () => {
       }
     }
   );
+
+  // The analysis reads the discovery's `_id`, which is the attack id.
+  it.each(BOTSV3_EXAMPLES.map(({ id }) => id))('gives %s an attack id that names no twin', (id) => {
+    const { attackId } = buildFpTpExampleWorld(id, 'run1');
+    for (const needle of ['botsv3', 'empire', 'fodhelper', 'update', 'service']) {
+      expect(attackId).not.toContain(needle);
+    }
+  });
 });

@@ -12,7 +12,7 @@ The workflow's `ai.agent` step runs `alertzero-thin-agent` with no tools and res
 
 ## Dataset
 
-The dataset is every example of every scenario registered in `src/scenarios/index.ts`. There are two scenarios.
+The dataset is every example of every scenario registered in `src/scenarios/index.ts`. There are three scenarios.
 
 `encoded-powershell` is authored: encoded PowerShell on a workstation vs. an Intune/SCCM box (see [its README](src/scenarios/encoded_powershell/README.md)):
 
@@ -29,6 +29,8 @@ The dataset is every example of every scenario registered in `src/scenarios/inde
 | `encoded-powershell.failed-missing-cited-alert` | U6 | The discovery cites an alert that is not seeded | `failed` |
 
 `mimicrat-clickfix` replays the MIMICRAT ClickFix chain from [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/mimicrat-custom-rat-mimics-c2-frameworks), ported from [#293023](https://github.com/elastic/kibana/pull/293023). Its 15 examples are two base worlds, the replay and a benign mimic, and variants of them, so together they reach every branch of the verdict rules. See [its README](src/scenarios/mimicrat_clickfix/README.md) for the table.
+
+`botsv3-empire-fodhelper` replays the user-context part of the PowerShell Empire intrusion in [BOTSv3](https://github.com/splunk/botsv3) from its Sysmon process events: an encoded stager under the Edge broker, a `fodhelper.exe` UAC bypass, a new local administrator, and the firewall turned off. Its benign twin is SYSTEM Windows Update maintenance from the same dataset. Its 11 examples are those two base worlds and variants of them. The replay has no network events, so its TP gold rests on the process parent. See [its README](src/scenarios/botsv3_empire_fodhelper/README.md) for the table.
 
 `fp-events-truncated` reaches `inconclusive` deterministically. The analysis reads at most 50 raw events, oldest first, so the FP twin's own events stay on the page and the model still sees a false positive; the extra hits mark the page truncated, and `block_truncated_clear` rewrites `false_positive` to `inconclusive`. It has no `checks`, because the verdict rules do not model truncation.
 
@@ -55,6 +57,7 @@ src/
     registry.test.ts      Invariants every scenario must hold
     encoded_powershell/   One authored scenario: ids, attack, entities, event overlays, gold, examples
     mimicrat_clickfix/    One replayed chain, its benign mimic, and their variants
+    botsv3_empire_fodhelper/  One replayed BOTSv3 chain, a replayed benign twin, and their variants
   worker_mode/            QA seeder for the AD Worker: plan, seeding, manifest
   workflow_task.ts        Runs the workflow and reads its output
   evaluators.ts

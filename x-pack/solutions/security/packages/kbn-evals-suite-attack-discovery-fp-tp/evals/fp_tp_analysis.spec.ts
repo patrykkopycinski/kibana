@@ -171,7 +171,8 @@ evaluate.describe('Attack Discovery FP/TP analysis', { tag: tags.stateful.classi
               name: 'security: attack-discovery-fp-tp-analysis',
               description:
                 'Runs the FP/TP analysis workflow against seeded U1-U6 worlds from an authored ' +
-                'encoded-PowerShell scenario and a replayed MIMICRAT ClickFix chain (true ' +
+                'encoded-PowerShell scenario, a replayed MIMICRAT ClickFix chain, and a replayed ' +
+                'BOTSv3 Empire chain with a benign twin from the same dataset (true ' +
                 'attacks, benign mimics, missing or conflicting evidence, single-fact ' +
                 'mutations, and both failure paths) and grades the execution outcome and ' +
                 'payload against the #19280 contract.',

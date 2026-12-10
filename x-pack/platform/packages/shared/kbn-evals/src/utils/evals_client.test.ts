@@ -449,12 +449,14 @@ describe('EvalsClient', () => {
 
     it('does not flag a read that returned every score, even at the cap', async () => {
       const kbnClient = createMockKbnClient();
-      const scores = Array.from({ length: 3 }, (_, i) => createScoreDocument(`example-${i}`));
+      const scores = Array.from({ length: MAX_SCORES_PER_QUERY }, (_, i) =>
+        createScoreDocument(`example-${i}`)
+      );
       kbnClient.request.mockResolvedValue(asKbnResponse({ scores, total: scores.length }));
       const client = new EvalsClient(kbnClient, createLog());
 
       await expect(client.getExperimentScoresWithTotal('experiment-123')).resolves.toMatchObject({
-        total: 3,
+        total: MAX_SCORES_PER_QUERY,
         capped: false,
       });
     });

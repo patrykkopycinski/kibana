@@ -17,6 +17,8 @@ import {
 } from '../../world';
 import { OTRF_C2_IP, OTRF_CHAIN } from './chain';
 import { MONITORING_HOST_PARENT, OTRF_FP_CHAIN } from './fp_chain';
+import { OTRF_SYSTEM_TP_CHAIN } from './system_tp_chain';
+import { OTRF_USER_FP_CHAIN, SCHEDULE_PARENT, SCHEDULE_PARENT_COMMAND_LINE } from './user_fp_chain';
 
 /** The Operations Manager management server the agent reports to, for `c2-to-management`. */
 export const MANAGEMENT_SERVER_DESTINATION: FpTpChainDestination = {
@@ -99,3 +101,40 @@ export const withManagementDestination = (world: FpTpWorld): FpTpWorld =>
  */
 export const fpWorld = (runMarker: string, role: FpTpEntityRoleKey = 'unknown'): FpTpWorld =>
   buildChainWorld(OTRF_FP_CHAIN, runMarker, { role });
+
+/**
+ * A true attack that runs as SYSTEM: the Service Control Manager starts the encoded stager
+ * through `cmd.exe`, and the stager calls back over plain HTTP to the numeric address. The
+ * host has no curated role, like the benign twin's.
+ */
+export const systemTpWorld = (runMarker: string): FpTpWorld =>
+  withPlainHttp(buildChainWorld(OTRF_SYSTEM_TP_CHAIN, runMarker, { role: 'unknown' }));
+
+/**
+ * The chain builder renders a parent's name, pid and executable only. `svchost.exe` hosts many
+ * services, so the Task Scheduler parent also carries the command line that names it.
+ */
+const withScheduleParentCommandLine = (world: FpTpWorld): FpTpWorld =>
+  updateEvents(
+    world,
+    ({ source }) => asRecord(asRecord(source.process).parent).pid === SCHEDULE_PARENT.pid,
+    (source) => {
+      const process = asRecord(source.process);
+      return {
+        ...source,
+        process: {
+          ...process,
+          parent: { ...asRecord(process.parent), command_line: SCHEDULE_PARENT_COMMAND_LINE },
+        },
+      };
+    }
+  );
+
+/**
+ * A false positive that runs in user context: the Task Scheduler starts the Office telemetry
+ * agent as the logged-on user, and it uploads to an Office endpoint. The host has no curated role.
+ */
+export const userFpWorld = (runMarker: string): FpTpWorld =>
+  withScheduleParentCommandLine(
+    buildChainWorld(OTRF_USER_FP_CHAIN, runMarker, { role: 'unknown' })
+  );

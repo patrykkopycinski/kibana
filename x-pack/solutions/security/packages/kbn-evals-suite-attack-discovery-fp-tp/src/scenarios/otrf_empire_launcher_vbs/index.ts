@@ -23,6 +23,8 @@ import {
 } from './chain';
 import { OTRF_EXAMPLES } from './examples';
 import { OTRF_FP_ATTACK_ID, OTRF_FP_CHAIN, OTRF_FP_HOST } from './fp_chain';
+import { OTRF_SYSTEM_TP_ATTACK_ID, OTRF_SYSTEM_TP_HOST } from './system_tp_chain';
+import { OTRF_USER_FP_ATTACK_ID, OTRF_USER_FP_HOST, OTRF_USER_FP_USER } from './user_fp_chain';
 import { fpWorld, tpWorld } from './worlds';
 
 const toTwin = (id: string, world: FpTpWorld, gold: FpTpGold): FpTpTwin => {
@@ -64,7 +66,18 @@ const buildFpTwin = (runMarker: string = FP_TP_TWIN_SEED_LABEL): FpTpTwin => {
 export const otrfEmpireLauncherVbsScenario: FpTpScenario = {
   key: OTRF_SCENARIO_KEY,
   sourceRef: OTRF_SOURCE_REF,
-  sharedNames: [OTRF_ATTACK_ID, OTRF_FP_ATTACK_ID, OTRF_HOST, OTRF_FP_HOST, OTRF_USER],
+  sharedNames: [
+    OTRF_ATTACK_ID,
+    OTRF_FP_ATTACK_ID,
+    OTRF_SYSTEM_TP_ATTACK_ID,
+    OTRF_USER_FP_ATTACK_ID,
+    OTRF_HOST,
+    OTRF_FP_HOST,
+    OTRF_SYSTEM_TP_HOST,
+    OTRF_USER_FP_HOST,
+    OTRF_USER,
+    OTRF_USER_FP_USER,
+  ],
   twins: { tp: buildTpTwin, 'fp-monitoring-agent': buildFpTwin },
   examples: OTRF_EXAMPLES,
 };

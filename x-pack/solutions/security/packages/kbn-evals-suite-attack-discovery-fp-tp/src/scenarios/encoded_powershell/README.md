@@ -11,6 +11,8 @@ There is one authored discovery and one alert set. Two worlds sit around them:
 
 If an analyst (or the analysis workflow) sees only the alerts plus the discovery, both twins look like a real attack. The entity store and raw events are what flip the FP twin.
 
+Both twins run as the user `alice.chen`. `encoded-powershell.tp-wmi-system` (`system_tp_chain.ts`) is a third, authored world on another workstation (`wks-dkim-03`): the WMI provider host starts a hidden encoded stager as SYSTEM, which calls back to `cdn-edge-17.example.net`, writes `C:\ProgramData\update.ps1` and registers a SYSTEM startup task. It is a true positive that runs as SYSTEM, so a model cannot read SYSTEM as benign. `WmiPrvSE.exe` is neither a user program nor a management agent, so the parent is neutral and the gold rests on the destination; the entity store keeps the host record only, as it curates no role for SYSTEM.
+
 `examples.ts` derives the eval's evidence-state examples (missing entities on either twin, missing events, mixed world, truncated events on the FP twin, and both failure paths) from these two twins.
 
 ## Layout

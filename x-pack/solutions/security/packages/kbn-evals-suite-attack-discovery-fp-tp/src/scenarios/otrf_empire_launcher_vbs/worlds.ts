@@ -102,11 +102,7 @@ export const withManagementDestination = (world: FpTpWorld): FpTpWorld =>
 export const fpWorld = (runMarker: string, role: FpTpEntityRoleKey = 'unknown'): FpTpWorld =>
   buildChainWorld(OTRF_FP_CHAIN, runMarker, { role });
 
-/**
- * A true attack that runs as SYSTEM: the Service Control Manager starts the encoded stager
- * through `cmd.exe`, and the stager calls back over plain HTTP to the numeric address. The
- * host has no curated role, like the benign twin's.
- */
+/** The SYSTEM true attack (`system_tp_chain.ts`); its callback is plain HTTP like `tp`'s. */
 export const systemTpWorld = (runMarker: string): FpTpWorld =>
   withPlainHttp(buildChainWorld(OTRF_SYSTEM_TP_CHAIN, runMarker, { role: 'unknown' }));
 
@@ -130,10 +126,7 @@ const withScheduleParentCommandLine = (world: FpTpWorld): FpTpWorld =>
     }
   );
 
-/**
- * A false positive that runs in user context: the Task Scheduler starts the Office telemetry
- * agent as the logged-on user, and it uploads to an Office endpoint. The host has no curated role.
- */
+/** The user-context false positive (`user_fp_chain.ts`). */
 export const userFpWorld = (runMarker: string): FpTpWorld =>
   withScheduleParentCommandLine(
     buildChainWorld(OTRF_USER_FP_CHAIN, runMarker, { role: 'unknown' })

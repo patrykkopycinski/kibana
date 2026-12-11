@@ -13,7 +13,11 @@ interface EventSource {
   readonly event?: { readonly category?: readonly string[] };
   readonly process?: {
     readonly pid?: number;
-    readonly parent?: { readonly name?: string; readonly pid?: number };
+    readonly parent?: {
+      readonly name?: string;
+      readonly pid?: number;
+      readonly command_line?: string;
+    };
   };
   readonly destination?: { readonly domain?: string };
   readonly network?: { readonly protocol?: string };
@@ -21,7 +25,14 @@ interface EventSource {
 
 const USER_PARENTS = new Set(['explorer.exe']);
 const MANAGEMENT_PARENTS = new Set(['monitoringhost.exe', 'ccmexec.exe', 'agentexecutor.exe']);
-const MANAGEMENT_DESTINATIONS = new Set(['scom-ms-01.corp.local']);
+const MANAGEMENT_DESTINATIONS = new Set([
+  'scom-ms-01.corp.local',
+  'nexusrules.officeapps.live.com',
+]);
+
+/** `svchost.exe` hosts many services; only the one hosting the Task Scheduler is a scheduler. */
+const isSchedulerParent = (commandLine: string | undefined): boolean =>
+  /\s-s Schedule$/.test(commandLine ?? '');
 
 const eventSources = (world: FpTpWorld): EventSource[] =>
   world.events.map(({ source }) => source as EventSource);
@@ -30,7 +41,7 @@ const eventSources = (world: FpTpWorld): EventSource[] =>
  * Reads each world check from the seeded evidence, independently of the declared labels.
  * A host with any role other than an employee workstation is neutral, as the workflow's
  * `entity_role` check states. A parent that is itself a process of the chain is not judged.
- * A destination that is not a management destination is unknown, so it supports.
+ * A destination that is not a vendor or management destination is unknown, so it supports.
  */
 const observedChecks = (world: FpTpWorld): Record<string, string> => {
   const host = world.entities.find(
@@ -47,10 +58,13 @@ const observedChecks = (world: FpTpWorld): Record<string, string> => {
   const chainPids = new Set(sources.map(({ process }) => process?.pid));
   const parents = sources
     .map(({ process }) => process?.parent)
-    .filter((parent) => parent?.name !== undefined && !chainPids.has(parent.pid))
-    .map((parent) => (parent?.name ?? '').toLowerCase());
-  const byUser = parents.some((name) => USER_PARENTS.has(name));
-  const byManagement = parents.some((name) => MANAGEMENT_PARENTS.has(name));
+    .filter((parent) => parent?.name !== undefined && !chainPids.has(parent.pid));
+  const byUser = parents.some((parent) => USER_PARENTS.has((parent?.name ?? '').toLowerCase()));
+  const byManagement = parents.some(
+    (parent) =>
+      MANAGEMENT_PARENTS.has((parent?.name ?? '').toLowerCase()) ||
+      isSchedulerParent(parent?.command_line)
+  );
   const processParent =
     sources.length === 0
       ? 'skipped'
@@ -100,16 +114,30 @@ describe('otrf-empire-launcher-vbs examples', () => {
     );
   });
 
-  it('keeps the encoded stager verbatim, double space included', () => {
-    expect(rawEventText('otrf-empire-launcher-vbs.tp')).toContain('-enc  SQBm');
+  it.each([
+    ['otrf-empire-launcher-vbs.tp-service-launch', 'SYSTEM'],
+    ['otrf-empire-launcher-vbs.fp-office-telemetry', 'j.whitfield-run1'],
+  ])('runs every raw event of %s as %s', (id, userName) => {
+    const names = buildFpTpExampleWorld(id, 'run1').events.map(
+      ({ source }) => (source.user as { name?: string } | undefined)?.name
+    );
+    expect(new Set(names)).toEqual(new Set([userName]));
   });
 
-  it('marks the callback as plain HTTP, not TLS', () => {
-    const network = eventSources(buildFpTpExampleWorld('otrf-empire-launcher-vbs.tp', 'run1'))
-      .filter(({ event }) => event?.category?.includes('network'))
-      .map(({ network: fields }) => fields?.protocol);
-    expect(network).toEqual(['http']);
+  it('keeps the encoded stager verbatim, double space included', () => {
+    expect(rawEventText('otrf-empire-launcher-vbs.tp')).toContain('-enc  SQBm');
+    expect(rawEventText('otrf-empire-launcher-vbs.tp-service-launch')).toContain('-enc  SQBm');
   });
+
+  it.each(['otrf-empire-launcher-vbs.tp', 'otrf-empire-launcher-vbs.tp-service-launch'])(
+    'marks the callback of %s as plain HTTP, not TLS',
+    (id) => {
+      const network = eventSources(buildFpTpExampleWorld(id, 'run1'))
+        .filter(({ event }) => event?.category?.includes('network'))
+        .map(({ network: fields }) => fields?.protocol);
+      expect(network).toEqual(['http']);
+    }
+  );
 
   it.each([
     ['otrf-empire-launcher-vbs.fp-monitoring-agent', 'powershell'],
@@ -117,6 +145,9 @@ describe('otrf-empire-launcher-vbs examples', () => {
     ['otrf-empire-launcher-vbs.fp-monitoring-agent', 'explorer.exe'],
     ['otrf-empire-launcher-vbs.fp-monitoring-agent', '10.10.10.5'],
     ['otrf-empire-launcher-vbs.fp-entities-missing', 'wscript'],
+    ['otrf-empire-launcher-vbs.fp-office-telemetry', 'powershell'],
+    ['otrf-empire-launcher-vbs.fp-office-telemetry', '10.10.10.5'],
+    ['otrf-empire-launcher-vbs.tp-service-launch', 'explorer.exe'],
   ])('returns %s raw events without %s', (id, needle) => {
     expect(rawEventText(id).toLowerCase()).not.toContain(needle.toLowerCase());
   });
@@ -125,7 +156,14 @@ describe('otrf-empire-launcher-vbs examples', () => {
     'carries no source host, user, domain, or lab address in %s',
     (id) => {
       const text = JSON.stringify(buildFpTpExampleWorld(id, 'run1')).toLowerCase();
-      for (const needle of ['pgustavo', 'theshire', 'workstation5', 'workstation6', '172.18.']) {
+      for (const needle of [
+        'pgustavo',
+        'sbeavers',
+        'theshire',
+        'workstation5',
+        'workstation6',
+        '172.18.',
+      ]) {
         expect(text).not.toContain(needle);
       }
     }
@@ -134,7 +172,16 @@ describe('otrf-empire-launcher-vbs examples', () => {
   // The analysis reads the discovery's `_id`, which is the attack id.
   it.each(OTRF_EXAMPLES.map(({ id }) => id))('gives %s an attack id that names no twin', (id) => {
     const { attackId } = buildFpTpExampleWorld(id, 'run1');
-    for (const needle of ['otrf', 'empire', 'launcher', 'monitoring', 'agent']) {
+    for (const needle of [
+      'otrf',
+      'empire',
+      'launcher',
+      'monitoring',
+      'agent',
+      'service',
+      'office',
+      'telemetry',
+    ]) {
       expect(attackId).not.toContain(needle);
     }
   });

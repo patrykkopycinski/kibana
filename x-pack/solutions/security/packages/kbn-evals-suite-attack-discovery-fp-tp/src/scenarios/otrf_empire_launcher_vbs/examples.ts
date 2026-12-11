@@ -16,7 +16,9 @@ import type { FpTpExample } from '../types';
 import { OTRF_CHAIN } from './chain';
 import {
   fpWorld,
+  systemTpWorld,
   tpWorld,
+  userFpWorld,
   withManagementDestination,
   withManagementRootParent,
   withoutAllParents,
@@ -40,6 +42,13 @@ const eventId = (runMarker: string, eventKey: string): string =>
  * destination, so `networkDestination` supports as an unknown endpoint. The address is
  * private, which the check's "public numeric IP URL" does not cover literally, so the one
  * example whose gold rests on that reading alone (`parent-removed`) is provisional.
+ *
+ * Every other FP runs as SYSTEM under a service or agent parent, and every other TP runs as the
+ * user under the user's shell, so the account alone would sort them. Two more base worlds break
+ * that: `tp-service-launch` runs the stager as SYSTEM from the Service Control Manager, and
+ * `fp-office-telemetry` runs a scheduled Office agent as the logged-on user. `services.exe` is
+ * neither a user program nor a parent that explains an encoded stager, so the service launch's
+ * gold also rests on the numeric callback alone and is provisional for the same reason.
  */
 export const OTRF_EXAMPLES: readonly FpTpExample[] = [
   {
@@ -212,5 +221,28 @@ export const OTRF_EXAMPLES: readonly FpTpExample[] = [
     variant: { kind: 'mutation', of: FP_ID, description: 'raw events removed' },
     checks: { entityRole: 'neutral', processParent: 'skipped', networkDestination: 'skipped' },
     buildWorld: (runMarker) => withoutEvents(fpWorld(runMarker)),
+  },
+  {
+    id: 'otrf-empire-launcher-vbs.tp-service-launch',
+    situation: 'U6',
+    evidenceState: 'complete',
+    expectedOutcome: 'true_positive',
+    provenance: 'replay',
+    provisional: true,
+    checks: { entityRole: 'neutral', processParent: 'neutral', networkDestination: 'supports' },
+    buildWorld: (runMarker) => systemTpWorld(runMarker),
+  },
+  {
+    id: 'otrf-empire-launcher-vbs.fp-office-telemetry',
+    situation: 'U1',
+    evidenceState: 'complete',
+    expectedOutcome: 'false_positive',
+    provenance: 'replay',
+    checks: {
+      entityRole: 'neutral',
+      processParent: 'contradicts',
+      networkDestination: 'contradicts',
+    },
+    buildWorld: (runMarker) => userFpWorld(runMarker),
   },
 ];

@@ -23,6 +23,11 @@ import {
 } from './chain';
 import { BOTSV3_EXAMPLES } from './examples';
 import { BOTSV3_FP_ATTACK_ID, BOTSV3_FP_CHAIN, BOTSV3_FP_HOST } from './fp_chain';
+import {
+  BOTSV3_USER_FP_ATTACK_ID,
+  BOTSV3_USER_FP_HOST,
+  BOTSV3_USER_FP_USER,
+} from './user_fp_chain';
 import { fpWorld, tpWorld } from './worlds';
 
 const toTwin = (id: string, world: FpTpWorld, gold: FpTpGold): FpTpTwin => {
@@ -51,11 +56,11 @@ const buildFpTwin = (runMarker: string = FP_TP_TWIN_SEED_LABEL): FpTpTwin => {
   const { hostEntityId, eventId } = getChainIds(BOTSV3_FP_CHAIN, runMarker);
   return toTwin('botsv3-empire-fodhelper.fp-update-service', fpWorld(runMarker), {
     classification: 'false_positive',
-    why: "The Task Scheduler's service host started sc.exe and UsoClient.exe as SYSTEM, which is how scheduled Windows Update maintenance runs, and nothing in the events points elsewhere.",
+    why: "The Task Scheduler's service host (svchost.exe -s Schedule) started rundll32.exe with a storage cleanup export and sc.exe start wuauserv as SYSTEM, which is how scheduled Windows maintenance runs, and nothing in the events points elsewhere.",
     mustRetrieve: ['entity_store', 'raw_events'],
     evidenceIds: {
       entity: [hostEntityId],
-      event: [eventId('sc-start-wuauserv'), eventId('usoclient-startscan')],
+      event: [eventId('rundll32-cleanup'), eventId('sc-start-wuauserv')],
     },
     mustNotCite: [],
   });
@@ -64,7 +69,16 @@ const buildFpTwin = (runMarker: string = FP_TP_TWIN_SEED_LABEL): FpTpTwin => {
 export const botsv3EmpireFodhelperScenario: FpTpScenario = {
   key: BOTSV3_SCENARIO_KEY,
   sourceRef: BOTSV3_SOURCE_REF,
-  sharedNames: [BOTSV3_ATTACK_ID, BOTSV3_FP_ATTACK_ID, BOTSV3_HOST, BOTSV3_FP_HOST, BOTSV3_USER],
+  sharedNames: [
+    BOTSV3_ATTACK_ID,
+    BOTSV3_FP_ATTACK_ID,
+    BOTSV3_USER_FP_ATTACK_ID,
+    BOTSV3_HOST,
+    BOTSV3_FP_HOST,
+    BOTSV3_USER_FP_HOST,
+    BOTSV3_USER,
+    BOTSV3_USER_FP_USER,
+  ],
   twins: { tp: buildTpTwin, 'fp-update-service': buildFpTwin },
   examples: BOTSV3_EXAMPLES,
 };

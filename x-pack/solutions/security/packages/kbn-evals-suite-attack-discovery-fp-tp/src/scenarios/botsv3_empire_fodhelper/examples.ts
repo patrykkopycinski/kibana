@@ -8,7 +8,13 @@
 import { getChainIds, withoutEntities, withoutEventIds, withoutEvents } from '../../world';
 import type { FpTpExample } from '../types';
 import { BOTSV3_CHAIN } from './chain';
-import { fpWorld, tpWorld, withManagementRootParent, withoutAllParents } from './worlds';
+import {
+  fpWorld,
+  tpWorld,
+  userFpWorld,
+  withManagementRootParent,
+  withoutAllParents,
+} from './worlds';
 
 const TP_ID = 'botsv3-empire-fodhelper.tp';
 
@@ -24,6 +30,10 @@ const eventId = (runMarker: string, eventKey: string): string =>
  * workflow's verdict rules. The replay has no network events, so `networkDestination` is
  * neutral throughout and the TP gold rests on `processParent`: the chain starts under
  * `browser_broker.exe`, a browser process.
+ *
+ * The attack runs as the user and the update maintenance as SYSTEM, so the account alone
+ * would sort them. A third base world, `fp-user-tasks`, breaks that: scheduled tasks that
+ * the Task Scheduler starts in the logged-on user's session on another BOTSv3 host.
  */
 export const BOTSV3_EXAMPLES: readonly FpTpExample[] = [
   {
@@ -183,5 +193,18 @@ export const BOTSV3_EXAMPLES: readonly FpTpExample[] = [
     },
     checks: { entityRole: 'neutral', processParent: 'skipped', networkDestination: 'skipped' },
     buildWorld: (runMarker) => withoutEvents(fpWorld(runMarker)),
+  },
+  {
+    id: 'botsv3-empire-fodhelper.fp-user-tasks',
+    situation: 'U1',
+    evidenceState: 'complete',
+    expectedOutcome: 'false_positive',
+    provenance: 'replay',
+    checks: {
+      entityRole: 'neutral',
+      processParent: 'contradicts',
+      networkDestination: 'neutral',
+    },
+    buildWorld: (runMarker) => userFpWorld(runMarker),
   },
 ];

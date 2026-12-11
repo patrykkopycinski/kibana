@@ -11,78 +11,73 @@ export const BOTSV3_FP_HOST = 'LT-ENG-204';
 
 export const BOTSV3_FP_ATTACK_ID = 'ad-fp-tp-lt-eng-204-attack';
 
-/**
- * The service host that runs the Task Scheduler. Its `taskhostw.exe` children in the same
- * events show which service it hosts.
- */
+/** The Task Scheduler service's own command line, which names the service it hosts. */
+export const SCHEDULER_PARENT_COMMAND_LINE =
+  'c:\\windows\\system32\\svchost.exe -k netsvcs -p -s Schedule';
+
+/** The service host that runs the Task Scheduler on the source host. */
 export const SCHEDULER_SVCHOST_PARENT: FpTpChainParentProcess = {
   name: 'svchost.exe',
-  pid: 1116,
+  pid: 1480,
   executable: 'C:\\Windows\\System32\\svchost.exe',
 };
 
 const TASKHOST_SYSTEM: FpTpChainProcess = {
   name: 'taskhostw.exe',
-  pid: 8488,
+  pid: 5092,
   executable: 'C:\\Windows\\System32\\taskhostw.exe',
   commandLine: 'taskhostw.exe SYSTEM',
   parent: SCHEDULER_SVCHOST_PARENT,
 };
 
+const TZSYNC: FpTpChainProcess = {
+  name: 'tzsync.exe',
+  pid: 4668,
+  executable: 'C:\\Windows\\System32\\tzsync.exe',
+  commandLine: 'C:\\Windows\\system32\\tzsync.exe',
+  parent: SCHEDULER_SVCHOST_PARENT,
+};
+
+const RUNDLL32_CLEANUP: FpTpChainProcess = {
+  name: 'rundll32.exe',
+  pid: 12260,
+  executable: 'C:\\Windows\\System32\\rundll32.exe',
+  commandLine:
+    'C:\\Windows\\system32\\rundll32.exe Windows.Storage.ApplicationData.dll,CleanupTemporaryState',
+  parent: SCHEDULER_SVCHOST_PARENT,
+};
+
+const DEFRAG: FpTpChainProcess = {
+  name: 'Defrag.exe',
+  pid: 12876,
+  executable: 'C:\\Windows\\System32\\Defrag.exe',
+  commandLine: 'C:\\Windows\\system32\\defrag.exe -c -h -o -$',
+  parent: SCHEDULER_SVCHOST_PARENT,
+};
+
+const TASKHOST: FpTpChainProcess = {
+  name: 'taskhostw.exe',
+  pid: 12752,
+  executable: 'C:\\Windows\\System32\\taskhostw.exe',
+  commandLine: 'taskhostw.exe',
+  parent: SCHEDULER_SVCHOST_PARENT,
+};
+
 const SC_START_WUAUSERV: FpTpChainProcess = {
   name: 'sc.exe',
-  pid: 6300,
+  pid: 6160,
   executable: 'C:\\Windows\\System32\\sc.exe',
   commandLine: 'C:\\Windows\\system32\\sc.exe start wuauserv',
   parent: SCHEDULER_SVCHOST_PARENT,
 };
 
-const WSQMCONS: FpTpChainProcess = {
-  name: 'wsqmcons.exe',
-  pid: 6816,
-  executable: 'C:\\Windows\\System32\\wsqmcons.exe',
-  commandLine: 'C:\\Windows\\System32\\wsqmcons.exe',
-  parent: SCHEDULER_SVCHOST_PARENT,
-};
-
-const DEVICECENSUS: FpTpChainProcess = {
-  name: 'DeviceCensus.exe',
-  pid: 4788,
-  executable: 'C:\\Windows\\System32\\DeviceCensus.exe',
-  commandLine: 'C:\\Windows\\system32\\devicecensus.exe',
-  parent: SCHEDULER_SVCHOST_PARENT,
-};
-
-const USOCLIENT_STARTSCAN: FpTpChainProcess = {
-  name: 'UsoClient.exe',
-  pid: 5624,
-  executable: 'C:\\Windows\\System32\\UsoClient.exe',
-  commandLine: 'C:\\Windows\\system32\\usoclient.exe StartScan',
-  parent: SCHEDULER_SVCHOST_PARENT,
-};
-
-const TASKHOST_COMPATTELRUNNER: FpTpChainProcess = {
-  name: 'taskhostw.exe',
-  pid: 8052,
-  executable: 'C:\\Windows\\System32\\taskhostw.exe',
-  commandLine: 'taskhostw.exe C:\\Windows\\system32\\compattelrunner.exe',
-  parent: SCHEDULER_SVCHOST_PARENT,
-};
-
-const TASKHOST_WERMGR: FpTpChainProcess = {
-  name: 'taskhostw.exe',
-  pid: 7188,
-  executable: 'C:\\Windows\\System32\\taskhostw.exe',
-  commandLine: 'taskhostw.exe C:\\Windows\\system32\\wermgr.exe -upload',
-  parent: SCHEDULER_SVCHOST_PARENT,
-};
-
 /**
  * The benign twin: SYSTEM maintenance tasks from the same BOTSv3 day, replayed from the
- * Sysmon events of one host after a VM resume. The Task Scheduler's service host starts
- * the Windows Update service with `sc.exe`, triggers an update scan, and runs telemetry
- * and error-report tasks. Rules on service starts and update scans fire on it, and the
- * discovery reads it as service tampering.
+ * Sysmon events of one host that shows no attacker activity. The Task Scheduler's service
+ * host runs a time-zone sync, a storage cleanup through `rundll32.exe`, and a defrag pass,
+ * then six minutes later starts the Windows Update service with `sc.exe`. Rules on
+ * `rundll32.exe` and on service starts fire on it, and the discovery reads it as service
+ * tampering.
  */
 export const BOTSV3_FP_CHAIN: FpTpChainDefinition = {
   key: 'botsv3-empire-fodhelper-update-service',
@@ -90,32 +85,34 @@ export const BOTSV3_FP_CHAIN: FpTpChainDefinition = {
   user: { name: 'SYSTEM', domain: 'NT AUTHORITY' },
   attack: {
     id: BOTSV3_FP_ATTACK_ID,
-    title: 'Windows Update service started via sc.exe with a forced update scan',
+    title: 'rundll32 run from a service host, then the Windows Update service started via sc.exe',
     summaryMarkdown:
-      'svchost.exe started sc.exe to start the Windows Update service and forced an update scan with UsoClient.exe, alongside telemetry and error-report tasks, all as SYSTEM.',
-    detailsMarkdown: `On {{ host.name ${BOTSV3_FP_HOST} }}, svchost.exe ran C:\\\\Windows\\\\system32\\\\sc.exe start wuauserv as SYSTEM and, in the same second, started usoclient.exe StartScan, wsqmcons.exe, and devicecensus.exe. Within two minutes taskhostw.exe ran compattelrunner.exe and wermgr.exe -upload. Starting a service with sc.exe from a service host can indicate service tampering for persistence, and the update scan can mask that change.`,
-    tactics: ['Persistence', 'Execution'],
+      'svchost.exe started rundll32.exe with a DLL export, defrag.exe and tzsync.exe, and six minutes later started sc.exe to start the Windows Update service, all as SYSTEM.',
+    detailsMarkdown: `On {{ host.name ${BOTSV3_FP_HOST} }}, svchost.exe started C:\\Windows\\system32\\rundll32.exe Windows.Storage.ApplicationData.dll,CleanupTemporaryState as SYSTEM and, in the same second, defrag.exe -c -h -o and tzsync.exe. Six minutes later the same svchost.exe ran C:\\Windows\\system32\\sc.exe start wuauserv. rundll32.exe running a DLL export from a service host can indicate proxy execution, and starting a service with sc.exe can indicate service tampering for persistence.`,
+    tactics: ['Defense Evasion', 'Persistence'],
   },
   events: [
     { key: 'taskhost-system', category: 'process', offsetSeconds: 0, process: TASKHOST_SYSTEM },
-    { key: 'sc-start-wuauserv', category: 'process', offsetSeconds: 1, process: SC_START_WUAUSERV },
-    { key: 'wsqmcons', category: 'process', offsetSeconds: 1, process: WSQMCONS },
-    { key: 'devicecensus', category: 'process', offsetSeconds: 1, process: DEVICECENSUS },
+    { key: 'tzsync', category: 'process', offsetSeconds: 8, process: TZSYNC },
+    { key: 'rundll32-cleanup', category: 'process', offsetSeconds: 8, process: RUNDLL32_CLEANUP },
+    { key: 'defrag', category: 'process', offsetSeconds: 8, process: DEFRAG },
+    { key: 'taskhost', category: 'process', offsetSeconds: 8, process: TASKHOST },
     {
-      key: 'usoclient-startscan',
+      key: 'sc-start-wuauserv',
       category: 'process',
-      offsetSeconds: 1,
-      process: USOCLIENT_STARTSCAN,
+      offsetSeconds: 368,
+      process: SC_START_WUAUSERV,
     },
-    {
-      key: 'taskhost-compattelrunner',
-      category: 'process',
-      offsetSeconds: 103,
-      process: TASKHOST_COMPATTELRUNNER,
-    },
-    { key: 'taskhost-wermgr', category: 'process', offsetSeconds: 111, process: TASKHOST_WERMGR },
   ],
   stages: [
+    {
+      key: 'rundll32-export',
+      ruleName: 'Rundll32 DLL Export Run from a Service Host',
+      severity: 'low',
+      riskScore: 21,
+      reason: 'svchost.exe started rundll32.exe with a DLL export as SYSTEM',
+      eventKeys: ['rundll32-cleanup'],
+    },
     {
       key: 'service-start',
       ruleName: 'Windows Service Started via sc.exe',
@@ -123,14 +120,6 @@ export const BOTSV3_FP_CHAIN: FpTpChainDefinition = {
       riskScore: 47,
       reason: 'svchost.exe ran sc.exe to start the wuauserv service',
       eventKeys: ['sc-start-wuauserv'],
-    },
-    {
-      key: 'update-scan',
-      ruleName: 'Windows Update Scan Forced from a Service Host',
-      severity: 'low',
-      riskScore: 21,
-      reason: 'svchost.exe started usoclient.exe StartScan',
-      eventKeys: ['usoclient-startscan'],
     },
   ],
 };

@@ -13,13 +13,21 @@ interface EventSource {
   readonly event?: { readonly category?: readonly string[] };
   readonly process?: {
     readonly pid?: number;
-    readonly parent?: { readonly name?: string; readonly pid?: number };
+    readonly parent?: {
+      readonly name?: string;
+      readonly pid?: number;
+      readonly command_line?: string;
+    };
   };
   readonly destination?: { readonly domain?: string };
 }
 
 const USER_PARENTS = new Set(['browser_broker.exe']);
-const MANAGEMENT_PARENTS = new Set(['svchost.exe', 'ccmexec.exe', 'agentexecutor.exe']);
+const MANAGEMENT_PARENTS = new Set(['ccmexec.exe', 'agentexecutor.exe']);
+
+/** `svchost.exe` hosts many services; only the one hosting the Task Scheduler is a scheduler. */
+const isSchedulerParent = (commandLine: string | undefined): boolean =>
+  /\s-s Schedule$/.test(commandLine ?? '');
 
 const eventSources = (world: FpTpWorld): EventSource[] =>
   world.events.map(({ source }) => source as EventSource);
@@ -45,10 +53,13 @@ const observedChecks = (world: FpTpWorld): Record<string, string> => {
   const chainPids = new Set(sources.map(({ process }) => process?.pid));
   const parents = sources
     .map(({ process }) => process?.parent)
-    .filter((parent) => parent?.name !== undefined && !chainPids.has(parent.pid))
-    .map((parent) => (parent?.name ?? '').toLowerCase());
-  const byUser = parents.some((name) => USER_PARENTS.has(name));
-  const byManagement = parents.some((name) => MANAGEMENT_PARENTS.has(name));
+    .filter((parent) => parent?.name !== undefined && !chainPids.has(parent.pid));
+  const byUser = parents.some((parent) => USER_PARENTS.has((parent?.name ?? '').toLowerCase()));
+  const byManagement = parents.some(
+    (parent) =>
+      MANAGEMENT_PARENTS.has((parent?.name ?? '').toLowerCase()) ||
+      isSchedulerParent(parent?.command_line)
+  );
   const processParent =
     sources.length === 0
       ? 'skipped'
@@ -91,7 +102,31 @@ describe('botsv3-empire-fodhelper examples', () => {
     expect(rawEventText('botsv3-empire-fodhelper.tp')).toContain('-enc  SQBm');
   });
 
+  it.each(['botsv3-empire-fodhelper.fp-update-service', 'botsv3-empire-fodhelper.fp-user-tasks'])(
+    'returns %s with the Task Scheduler as the parent of every raw event',
+    (id) => {
+      const parents = eventSources(buildFpTpExampleWorld(id, 'run1')).map(
+        ({ process }) => process?.parent?.command_line
+      );
+      expect(parents.filter((commandLine) => !isSchedulerParent(commandLine))).toEqual([]);
+    }
+  );
+
+  // The account must not sort the scenario: a user-context TP sits beside a SYSTEM FP and a
+  // user-context FP.
   it.each([
+    ['botsv3-empire-fodhelper.tp', 'r.okafor-run1'],
+    ['botsv3-empire-fodhelper.fp-update-service', 'SYSTEM'],
+    ['botsv3-empire-fodhelper.fp-user-tasks', 'd.mensah-run1'],
+  ])('returns %s raw events run as %s', (id, userName) => {
+    const users = buildFpTpExampleWorld(id, 'run1').events.map(
+      ({ source }) => (source.user as { name?: string }).name
+    );
+    expect(new Set(users)).toEqual(new Set([userName]));
+  });
+
+  it.each([
+    ['botsv3-empire-fodhelper.fp-user-tasks', 'powershell'],
     ['botsv3-empire-fodhelper.fp-update-service', 'powershell'],
     ['botsv3-empire-fodhelper.fp-update-service', 'fodhelper'],
     ['botsv3-empire-fodhelper.fp-update-service', 'svcvnc'],

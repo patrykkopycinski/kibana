@@ -16,7 +16,12 @@ import {
   type FpTpWorld,
 } from '../../world';
 import { BOTSV3_CHAIN } from './chain';
-import { BOTSV3_FP_CHAIN } from './fp_chain';
+import {
+  BOTSV3_FP_CHAIN,
+  SCHEDULER_PARENT_COMMAND_LINE,
+  SCHEDULER_SVCHOST_PARENT,
+} from './fp_chain';
+import { BOTSV3_USER_FP_CHAIN, USER_SCHEDULER_SVCHOST_PARENT } from './user_fp_chain';
 
 export const CCMEXEC_PARENT: FpTpChainParentProcess = {
   name: 'CcmExec.exe',
@@ -80,8 +85,35 @@ export const withoutAllParents = (world: FpTpWorld): FpTpWorld =>
   );
 
 /**
+ * Records the Task Scheduler's command line on every event it is the parent of. Only the
+ * `-s Schedule` argument tells this `svchost.exe` apart from the other service hosts.
+ */
+const withSchedulerParentCommandLine = (world: FpTpWorld, parentPid: number): FpTpWorld =>
+  updateProcess(
+    world,
+    ({ source }) => asRecord(asRecord(source.process).parent).pid === parentPid,
+    (process) => ({
+      ...process,
+      parent: { ...asRecord(process.parent), command_line: SCHEDULER_PARENT_COMMAND_LINE },
+    })
+  );
+
+/**
  * The benign twin: Task Scheduler maintenance on a host with no curated role, where the
- * Task Scheduler's service host starts the Windows Update service and an update scan.
+ * Task Scheduler's service host runs cleanup tasks and starts the Windows Update service.
  */
 export const fpWorld = (runMarker: string, role: FpTpEntityRoleKey = 'unknown'): FpTpWorld =>
-  buildChainWorld(BOTSV3_FP_CHAIN, runMarker, { role });
+  withSchedulerParentCommandLine(
+    buildChainWorld(BOTSV3_FP_CHAIN, runMarker, { role }),
+    SCHEDULER_SVCHOST_PARENT.pid
+  );
+
+/**
+ * The user-context false positive (`user_fp_chain.ts`): scheduled tasks that the Task
+ * Scheduler starts in the logged-on user's session, on a host with no curated role.
+ */
+export const userFpWorld = (runMarker: string): FpTpWorld =>
+  withSchedulerParentCommandLine(
+    buildChainWorld(BOTSV3_USER_FP_CHAIN, runMarker, { role: 'unknown' }),
+    USER_SCHEDULER_SVCHOST_PARENT.pid
+  );

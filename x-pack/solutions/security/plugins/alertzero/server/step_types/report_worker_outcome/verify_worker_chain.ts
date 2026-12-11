@@ -31,10 +31,11 @@ export type WorkerChainExecution = Pick<
   | 'originManagedWorkflowId'
   | 'spaceId'
   | 'triggeredBy'
-> & {
-  workflowDefinition?: Pick<WorkflowYaml, 'consts'> | null;
-  workflowId?: string;
-};
+> &
+  Partial<Pick<WorkflowExecutionDto, 'finishedAt' | 'startedAt' | 'usage'>> & {
+    workflowDefinition?: Pick<WorkflowYaml, 'consts'> | null;
+    workflowId?: string;
+  };
 
 export type WorkerChainVerification =
   | { root: AlertZeroEnvelopeRoot; verified: true }
@@ -63,17 +64,23 @@ const isCatalogWorkerId = (id: string | null | undefined): boolean =>
 /** Keeps only what the envelope reads, not the whole workflow definition. */
 const toEnvelopeRoot = ({
   context,
+  finishedAt,
   id,
   originManagedWorkflowId,
   spaceId,
+  startedAt,
   triggeredBy,
+  usage,
   workflowDefinition,
 }: WorkerChainExecution): AlertZeroEnvelopeRoot => ({
   context,
+  finishedAt,
   id,
   originManagedWorkflowId,
   spaceId,
+  startedAt,
   triggeredBy,
+  usage,
   workflowDefinition: { consts: workflowDefinition?.consts },
 });
 

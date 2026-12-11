@@ -47,6 +47,41 @@ describe('buildAlertZeroEnvelope', () => {
     });
   });
 
+  it('adds the root execution start, end and token usage when it persisted them', () => {
+    expect(
+      build({
+        ...defaultRoot,
+        finishedAt: '2026-12-08T10:05:00.000Z',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        usage: { cachedTokens: 40, inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      })
+    ).toMatchObject({
+      cached_tokens: 40,
+      ended_at: '2026-12-08T10:05:00.000Z',
+      input_tokens: 100,
+      output_tokens: 20,
+      started_at: '2026-12-08T10:00:00.000Z',
+      total_tokens: 120,
+    });
+  });
+
+  it('leaves the time and token fields out when the root has none', () => {
+    const envelope = build({ ...defaultRoot, usage: undefined });
+    expect(Object.keys(envelope)).not.toEqual(
+      expect.arrayContaining(['started_at', 'ended_at', 'input_tokens', 'total_tokens'])
+    );
+    expect(envelope).not.toHaveProperty('cached_tokens');
+  });
+
+  it('omits cached_tokens when usage does not report them', () => {
+    const envelope = build({
+      ...defaultRoot,
+      usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+    });
+    expect(envelope).toMatchObject({ input_tokens: 1, output_tokens: 2, total_tokens: 3 });
+    expect(envelope).not.toHaveProperty('cached_tokens');
+  });
+
   it.each<{
     expected: AlertZeroEnvelope[keyof AlertZeroEnvelope];
     field: keyof AlertZeroEnvelope;

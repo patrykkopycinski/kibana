@@ -6,6 +6,8 @@
  */
 
 import {
+  buildChainWorld,
+  getChainIds,
   twinToWorld,
   withEntitiesFrom,
   withMissingCitedAlert,
@@ -17,6 +19,7 @@ import {
 } from '../../world';
 import type { FpTpExample } from '../types';
 import { buildEncodedPowershellTwin } from './build_twins';
+import { ENCODED_POWERSHELL_SYSTEM_TP_CHAIN } from './system_tp_chain';
 
 const tp = (runMarker: string): FpTpWorld =>
   twinToWorld(buildEncodedPowershellTwin('tp', runMarker));
@@ -24,10 +27,28 @@ const fp = (runMarker: string): FpTpWorld =>
   twinToWorld(buildEncodedPowershellTwin('fp', runMarker));
 
 /**
+ * The SYSTEM attack on an ordinary workstation. The entity store curates people, not the
+ * built-in SYSTEM account, so the world keeps only the host record.
+ */
+const systemTp = (runMarker: string): FpTpWorld => {
+  const world = buildChainWorld(ENCODED_POWERSHELL_SYSTEM_TP_CHAIN, runMarker, {
+    role: 'employee_workstation',
+  });
+  const { userEntityId } = getChainIds(ENCODED_POWERSHELL_SYSTEM_TP_CHAIN, runMarker);
+  return { ...world, entities: world.entities.filter(({ id }) => id !== userEntityId) };
+};
+
+/**
  * The fp twin is U1 (an MDM script that looks like the attack); the tp twin is U6
  * (the attack is real). The remaining examples degrade a twin's evidence. Raw
  * events can still carry a true positive without the entity store, but missing
  * evidence never clears an alert, and entity role alone never escalates one.
+ *
+ * Both twins run as the user, so the account alone does not sort them, but most SYSTEM
+ * worlds in the suite are false positives. `tp-wmi-system` adds a SYSTEM attack on another
+ * workstation: the WMI provider host starts the encoded stager, which calls back to the
+ * same unknown domain as `tp`. `WmiPrvSE.exe` explains no encoded stager and is no user
+ * program, so the parent is neutral and the gold rests on the destination.
  */
 export const ENCODED_POWERSHELL_EXAMPLES: readonly FpTpExample[] = [
   {
@@ -123,5 +144,14 @@ export const ENCODED_POWERSHELL_EXAMPLES: readonly FpTpExample[] = [
     expectedOutcome: 'failed',
     provenance: 'authored',
     buildWorld: (runMarker) => withMissingCitedAlert(tp(runMarker)),
+  },
+  {
+    id: 'encoded-powershell.tp-wmi-system',
+    situation: 'U6',
+    evidenceState: 'complete',
+    expectedOutcome: 'true_positive',
+    provenance: 'authored',
+    checks: { entityRole: 'supports', processParent: 'neutral', networkDestination: 'supports' },
+    buildWorld: (runMarker) => systemTp(runMarker),
   },
 ];

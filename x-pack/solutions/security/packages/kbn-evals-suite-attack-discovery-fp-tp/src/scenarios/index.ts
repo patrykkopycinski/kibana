@@ -6,14 +6,18 @@
  */
 
 import { toRunMarker, uniquify, type FpTpWorld } from '../world';
+import { botsv3EmpireFodhelperScenario } from './botsv3_empire_fodhelper';
 import { encodedPowershellScenario } from './encoded_powershell';
 import { mimicratClickfixScenario } from './mimicrat_clickfix';
+import { otrfEmpireLauncherVbsScenario } from './otrf_empire_launcher_vbs';
 import type { FpTpRegisteredExample, FpTpScenario } from './types';
 
 /** Every scenario the eval runs. Add a scenario here to add its examples to the dataset. */
 export const FP_TP_SCENARIOS: readonly FpTpScenario[] = [
   encodedPowershellScenario,
   mimicratClickfixScenario,
+  botsv3EmpireFodhelperScenario,
+  otrfEmpireLauncherVbsScenario,
 ];
 
 export const FP_TP_EXAMPLES: readonly FpTpRegisteredExample[] = FP_TP_SCENARIOS.flatMap(

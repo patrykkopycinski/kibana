@@ -118,6 +118,63 @@ describe('ensureFpTpSeedPrerequisites', () => {
     );
   });
 
+  describe('when the Entity Store is not installed', () => {
+    const installPath = '/api/security/entity_store/install';
+
+    // Statuses are returned in order, one per status call; the last one repeats.
+    const createKbnRequest = (installCodes: number[], statuses: string[]) => {
+      const codes = [...installCodes];
+      const queue = [...statuses];
+      return jest.fn(async ({ path }: { path: string }) => {
+        if (path === installPath) {
+          const statusCode = codes.shift() ?? 201;
+          return { statusCode, body: statusCode >= 400 ? { message: 'install failed' } : {} };
+        }
+        if (path.endsWith('/status')) {
+          const status = queue.length > 1 ? queue.shift() : queue[0];
+          return { statusCode: 200, body: { status } };
+        }
+        return { statusCode: 200, body: {} };
+      });
+    };
+
+    const installCalls = (kbnRequest: jest.Mock) =>
+      kbnRequest.mock.calls.filter(([{ path }]) => path === installPath).length;
+
+    it('returns without a second install when a 500 install is still coming up', async () => {
+      const kbnRequest = createKbnRequest([500], ['not_installed', 'installing', 'running']);
+
+      await ensureFpTpSeedPrerequisites(kbnRequest);
+
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+
+    it('returns after retrying an install that failed with 500', async () => {
+      const kbnRequest = createKbnRequest([500, 201], ['not_installed', 'not_installed', 'running']);
+
+      await ensureFpTpSeedPrerequisites(kbnRequest);
+
+      expect(installCalls(kbnRequest)).toBe(2);
+    });
+
+    it('throws when the retried install fails too', async () => {
+      const kbnRequest = createKbnRequest([500, 503], ['not_installed']);
+
+      await expect(ensureFpTpSeedPrerequisites(kbnRequest)).rejects.toThrow(
+        'Entity Store is not installed (503): install failed'
+      );
+    });
+
+    it('throws without a retry when the install is rejected with 4xx', async () => {
+      const kbnRequest = createKbnRequest([403], ['not_installed']);
+
+      await expect(ensureFpTpSeedPrerequisites(kbnRequest)).rejects.toThrow(
+        'Entity Store is not installed (403): install failed'
+      );
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+  });
+
   describe('the returned restore function', () => {
     const startCall = expect.objectContaining({
       method: 'PUT',

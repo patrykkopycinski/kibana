@@ -175,6 +175,45 @@ const readEntityStoreStatus = async (
   return (status.body as { status?: string } | undefined)?.status;
 };
 
+const requestEntityStoreInstall = (kbnRequest: FpTpLiveKbnRequest) =>
+  kbnRequest({
+    method: 'POST',
+    path: '/api/security/entity_store/install',
+    version: ENTITY_API_VERSION,
+    body: {},
+  });
+
+/**
+ * The first install on a freshly booted stack can return 500 while the stack is still
+ * warming up, even though the install goes on and the store comes up. On a 5xx, check the
+ * status once and retry the install once before giving up.
+ */
+const installEntityStore = async (kbnRequest: FpTpLiveKbnRequest): Promise<void> => {
+  const first = await requestEntityStoreInstall(kbnRequest);
+  if (first.statusCode < 400) {
+    return;
+  }
+
+  let failed = first;
+  if (first.statusCode >= 500) {
+    await sleep(ENTITY_STORE_POLL_INTERVAL_MS);
+    const status = await readEntityStoreStatus(kbnRequest);
+    if (status === 'installing' || status === 'running' || status === 'stopped') {
+      return;
+    }
+    failed = await requestEntityStoreInstall(kbnRequest);
+    if (failed.statusCode < 400) {
+      return;
+    }
+  }
+
+  throw new Error(
+    `Entity Store is not installed (${failed.statusCode}): ${kbnErrorMessage(
+      failed.body
+    )}. Enable Entity Store v2, then retry.`
+  );
+};
+
 /** Installs the Entity Store if needed and returns its status from before this call. */
 const waitForEntityStoreInstalled = async (
   kbnRequest: FpTpLiveKbnRequest
@@ -185,19 +224,7 @@ const waitForEntityStoreInstalled = async (
   }
 
   if (initial !== 'installing') {
-    const install = await kbnRequest({
-      method: 'POST',
-      path: '/api/security/entity_store/install',
-      version: ENTITY_API_VERSION,
-      body: {},
-    });
-    if (install.statusCode >= 400) {
-      throw new Error(
-        `Entity Store is not installed (${install.statusCode}): ${kbnErrorMessage(
-          install.body
-        )}. Enable Entity Store v2, then retry.`
-      );
-    }
+    await installEntityStore(kbnRequest);
   }
 
   const deadline = Date.now() + ENTITY_STORE_READY_TIMEOUT_MS;

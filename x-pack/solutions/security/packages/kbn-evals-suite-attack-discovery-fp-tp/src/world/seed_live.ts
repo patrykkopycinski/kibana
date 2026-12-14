@@ -74,6 +74,8 @@ const DETECTION_ENGINE_API_VERSION = '2023-10-31';
 const ENTITY_STORE_READY_TIMEOUT_MS = 120_000;
 const ENTITY_STORE_POLL_INTERVAL_MS = 2_000;
 const ENTITY_STORE_INSTALL_SETTLE_READS = 5;
+// Seed writes wait for a refresh; on a busy stack that can outlast the client's 30s default.
+const SEED_WRITE_OPTIONS = { requestTimeout: 120_000 } as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -547,22 +549,31 @@ export const seedFixture = async ({
     if (plan.alertOperations.length > 0) {
       assertBulkOk(
         'alerts',
-        await esClient.bulk({ refresh: 'wait_for', operations: plan.alertOperations })
+        await esClient.bulk(
+          { refresh: 'wait_for', operations: plan.alertOperations },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
     if (plan.eventOperations.length > 0) {
       assertBulkOk(
         'events',
-        await esClient.bulk({ refresh: 'wait_for', operations: plan.eventOperations })
+        await esClient.bulk(
+          { refresh: 'wait_for', operations: plan.eventOperations },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
     if (plan.attackDocument) {
-      await esClient.index({
-        index: plan.attackIndex,
-        id: plan.attackId,
-        document: plan.attackDocument,
-        refresh: 'wait_for',
-      });
+      await esClient.index(
+        {
+          index: plan.attackIndex,
+          id: plan.attackId,
+          document: plan.attackDocument,
+          refresh: 'wait_for',
+        },
+        SEED_WRITE_OPTIONS
+      );
     }
     for (const entity of plan.entities) {
       await createEntity(kbnRequest, entity);
@@ -1116,17 +1127,23 @@ export const seedTwinLiveServerless = async ({
     // real date and event.ingested reflects ingest time.
     assertBulkOk(
       'alerts',
-      await esClient.bulk({ refresh: 'wait_for', operations: plan.alertOperations })
+      await esClient.bulk(
+          { refresh: 'wait_for', operations: plan.alertOperations },
+          SEED_WRITE_OPTIONS
+        )
     );
     if (plan.eventOperations.length > 0) {
       await ensureFpTpRawEventStore(esClient, rawEventIndexNames(plan.serverlessEvents));
       assertBulkOk(
         'events',
-        await esClient.bulk({
-          refresh: 'wait_for',
-          operations: plan.eventOperations,
-          pipeline: FP_TP_RAW_EVENT_INGEST_PIPELINE,
-        })
+        await esClient.bulk(
+          {
+            refresh: 'wait_for',
+            operations: plan.eventOperations,
+            pipeline: FP_TP_RAW_EVENT_INGEST_PIPELINE,
+          },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
 

@@ -313,6 +313,16 @@ describe('seedFixture', () => {
     ]);
   });
 
+  it('returns after giving every refresh-waiting seed write a 120s request timeout', async () => {
+    await seedFixture({ esClient: esClient as unknown as EsClient, kbnRequest, world });
+
+    const writeOptions = [...esClient.bulk.mock.calls, ...esClient.index.mock.calls].map(
+      ([, options]) => options
+    );
+    expect(writeOptions.length).toBeGreaterThan(0);
+    expect(writeOptions).toEqual(writeOptions.map(() => ({ requestTimeout: 120_000 })));
+  });
+
   it('returns the seeded world with timestamps shifted to the seed time', async () => {
     const now = new Date('2026-09-24T10:00:00.000Z');
     const { seededWorld } = await seedFixture({

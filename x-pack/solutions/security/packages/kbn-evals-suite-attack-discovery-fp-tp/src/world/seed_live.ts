@@ -73,6 +73,7 @@ const ENTITY_API_VERSION = '2023-10-31';
 const DETECTION_ENGINE_API_VERSION = '2023-10-31';
 const ENTITY_STORE_READY_TIMEOUT_MS = 120_000;
 const ENTITY_STORE_POLL_INTERVAL_MS = 2_000;
+const ENTITY_STORE_INSTALL_SETTLE_READS = 5;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -175,6 +176,17 @@ const readEntityStoreStatus = async (
   return (status.body as { status?: string } | undefined)?.status;
 };
 
+const waitForInstallAfterError = async (kbnRequest: FpTpLiveKbnRequest): Promise<boolean> => {
+  for (let read = 0; read < ENTITY_STORE_INSTALL_SETTLE_READS; read++) {
+    await sleep(ENTITY_STORE_POLL_INTERVAL_MS);
+    const status = await readEntityStoreStatus(kbnRequest);
+    if (status === 'installing' || status === 'running' || status === 'stopped') {
+      return true;
+    }
+  }
+  return false;
+};
+
 const requestEntityStoreInstall = (kbnRequest: FpTpLiveKbnRequest) =>
   kbnRequest({
     method: 'POST',
@@ -185,8 +197,8 @@ const requestEntityStoreInstall = (kbnRequest: FpTpLiveKbnRequest) =>
 
 /**
  * The first install on a freshly booted stack can return 500 while the stack is still
- * warming up, even though the install goes on and the store comes up. On a 5xx, check the
- * status once and retry the install once before giving up.
+ * warming up, even though the install goes on and the store comes up. On a 5xx, poll the
+ * status for a few seconds and retry the install once only if it never shows up.
  */
 const installEntityStore = async (kbnRequest: FpTpLiveKbnRequest): Promise<void> => {
   const first = await requestEntityStoreInstall(kbnRequest);
@@ -196,9 +208,7 @@ const installEntityStore = async (kbnRequest: FpTpLiveKbnRequest): Promise<void>
 
   let failed = first;
   if (first.statusCode >= 500) {
-    await sleep(ENTITY_STORE_POLL_INTERVAL_MS);
-    const status = await readEntityStoreStatus(kbnRequest);
-    if (status === 'installing' || status === 'running' || status === 'stopped') {
+    if (await waitForInstallAfterError(kbnRequest)) {
       return;
     }
     failed = await requestEntityStoreInstall(kbnRequest);

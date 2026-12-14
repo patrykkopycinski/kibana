@@ -10,7 +10,7 @@ import { ModelRefusalError } from '@kbn/langchain/server';
 import { loggerMock } from '@kbn/logging-mocks';
 
 import type { AttackDiscoveryGraphState } from '../../../../../types';
-import { getModelRefusalErrorMessage, handleModelRefusal } from '.';
+import { getModelRefusalErrorMessage, handleModelRefusal, MODEL_REFUSAL_RETRY_MARKER } from '.';
 
 const refusalError = new ModelRefusalError({
   connectorId: '.anthropic-claude-5.5-opus-chat_completion',
@@ -23,8 +23,18 @@ const state = {
   errors: ['earlier error'],
   generationAttempts: 2,
   insights: null,
+  maxGenerationAttempts: 10,
   unrefinedResults: [{ title: 'unrefined' }] as AttackDiscovery[],
 } as unknown as AttackDiscoveryGraphState;
+
+/** the state after the first refusal in this generation was retried */
+const retriedState = {
+  ...state,
+  errors: [
+    ...state.errors,
+    `generate node ${MODEL_REFUSAL_RETRY_MARKER} (attempt 1, connector: c)`,
+  ],
+} as AttackDiscoveryGraphState;
 
 describe('handleModelRefusal', () => {
   const logger = loggerMock.create();
@@ -34,32 +44,56 @@ describe('handleModelRefusal', () => {
   });
 
   it('does nothing for an error that is not a model refusal', () => {
-    expect(() =>
+    expect(
       handleModelRefusal({
         error: new SyntaxError('Unexpected end of JSON input'),
         logger,
         nodeName: 'generate',
         state,
       })
-    ).not.toThrow();
+    ).toBeUndefined();
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('throws the refusal message from the generate node, so generation is not retried', () => {
+  it('returns a retry entry for the first refusal in a generation', () => {
+    expect(handleModelRefusal({ error: refusalError, logger, nodeName: 'generate', state })).toBe(
+      `generate node ${MODEL_REFUSAL_RETRY_MARKER} (attempt 2, connector: .anthropic-claude-5.5-opus-chat_completion)`
+    );
+  });
+
+  it('keeps the refusal text out of the retry entry, so a later failure is not reported as a refusal', () => {
+    const entry = handleModelRefusal({ error: refusalError, logger, nodeName: 'refine', state });
+
+    expect(entry).not.toContain('content_filter');
+    expect(entry).not.toContain('refused to complete');
+  });
+
+  it('throws the refusal message on a second refusal from the generate node', () => {
     expect(() =>
-      handleModelRefusal({ error: refusalError, logger, nodeName: 'generate', state })
+      handleModelRefusal({ error: refusalError, logger, nodeName: 'generate', state: retriedState })
     ).toThrow(getModelRefusalErrorMessage(refusalError));
   });
 
-  it('throws from the refine node even when unrefined results exist', () => {
+  it('throws from the refine node on a second refusal, even when unrefined results exist', () => {
     expect(() =>
-      handleModelRefusal({ error: refusalError, logger, nodeName: 'refine', state })
+      handleModelRefusal({ error: refusalError, logger, nodeName: 'refine', state: retriedState })
+    ).toThrow(getModelRefusalErrorMessage(refusalError));
+  });
+
+  it('throws on the first refusal when no generation attempt is left', () => {
+    expect(() =>
+      handleModelRefusal({
+        error: refusalError,
+        logger,
+        nodeName: 'generate',
+        state: { ...state, generationAttempts: 9 },
+      })
     ).toThrow(getModelRefusalErrorMessage(refusalError));
   });
 
   it('logs one warning that names the node, attempt, and connector', () => {
     expect(() =>
-      handleModelRefusal({ error: refusalError, logger, nodeName: 'refine', state })
+      handleModelRefusal({ error: refusalError, logger, nodeName: 'refine', state: retriedState })
     ).toThrow();
 
     expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -76,9 +110,7 @@ describe('getModelRefusalErrorMessage', () => {
     const message = getModelRefusalErrorMessage(refusalError);
 
     expect(message).toContain('content filter (finish_reason: content_filter)');
-    expect(message).toContain(
-      'Sending fewer alerts or events will not help, and retrying is unlikely to'
-    );
+    expect(message).toContain('Sending fewer alerts or events will not help');
     expect(message).toContain('.anthropic-claude-5.5-opus-chat_completion');
   });
 

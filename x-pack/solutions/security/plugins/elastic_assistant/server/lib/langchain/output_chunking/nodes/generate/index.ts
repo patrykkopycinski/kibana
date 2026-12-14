@@ -163,7 +163,16 @@ export const getGenerateNode = <T extends GraphInsightTypes>({
         unrefinedResults,
       };
     } catch (error) {
-      handleModelRefusal({ error, logger, nodeName: 'generate', state });
+      const refusalRetryEntry = handleModelRefusal({ error, logger, nodeName: 'generate', state });
+
+      if (refusalRetryEntry != null) {
+        // retry the same prompt once: the accumulated generations are kept as they were
+        return {
+          ...state,
+          errors: [...state.errors, refusalRetryEntry],
+          generationAttempts: generationAttempts + 1,
+        };
+      }
 
       const parsingError = `generate node is unable to parse (${llm._llmType()}) response from attempt ${generationAttempts}; (this may be an incomplete response from the model): ${error}`;
       logger?.debug(() => parsingError); // logged at debug level because the error is expected when the model returns an incomplete response

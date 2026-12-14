@@ -149,8 +149,19 @@ describe('ensureFpTpSeedPrerequisites', () => {
       expect(installCalls(kbnRequest)).toBe(1);
     });
 
+    it('returns without waiting for "running" when a 500 install left the store stopped', async () => {
+      const kbnRequest = createKbnRequest([500], ['not_installed', 'stopped']);
+
+      await ensureFpTpSeedPrerequisites(kbnRequest);
+
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+
     it('returns after retrying an install that failed with 500', async () => {
-      const kbnRequest = createKbnRequest([500, 201], ['not_installed', 'not_installed', 'running']);
+      const kbnRequest = createKbnRequest(
+        [500, 201],
+        ['not_installed', 'not_installed', 'running']
+      );
 
       await ensureFpTpSeedPrerequisites(kbnRequest);
 

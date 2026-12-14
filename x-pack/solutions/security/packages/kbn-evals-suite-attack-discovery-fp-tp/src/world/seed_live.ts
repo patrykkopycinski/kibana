@@ -229,7 +229,8 @@ const waitForEntityStoreInstalled = async (
 
   const deadline = Date.now() + ENTITY_STORE_READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if ((await readEntityStoreStatus(kbnRequest)) === 'running') {
+    const status = await readEntityStoreStatus(kbnRequest);
+    if (status === 'running' || status === 'stopped') {
       return initial;
     }
     await sleep(ENTITY_STORE_POLL_INTERVAL_MS);

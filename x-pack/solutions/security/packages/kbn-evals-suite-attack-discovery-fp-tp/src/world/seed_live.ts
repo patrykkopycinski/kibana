@@ -1128,9 +1128,9 @@ export const seedTwinLiveServerless = async ({
     assertBulkOk(
       'alerts',
       await esClient.bulk(
-          { refresh: 'wait_for', operations: plan.alertOperations },
-          SEED_WRITE_OPTIONS
-        )
+        { refresh: 'wait_for', operations: plan.alertOperations },
+        SEED_WRITE_OPTIONS
+      )
     );
     if (plan.eventOperations.length > 0) {
       await ensureFpTpRawEventStore(esClient, rawEventIndexNames(plan.serverlessEvents));

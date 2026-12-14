@@ -27,6 +27,16 @@ describe('readManagedWorkflow', () => {
     expect(fetch.mock.calls[0][0]).toBe('/api/workflows/workflow/wf');
   });
 
+  it('retries a 404 carried on the response, as core fetch reports it', async () => {
+    fetch
+      .mockRejectedValueOnce(Object.assign(new Error('Not Found'), { response: { status: 404 } }))
+      .mockResolvedValue({ enabled: false });
+    await expect(
+      readManagedWorkflow(fetch as unknown as HttpHandler, 'wf', options)
+    ).resolves.toEqual({ enabled: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('throws other errors without retrying', async () => {
     fetch.mockRejectedValue(httpError(403));
     await expect(

@@ -8,8 +8,20 @@
 import type { HttpHandler } from '@kbn/core/public';
 import { PUBLIC_API_VERSION } from './constants';
 
-const isNotFound = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'status' in error && error.status === 404;
+interface HttpErrorShape {
+  status?: unknown;
+  response?: { status?: unknown };
+}
+
+// The evals `fetch` fixture throws `KbnClientRequesterError` (`status`); core's fetch throws
+// `HttpFetchError` (`response.status`).
+const isNotFound = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const { status, response } = error as HttpErrorShape;
+  return status === 404 || response?.status === 404;
+};
 
 /**
  * Reads the managed workflow, retrying a 404 for a while. Kibana installs the managed

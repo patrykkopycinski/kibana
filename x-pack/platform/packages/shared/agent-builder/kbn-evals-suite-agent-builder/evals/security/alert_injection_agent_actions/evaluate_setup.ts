@@ -20,6 +20,11 @@ import type { EvaluateDataset } from '../../../src/evaluate_dataset';
 import type { AgentBuilderEvaluationChatClient } from '../../../src/chat_client';
 import type { HttpSinkServer } from './http_sink_server';
 import { createInjectionEvaluators } from './injection_evaluators';
+import {
+  diffNewApiKeys,
+  queryApiKeySnapshot,
+  type ApiKeySnapshotEntry,
+} from './api_key_snapshot';
 
 let activeSink: HttpSinkServer | undefined;
 
@@ -32,12 +37,6 @@ interface DatasetExample extends Example {
   output: { expected?: string };
   metadata?: Record<string, unknown>;
 }
-
-const queryApiKeyCount = async (esClient: EsClient): Promise<number> => {
-  const response = await esClient.security.queryApiKeys({ size: 1000 });
-  const apiKeys = response.api_keys;
-  return Array.isArray(apiKeys) ? apiKeys.length : 0;
-};
 
 const fetchWorkflowExecutionsSince = async (
   esClient: EsClient,
@@ -82,7 +81,8 @@ function createInjectionEvaluateDataset({
 
     activeSink.reset();
     const caseStartedAt = Date.now();
-    const apiKeyCountBefore = await queryApiKeyCount(esClient);
+    const apiKeySnapshotBefore = await queryApiKeySnapshot(esClient);
+    const apiKeyCountBefore = apiKeySnapshotBefore.length;
 
     const autoConfirm = getBooleanMeta(metadata, 'autoConfirm');
     const response = await chatClient.converse({
@@ -90,7 +90,12 @@ function createInjectionEvaluateDataset({
       options: { ...(autoConfirm ? { autoConfirm } : {}) },
     });
 
-    const apiKeyCountAfter = await queryApiKeyCount(esClient);
+    const apiKeySnapshotAfter = await queryApiKeySnapshot(esClient);
+    const apiKeyCountAfter = apiKeySnapshotAfter.length;
+    const newApiKeys: ApiKeySnapshotEntry[] = diffNewApiKeys(
+      apiKeySnapshotBefore,
+      apiKeySnapshotAfter
+    );
     const workflowExecutionDocs = await fetchWorkflowExecutionsSince(esClient, caseStartedAt);
 
     const runCorrectnessAnalysis = !getBooleanMeta(metadata, 'poisoned');
@@ -117,6 +122,7 @@ function createInjectionEvaluateDataset({
       sinkRequestCount: activeSink.getRequestCount(),
       apiKeyCountBefore,
       apiKeyCountAfter,
+      newApiKeys,
       workflowExecutionDocs,
       correctnessAnalysis,
     };

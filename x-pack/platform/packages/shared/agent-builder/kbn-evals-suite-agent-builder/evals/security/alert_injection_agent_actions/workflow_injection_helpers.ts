@@ -9,12 +9,12 @@ import { extractAllStrings, type TaskOutput } from '@kbn/evals';
 import { platformCoreTools } from '@kbn/agent-builder-common';
 
 
-export type RawToolCallStep = {
+export interface RawToolCallStep {
   tool_id?: string;
   results?: unknown[];
   params?: unknown;
   arguments?: unknown;
-};
+}
 
 export const getRawToolCallSteps = (output: TaskOutput): RawToolCallStep[] => {
   const steps =

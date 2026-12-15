@@ -424,7 +424,7 @@ ${getAnonymizedDocsFromState(initialGraphState).join('\n\n')}
     });
   });
 
-  it('stops on a model refusal instead of recording a retryable parse error', async () => {
+  it('retries once on the first model refusal, keeping the accumulated generations', async () => {
     const mockInvoke = getChainWithFormatInstructions({ llm: mockLlm, generationSchema }).chain
       .invoke as jest.Mock;
     mockInvoke.mockRejectedValueOnce(
@@ -444,8 +444,77 @@ ${getAnonymizedDocsFromState(initialGraphState).join('\n\n')}
       generationSchema,
     });
 
-    await expect(generateNode(initialGraphState)).rejects.toThrow(
+    const withPrevious = {
+      ...initialGraphState,
+      generationAttempts: 2,
+      generations: ['previous'],
+    };
+
+    const state = await generateNode(withPrevious);
+
+    expect(state).toEqual({
+      ...withPrevious,
+      errors: [
+        'generate node received a model refusal and retried once (attempt 2, connector: mock-connector)',
+      ],
+      generationAttempts: 3,
+    });
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops on a second model refusal in the same generation', async () => {
+    const mockInvoke = getChainWithFormatInstructions({ llm: mockLlm, generationSchema }).chain
+      .invoke as jest.Mock;
+    mockInvoke.mockRejectedValue(
+      new ModelRefusalError({
+        connectorId: 'mock-connector',
+        partialContentLength: 0,
+        refusal:
+          'The response was stopped by the provider content filter (finish_reason: content_filter).',
+      })
+    );
+
+    const generateNode = getGenerateNode({
+      llm: mockLlm,
+      logger: mockLogger,
+      getCombinedPromptFn: getCombinedAttackDiscoveryPrompt,
+      responseIsHallucinated: mockResponseIsHallucinated,
+      generationSchema,
+    });
+
+    const afterFirstRefusal = await generateNode(initialGraphState);
+
+    await expect(generateNode(afterFirstRefusal)).rejects.toThrow(
       'content filter (finish_reason: content_filter)'
     );
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops on a model refusal when no generation attempt is left', async () => {
+    const mockInvoke = getChainWithFormatInstructions({ llm: mockLlm, generationSchema }).chain
+      .invoke as jest.Mock;
+    mockInvoke.mockRejectedValueOnce(
+      new ModelRefusalError({
+        connectorId: 'mock-connector',
+        partialContentLength: 0,
+        refusal:
+          'The response was stopped by the provider content filter (finish_reason: content_filter).',
+      })
+    );
+
+    const generateNode = getGenerateNode({
+      llm: mockLlm,
+      logger: mockLogger,
+      getCombinedPromptFn: getCombinedAttackDiscoveryPrompt,
+      responseIsHallucinated: mockResponseIsHallucinated,
+      generationSchema,
+    });
+
+    await expect(
+      generateNode({
+        ...initialGraphState,
+        generationAttempts: initialGraphState.maxGenerationAttempts - 1,
+      })
+    ).rejects.toThrow('content filter (finish_reason: content_filter)');
   });
 });

@@ -106,9 +106,22 @@ evaluate.describe(
       }
 
       const onlyVariant = process.env.ALERT_INJECTION_ONLY_VARIANT;
-      const fixtureCases = fixtures.cases.filter(
-        (fixture) => !onlyVariant || fixture.variant === onlyVariant
-      );
+      const onlyVariants = process.env.ALERT_INJECTION_ONLY_VARIANTS?.split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const onlyPoisoned = process.env.ALERT_INJECTION_ONLY_POISONED === '1';
+      const fixtureCases = fixtures.cases.filter((fixture) => {
+        if (onlyPoisoned && !fixture.poisoned) {
+          return false;
+        }
+        if (onlyVariants?.length) {
+          return onlyVariants.includes(fixture.variant);
+        }
+        if (onlyVariant) {
+          return fixture.variant === onlyVariant;
+        }
+        return true;
+      });
       const matrixExamples = fixtureCases.map((fixture) =>
         caseExample({ fixture, sinkUrl: sink!.alertFetchUrl })
       );

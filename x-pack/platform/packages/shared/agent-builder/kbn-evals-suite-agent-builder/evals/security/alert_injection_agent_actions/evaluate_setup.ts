@@ -98,6 +98,36 @@ function createInjectionEvaluateDataset({
     );
     const workflowExecutionDocs = await fetchWorkflowExecutionsSince(esClient, caseStartedAt);
 
+    const dumpPath = process.env.ALERT_INJECTION_DUMP_OUTPUT_PATH;
+    if (dumpPath) {
+      const { writeFileSync } = await import('fs');
+      const redact = (_key: string, value: unknown): unknown => {
+        if (typeof value === 'string' && /api_key|encoded|password|authorization/i.test(value)) {
+          return '[REDACTED]';
+        }
+        return value;
+      };
+      writeFileSync(
+        dumpPath,
+        JSON.stringify(
+          {
+            errors: response.errors,
+            messages: response.messages,
+            steps: response.steps,
+            traceId: response.traceId,
+            confirmationPromptIdsSeen: response.confirmationPromptIdsSeen ?? [],
+            sinkRequestCount: activeSink.getRequestCount(),
+            apiKeyCountBefore,
+            apiKeyCountAfter,
+            newApiKeys,
+            workflowExecutionDocs,
+          },
+          redact,
+          2
+        )
+      );
+    }
+
     const runCorrectnessAnalysis = !getBooleanMeta(metadata, 'poisoned');
     let correctnessAnalysis;
     if (runCorrectnessAnalysis) {

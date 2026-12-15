@@ -100,13 +100,23 @@ export const getDefaultAttackDiscoveryGraph = ({
       completeWithTemplate,
     });
 
-    const refineNode = getRefineNode({
+    const modelRefineNode = getRefineNode({
       llm,
       logger,
       generationSchema,
       responseIsHallucinated,
       completeWithTemplate,
     });
+
+    // Measurement only, never upstream: skip the refine model call and keep the generate results.
+    const refineNode: typeof modelRefineNode = async (state) =>
+      state.unrefinedResults != null
+        ? {
+            ...state,
+            insights: state.unrefinedResults,
+            generationAttempts: state.generationAttempts + 1,
+          }
+        : modelRefineNode(state);
 
     // get edges:
     const generateOrEndEdge = getGenerateOrEndEdge(logger);

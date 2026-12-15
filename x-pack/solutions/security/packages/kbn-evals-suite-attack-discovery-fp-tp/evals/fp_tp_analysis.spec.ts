@@ -22,11 +22,7 @@ import type { HttpHandler } from '@kbn/core/public';
 import type { EvalConnector, EvaluationDataset, Example } from '@kbn/evals';
 import type { EsClient } from '@kbn/scout';
 import type { ToolingLog } from '@kbn/tooling-log';
-import {
-  FP_TP_INFERENCE_FEATURE_ID,
-  FP_TP_MANAGED_WORKFLOW_ID,
-  PUBLIC_API_VERSION,
-} from '../src/constants';
+import { FP_TP_INFERENCE_FEATURE_ID, FP_TP_MANAGED_WORKFLOW_ID } from '../src/constants';
 import { evaluate, selectEvaluators, tags } from '../src/evaluate';
 import {
   claimGrounding,
@@ -43,6 +39,7 @@ import {
   waitForConversationsReady,
 } from '../src/investigation';
 import { kbnRequestFromFetch } from '../src/kbn_request';
+import { readManagedWorkflow } from '../src/managed_workflow';
 import { buildFpTpExampleWorld, FP_TP_EXAMPLES } from '../src/scenarios';
 import { runFpTpAnalysisWorkflow } from '../src/workflow_task';
 import { ensureFpTpSeedPrerequisites, seedFixture, toSeededEvidence } from '../src/world';
@@ -90,14 +87,7 @@ evaluate.describe('Attack Discovery FP/TP analysis', { tag: tags.stateful.classi
     }) => {
       let workflow: { enabled: boolean };
       try {
-        workflow = await fetch<{ enabled: boolean }>(
-          `/api/workflows/workflow/${encodeURIComponent(workflowId)}`,
-          {
-            method: 'GET',
-            version: PUBLIC_API_VERSION,
-            headers: { 'elastic-api-version': PUBLIC_API_VERSION },
-          }
-        );
+        workflow = await readManagedWorkflow(fetch, workflowId);
       } catch (error) {
         throw new Error(
           `Managed workflow "${workflowId}" is unavailable. It is shipped by the alertzero managed definitions, not installed by this suite; the caller may also lack permission to read it. Original error: ${

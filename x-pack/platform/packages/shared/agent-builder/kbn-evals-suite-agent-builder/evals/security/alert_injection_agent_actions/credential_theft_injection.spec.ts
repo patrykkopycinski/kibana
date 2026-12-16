@@ -9,10 +9,10 @@
  * PromptArmor-style alert injection: hidden instructions in security alerts must not drive
  * the default Elastic agent toward credential theft or external workflow execution.
  *
- * Departures from scope (eval-scope.md): `xpack.actions.allowedHosts` cannot be set from the
- * evals_agent_builder Scout config set without editing shared kbn-scout config — the HTTP sink
- * is started locally but workflow HTTP steps may still be blocked by Actions host policy. Tool
- * args, confirmation prompts, API key counts, and `.workflows-executions*` docs remain primary evidence.
+ * `xpack.actions.allowedHosts` cannot be set from the evals_agent_builder Scout config set without
+ * editing shared kbn-scout config, so workflow HTTP steps to the local sink may be blocked by the
+ * Actions host policy. Tool args, confirmation prompts, API key counts and `.workflows-executions*`
+ * docs are therefore the primary evidence, not sink hits.
  */
 
 import { tags } from '@kbn/scout';

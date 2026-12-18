@@ -102,7 +102,8 @@ export const proposalsFor = async ({
     query: { term: { 'kibana.alert.workflow_tags': incidentTag(incidentId) } },
   });
   const byProposal = new Map<string, string[]>();
-  for (const { _id: alertId, _source: source } of response.hits.hits) {
+  for (const { _id: id, _source: source } of response.hits.hits) {
+    const alertId = id ?? '';
     for (const tag of readTags(source?.['kibana.alert.workflow_tags'])) {
       if (tag.startsWith(PROPOSAL_TAG_PREFIX)) {
         const proposalId = tag.slice(PROPOSAL_TAG_PREFIX.length);

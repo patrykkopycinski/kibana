@@ -75,24 +75,23 @@ export const readChain = async ({
   ];
   while (queue.length > 0) {
     const next = queue.shift();
-    if (!next || seen.has(next.executionId)) {
-      continue;
-    }
-    seen.add(next.executionId);
-    const execution = await readExecution({ ...space, executionId: next.executionId });
-    if (!execution) {
-      continue;
-    }
-    nodes.push({
-      executionId: next.executionId,
-      workflowId: execution.workflowId ?? 'unknown',
-      status: execution.status,
-      parentExecutionId: next.parentExecutionId,
-      startedAt: execution.startedAt,
-      usage: execution.usage,
-    });
-    for (const child of await readChildren({ ...space, executionId: next.executionId })) {
-      queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
+    if (next && !seen.has(next.executionId)) {
+      seen.add(next.executionId);
+      const execution = await readExecution({ ...space, executionId: next.executionId });
+      if (execution) {
+        nodes.push({
+          executionId: next.executionId,
+          workflowId: execution.workflowId ?? 'unknown',
+          status: execution.status,
+          parentExecutionId: next.parentExecutionId,
+          startedAt: execution.startedAt,
+          usage: execution.usage,
+        });
+        const children = await readChildren({ ...space, executionId: next.executionId });
+        for (const child of children) {
+          queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
+        }
+      }
     }
   }
   return { rootExecutionId, nodes };

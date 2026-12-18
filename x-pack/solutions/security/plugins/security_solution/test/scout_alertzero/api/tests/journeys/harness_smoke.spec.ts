@@ -31,6 +31,7 @@ import {
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
 const JOURNAL_NOTE_WORKFLOW_ID = 'system-security-journal-note';
+const TEST_TIMEOUT_MS = 180_000;
 const FIRST_EXECUTION_LIMIT_MS = 60_000;
 
 /**
@@ -51,7 +52,7 @@ apiTest.describe(
     apiTest(
       'seeds an incident, starts a worker, follows a journal note and writes the run record',
       async ({ apiClient, apiServices, esClient }) => {
-        apiTest.setTimeout(180_000);
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
         const spaceId = `scout-journey-smoke-${Date.now()}`;
         const space = { apiClient, headers: adminHeaders, spaceId };
         const milestones: Record<string, string> = {};

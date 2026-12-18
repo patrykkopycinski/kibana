@@ -13,7 +13,7 @@ import {
   getWorkerRoleName,
   SECURITY_SERVICE_ACCOUNT_URL,
   WORKER_SERVICE_ACCOUNT_NAMES,
-  SYSTEM_SECURITY_WORKER_IDS,
+  type SYSTEM_SECURITY_WORKER_IDS,
   type ListWorkersResponse,
   type UpdateWorkerRequestBody,
 } from '@kbn/alertzero-common';

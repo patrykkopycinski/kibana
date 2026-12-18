@@ -12,6 +12,7 @@ export {
   disableWorker,
   readWorker,
   WORKER_SCHEDULE,
+  FIRST_EXECUTION_TIMEOUT_MS,
   type StartedWorker,
   type WorkerAutonomy,
   type WorkerId,

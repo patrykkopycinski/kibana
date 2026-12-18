@@ -7,7 +7,11 @@
 
 import type { LlmProxy } from '@kbn/ftr-llm-proxy';
 import type { ToolingLog } from '@kbn/tooling-log';
-import { startScriptedModel, type ScriptedModel, type StructuredAnswerPicker } from './scripted_model';
+import {
+  startScriptedModel,
+  type ScriptedModel,
+  type StructuredAnswerPicker,
+} from './scripted_model';
 
 /** The model a journey runs on. The only difference between the Scout (L2) and the eval (L4) run. */
 export type JourneyModel =

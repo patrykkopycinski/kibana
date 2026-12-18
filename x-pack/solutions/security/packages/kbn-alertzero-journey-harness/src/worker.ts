@@ -1,0 +1,268 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+
+import { randomUUID } from 'crypto';
+import {
+  ALERTZERO_WORKERS_URL,
+  buildServiceAccountUrl,
+  buildWorkerUrl,
+  getWorkerRoleName,
+  SECURITY_SERVICE_ACCOUNT_URL,
+  WORKER_SERVICE_ACCOUNT_NAMES,
+  SYSTEM_SECURITY_WORKER_IDS,
+  type ListWorkersResponse,
+  type UpdateWorkerRequestBody,
+} from '@kbn/alertzero-common';
+import type { WorkflowExecutionListDto } from '@kbn/workflows';
+import {
+  expectStatus,
+  INTERNAL_V1_HEADERS,
+  isTransientStatus,
+  poll,
+  spaceUrl,
+  type SpaceArgs,
+} from './api';
+
+export type WorkerId = (typeof SYSTEM_SECURITY_WORKER_IDS)[number];
+export type WorkerAutonomy = 'manual' | 'assisted' | 'supervised';
+
+/** What each dispatcher accepts in a PATCH, from its settings declaration. */
+export const WORKER_SCHEDULE: Record<WorkerId, { scheduleInterval: boolean }> = {
+  'system-security-floor-alert-triage': { scheduleInterval: true },
+  'system-security-floor-attack-discovery': { scheduleInterval: true },
+  // Fixed `every: "1m"`; the strict settings schema rejects the field.
+  'system-security-forensics-endpoint-analysis': { scheduleInterval: false },
+  // Read-only: the route rejects it in a PATCH.
+  'system-security-hunt-continuous-threat-hunt': { scheduleInterval: false },
+  'system-security-detection-rule-tuning': { scheduleInterval: true },
+  'system-security-detection-rule-coverage': { scheduleInterval: true },
+};
+
+/** The interval sent where the worker takes one: long enough that no second run joins the chain. */
+export const JOURNEY_SCHEDULE_INTERVAL = '24h';
+/** The wait for the first execution after the PATCH. */
+export const FIRST_EXECUTION_TIMEOUT_MS = 60_000;
+
+/** The worker as the list route reports it, for the failure message. */
+const describeWorker = async ({
+  apiClient,
+  headers,
+  spaceId,
+  workerId,
+}: SpaceArgs & { workerId: WorkerId }): Promise<string> => {
+  const listed = await apiClient.get<ListWorkersResponse>(
+    spaceUrl(ALERTZERO_WORKERS_URL, spaceId),
+    { headers: { ...headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
+  );
+  const worker = listed.body?.workers?.find(({ id }) => id === workerId);
+  return JSON.stringify(
+    worker
+      ? {
+          enabled: worker.enabled,
+          state: worker.state,
+          stateReason: worker.stateReason,
+          lastRun: worker.lastRun,
+          workflowId: worker.workflowId,
+        }
+      : `worker ${workerId} not listed (status ${listed.statusCode})`
+  );
+};
+
+/** The worker's list entry. */
+export const readWorker = async ({
+  apiClient,
+  headers,
+  spaceId,
+  workerId,
+}: SpaceArgs & { workerId: WorkerId }): Promise<ListWorkersResponse['workers'][number]> => {
+  const listed = await apiClient.get<ListWorkersResponse>(
+    spaceUrl(ALERTZERO_WORKERS_URL, spaceId),
+    { headers: { ...headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
+  );
+  expectStatus('List the workers', listed);
+  const worker = listed.body.workers.find(({ id }) => id === workerId);
+  if (!worker) {
+    throw new Error(`Worker ${workerId} is not in the list`);
+  }
+  return worker;
+};
+
+export interface StartedWorker {
+  executionId: string;
+  /** Milliseconds from sending the PATCH to the first execution's start. */
+  firstExecutionMs: number;
+  /** The per-space workflow the worker installed. */
+  workflowId: string;
+}
+
+/**
+ * Enables the worker in the space with a service account, and returns its first execution: the
+ * first run of its per-space workflow that started after the PATCH. The caller disables the
+ * worker in `finally` with `stopWorker`.
+ */
+export const startWorker = async ({
+  apiClient,
+  headers,
+  spaceId,
+  workerId,
+  serviceAccountId,
+  autonomy = 'manual',
+  timeoutMs = FIRST_EXECUTION_TIMEOUT_MS,
+}: SpaceArgs & {
+  workerId: WorkerId;
+  serviceAccountId: string;
+  autonomy?: WorkerAutonomy;
+  timeoutMs?: number;
+}): Promise<StartedWorker> => {
+  const worker = await readWorker({ apiClient, headers, spaceId, workerId });
+  const body: UpdateWorkerRequestBody = {
+    enabled: true,
+    settings: {
+      serviceAccountId,
+      autonomy,
+      ...(WORKER_SCHEDULE[workerId].scheduleInterval
+        ? { scheduleInterval: JOURNEY_SCHEDULE_INTERVAL }
+        : {}),
+    },
+    settingsRevision: worker.settingsRevision,
+  };
+  const patchedAt = Date.now();
+  const patched = await apiClient.patch(spaceUrl(buildWorkerUrl(workerId), spaceId), {
+    headers: { ...headers, ...INTERNAL_V1_HEADERS },
+    responseType: 'json',
+    body,
+  });
+  expectStatus(`Enable worker ${workerId}`, patched);
+  const workflowId = `${workerId}-${spaceId}`;
+  try {
+    const first = await poll(
+      `the first execution of ${workflowId}`,
+      async () => {
+        const response = await apiClient.get<WorkflowExecutionListDto>(
+          spaceUrl(`api/workflows/workflow/${workflowId}/executions`, spaceId),
+          { headers, responseType: 'json' }
+        );
+        if (isTransientStatus(response.statusCode)) {
+          return undefined;
+        }
+        expectStatus(`List the executions of ${workflowId}`, response);
+        // Not the first listed: an earlier run of a worker left in the space does not count.
+        return response.body.results
+          .filter(({ startedAt }) => Date.parse(startedAt) >= patchedAt)
+          .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0];
+      },
+      { timeoutMs, intervalMs: 1_000 }
+    );
+    return {
+      executionId: first.id,
+      firstExecutionMs: Math.max(0, Date.parse(first.startedAt) - patchedAt),
+      workflowId,
+    };
+  } catch (error) {
+    const status = await describeWorker({ apiClient, headers, spaceId, workerId });
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}. Worker status: ${status}`
+    );
+  }
+};
+
+const SECURITY_HEADERS = { 'kbn-xsrf': 'true', 'x-elastic-internal-origin': 'kibana' };
+
+/** Creates a service account with the worker's built-in role and returns its id. */
+const createServiceAccount = async ({
+  apiClient,
+  headers,
+  spaceId,
+  workerId,
+}: SpaceArgs & { workerId: WorkerId }): Promise<string> => {
+  const accountName = WORKER_SERVICE_ACCOUNT_NAMES[workerId];
+  const created = await apiClient.post<{ id: string }>(SECURITY_SERVICE_ACCOUNT_URL, {
+    headers: { ...headers, ...SECURITY_HEADERS },
+    responseType: 'json',
+    body: {
+      name: `${accountName}_journey_${randomUUID().slice(0, 8)}`.slice(0, 50),
+      description: `Journey ${workerId} (${spaceId})`,
+      roles: [getWorkerRoleName(accountName, { isServerless: false })],
+    },
+  });
+  expectStatus('Create the worker service account', created);
+  return created.body.id;
+};
+
+const deleteServiceAccount = async ({
+  apiClient,
+  headers,
+  serviceAccountId,
+}: Omit<SpaceArgs, 'spaceId'> & { serviceAccountId: string }): Promise<void> => {
+  const deleted = await apiClient.delete(`${buildServiceAccountUrl(serviceAccountId)}?force=true`, {
+    headers: { ...headers, ...SECURITY_HEADERS },
+    responseType: 'json',
+  });
+  expectStatus('Delete the worker service account', deleted, [200, 204, 404]);
+};
+
+/** Disables the worker. Its settings stay as they were. */
+export const disableWorker = async ({
+  apiClient,
+  headers,
+  spaceId,
+  workerId,
+}: SpaceArgs & { workerId: WorkerId }): Promise<void> => {
+  const patched = await apiClient.patch(spaceUrl(buildWorkerUrl(workerId), spaceId), {
+    headers: { ...headers, ...INTERNAL_V1_HEADERS },
+    responseType: 'json',
+    body: { enabled: false } satisfies UpdateWorkerRequestBody,
+  });
+  expectStatus(`Disable worker ${workerId}`, patched);
+};
+
+/** What hunt's prerequisites leave behind: the account to reuse and how to remove it all. */
+export interface WorkerPrerequisites {
+  serviceAccountId: string;
+  cleanup: () => Promise<void>;
+}
+
+/**
+ * Starts the worker, runs `run` with its first execution, and tears down in `finally`: the
+ * worker is disabled, then the service account is deleted. Hunt passes `prerequisites`
+ * (`setupHuntPrerequisites`), whose account is reused and cleaned up; every other worker gets its
+ * own account.
+ */
+export const withWorker = async <T>(
+  {
+    prerequisites,
+    ...args
+  }: SpaceArgs & {
+    workerId: WorkerId;
+    autonomy?: WorkerAutonomy;
+    timeoutMs?: number;
+    prerequisites?: () => Promise<WorkerPrerequisites>;
+  },
+  run: (started: StartedWorker) => Promise<T>
+): Promise<T> => {
+  const { apiClient, headers, spaceId, workerId } = args;
+  const prepared = await prerequisites?.();
+  let serviceAccountId = prepared?.serviceAccountId;
+  let enableSent = false;
+  try {
+    serviceAccountId ??= await createServiceAccount({ apiClient, headers, spaceId, workerId });
+    enableSent = true;
+    return await run(await startWorker({ ...args, serviceAccountId }));
+  } finally {
+    try {
+      if (enableSent) {
+        await disableWorker({ apiClient, headers, spaceId, workerId });
+      }
+    } finally {
+      if (prepared) {
+        await prepared.cleanup();
+      } else if (serviceAccountId) {
+        await deleteServiceAccount({ apiClient, headers, serviceAccountId });
+      }
+    }
+  }
+};

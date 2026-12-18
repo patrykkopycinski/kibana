@@ -1,0 +1,133 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+
+import {
+  isTerminalStatus,
+  type ChildWorkflowExecutionItem,
+  type WorkflowExecutionDto,
+} from '@kbn/workflows';
+import { expectStatus, isTransientStatus, poll, spaceUrl, type SpaceArgs } from './api';
+
+/** One run of the chain, with the run that started it. */
+export interface ChainNode {
+  executionId: string;
+  workflowId: string;
+  status: WorkflowExecutionDto['status'];
+  parentExecutionId?: string;
+  startedAt?: string;
+  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number; totalTokens: number };
+}
+
+/** The root run and every run it started through `workflow.execute`, at any depth. */
+export interface ChainTrace {
+  rootExecutionId: string;
+  nodes: ChainNode[];
+}
+
+const readExecution = async ({
+  apiClient,
+  headers,
+  spaceId,
+  executionId,
+}: SpaceArgs & { executionId: string }): Promise<WorkflowExecutionDto | undefined> => {
+  const response = await apiClient.get<WorkflowExecutionDto>(
+    spaceUrl(`api/workflows/executions/${executionId}?includeOutput=false`, spaceId),
+    { headers, responseType: 'json' }
+  );
+  if (isTransientStatus(response.statusCode)) {
+    return undefined;
+  }
+  expectStatus(`Read execution ${executionId}`, response);
+  return response.body;
+};
+
+// TODO(#297368): replace this walk with the chain seam of WorkflowRunFixture once it merges.
+const readChildren = async ({
+  apiClient,
+  headers,
+  spaceId,
+  executionId,
+}: SpaceArgs & { executionId: string }): Promise<ChildWorkflowExecutionItem[]> => {
+  const response = await apiClient.get<ChildWorkflowExecutionItem[]>(
+    spaceUrl(`api/workflows/executions/${executionId}/children`, spaceId),
+    { headers, responseType: 'json' }
+  );
+  if (isTransientStatus(response.statusCode)) {
+    return [];
+  }
+  expectStatus(`Read the children of execution ${executionId}`, response);
+  return response.body;
+};
+
+/** Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once. */
+export const readChain = async ({
+  rootExecutionId,
+  ...space
+}: SpaceArgs & { rootExecutionId: string }): Promise<ChainTrace> => {
+  const nodes: ChainNode[] = [];
+  const seen = new Set<string>();
+  const queue: Array<{ executionId: string; parentExecutionId?: string }> = [
+    { executionId: rootExecutionId },
+  ];
+  while (queue.length > 0) {
+    const next = queue.shift();
+    if (!next || seen.has(next.executionId)) {
+      continue;
+    }
+    seen.add(next.executionId);
+    const execution = await readExecution({ ...space, executionId: next.executionId });
+    if (!execution) {
+      continue;
+    }
+    nodes.push({
+      executionId: next.executionId,
+      workflowId: execution.workflowId ?? 'unknown',
+      status: execution.status,
+      parentExecutionId: next.parentExecutionId,
+      startedAt: execution.startedAt,
+      usage: execution.usage,
+    });
+    for (const child of await readChildren({ ...space, executionId: next.executionId })) {
+      queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
+    }
+  }
+  return { rootExecutionId, nodes };
+};
+
+/**
+ * Follows the chain from the root until `until` holds for the trace, or every run in it ended.
+ * Only the root's own descendants are in the trace: a later scheduled run of the same worker is
+ * another root and never appears.
+ */
+export const followChain = async ({
+  rootExecutionId,
+  timeoutMs,
+  until,
+  intervalMs = 2_000,
+  ...space
+}: SpaceArgs & {
+  rootExecutionId: string;
+  timeoutMs: number;
+  /** Stops the wait early, e.g. once a workflow of interest has run. Defaults to every run ended. */
+  until?: (trace: ChainTrace) => boolean;
+  intervalMs?: number;
+}): Promise<ChainTrace> =>
+  poll(
+    `the chain of ${rootExecutionId} to settle`,
+    async () => {
+      const trace = await readChain({ ...space, rootExecutionId });
+      const settled = until
+        ? until(trace)
+        : trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
+      return settled ? trace : undefined;
+    },
+    { timeoutMs, intervalMs }
+  );
+
+/** The runs of a workflow in the trace. */
+export const runsOf = (trace: ChainTrace, workflowId: string): ChainNode[] =>
+  trace.nodes.filter((node) => node.workflowId === workflowId);

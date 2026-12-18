@@ -10,6 +10,10 @@ import { createPlaywrightEvalsConfig } from '@kbn/evals';
 /** The batch reliability eval only; `playwright.config.ts` runs the single-alert eval. */
 export default createPlaywrightEvalsConfig({
   testDir: `${__dirname}/evals`,
-  testIgnore: ['**/alert_analysis_classification.spec.ts', '**/alert_analysis_behavior.spec.ts'],
+  testIgnore: [
+    '**/alert_analysis_classification.spec.ts',
+    '**/alert_analysis_behavior.spec.ts',
+    '**/alert_analysis_investigation_summary.spec.ts',
+  ],
   timeout: 90 * 60_000,
 });

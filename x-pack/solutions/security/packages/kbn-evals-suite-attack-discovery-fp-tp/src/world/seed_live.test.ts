@@ -231,6 +231,43 @@ describe('seedFixture', () => {
     expect(seededWorld).toEqual(buildLiveSeedPlan(world, now).world);
   });
 
+  it('returns the Entity Store document _id of each seeded entity, keyed by entity.id', async () => {
+    esClient.search.mockResolvedValue({
+      hits: {
+        hits: [
+          { _id: 'a'.repeat(64), _source: { entity: { id: ids.hostEntityId } } },
+          { _id: 'b'.repeat(64), _source: { entity: { id: ids.userEntityId } } },
+          { _id: 'c'.repeat(64), _source: { entity: { id: 'user:not-seeded@local' } } },
+        ],
+      },
+    });
+    const { entityDocumentIds } = await seedFixture({
+      esClient: esClient as unknown as EsClient,
+      kbnRequest,
+      world,
+    });
+
+    expect(entityDocumentIds).toEqual({
+      [ids.hostEntityId]: 'a'.repeat(64),
+      [ids.userEntityId]: 'b'.repeat(64),
+    });
+    expect(esClient.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: { terms: { 'entity.id': [ids.hostEntityId, ids.userEntityId] } },
+      })
+    );
+  });
+
+  it('returns no document id for a seeded entity the store does not return', async () => {
+    const { entityDocumentIds } = await seedFixture({
+      esClient: esClient as unknown as EsClient,
+      kbnRequest,
+      world,
+    });
+
+    expect(entityDocumentIds).toEqual({});
+  });
+
   it('returns after writing the user name and host id onto the seeded user entity', async () => {
     await seedFixture({ esClient: esClient as unknown as EsClient, kbnRequest, world });
 

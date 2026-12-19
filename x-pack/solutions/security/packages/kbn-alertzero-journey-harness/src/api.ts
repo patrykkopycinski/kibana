@@ -14,6 +14,16 @@ export const INTERNAL_V1_HEADERS = {
   'elastic-api-version': '1',
 };
 
+/**
+ * For the public workflow routes (`/api/workflows/...`), which are registered at `2023-10-31`
+ * only. Spread AFTER the caller's headers: the journey specs pass the internal v1 headers for
+ * the AlertZero worker routes, and a public route answers
+ * `Invalid version. Received "1", expected a valid date string` to them.
+ */
+export const PUBLIC_API_HEADERS = {
+  'elastic-api-version': '2023-10-31',
+} as const;
+
 /** A space, and the user the calls in it are made as. */
 export interface SpaceArgs {
   apiClient: ApiClientFixture;

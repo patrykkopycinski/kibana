@@ -11,6 +11,7 @@ import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import {
   FIRST_EXECUTION_TIMEOUT_MS,
+  pinModelToConnector,
   readWorker,
   withWorker,
   WORKER_SCHEDULE,
@@ -35,6 +36,9 @@ const HUNT_WORKER_ID = 'system-security-hunt-continuous-threat-hunt';
 /**
  * Starts each system worker through the worker route and records, for the package README, whether
  * its PATCH took `scheduleInterval` and how long its first execution took to start.
+ *
+ * A worker refuses to enable while the space has no model (`noModel`), so each test first pins a
+ * connector that is never called. Hunt's own setup does that with its service account.
  */
 apiTest.describe(
   'Journey harness - worker start probe',
@@ -61,18 +65,20 @@ apiTest.describe(
           const prerequisiteNotes: Record<string, string> = {
             [HUNT_WORKER_ID]: 'setupHuntPrerequisites',
           };
-          const defaultPrerequisites = { notes: 'none', setup: undefined };
 
           try {
             await apiServices.spaces.create({ id: spaceId, name: spaceId });
             await enableAlertZeroInSpace(space);
+            if (!prerequisites[workerId]) {
+              await pinModelToConnector(space);
+            }
 
-            // Hunt needs its prerequisites to start; the others start without any.
+            // Hunt needs its prerequisites to start; the others start once a model is pinned.
             const started = await withWorker(
               {
                 ...space,
                 workerId: workerId as WorkerId,
-                prerequisites: prerequisites[workerId] ?? defaultPrerequisites.setup,
+                prerequisites: prerequisites[workerId],
                 timeoutMs: START_TIMEOUT_MS,
               },
               async (first) => first
@@ -86,7 +92,7 @@ apiTest.describe(
               workerId,
               scheduleInterval: WORKER_SCHEDULE[workerId as WorkerId].scheduleInterval,
               firstExecutionMs: started.firstExecutionMs,
-              prerequisites: prerequisiteNotes[workerId] ?? defaultPrerequisites.notes,
+              model: prerequisiteNotes[workerId] ?? 'pinModelToConnector',
             };
             const dir = path.join(os.tmpdir(), 'az-journey-probe');
             mkdirSync(dir, { recursive: true });

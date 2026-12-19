@@ -10,7 +10,14 @@ import {
   type ChildWorkflowExecutionItem,
   type WorkflowExecutionDto,
 } from '@kbn/workflows';
-import { expectStatus, isTransientStatus, poll, spaceUrl, type SpaceArgs } from './api';
+import {
+  expectStatus,
+  isTransientStatus,
+  poll,
+  PUBLIC_API_HEADERS,
+  spaceUrl,
+  type SpaceArgs,
+} from './api';
 
 /** One run of the chain, with the run that started it. */
 export interface ChainNode {
@@ -36,7 +43,7 @@ const readExecution = async ({
 }: SpaceArgs & { executionId: string }): Promise<WorkflowExecutionDto | undefined> => {
   const response = await apiClient.get<WorkflowExecutionDto>(
     spaceUrl(`api/workflows/executions/${executionId}?includeOutput=false`, spaceId),
-    { headers, responseType: 'json' }
+    { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
   );
   if (isTransientStatus(response.statusCode)) {
     return undefined;
@@ -54,7 +61,7 @@ const readChildren = async ({
 }: SpaceArgs & { executionId: string }): Promise<ChildWorkflowExecutionItem[]> => {
   const response = await apiClient.get<ChildWorkflowExecutionItem[]>(
     spaceUrl(`api/workflows/executions/${executionId}/children`, spaceId),
-    { headers, responseType: 'json' }
+    { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
   );
   if (isTransientStatus(response.statusCode)) {
     return [];

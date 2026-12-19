@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'crypto';
 import {
+  ALERTZERO_INFERENCE_PARENT_FEATURE_ID,
   ALERTZERO_WORKERS_URL,
   buildServiceAccountUrl,
   buildWorkerUrl,
@@ -23,6 +24,7 @@ import {
   INTERNAL_V1_HEADERS,
   isTransientStatus,
   poll,
+  PUBLIC_API_HEADERS,
   spaceUrl,
   type SpaceArgs,
 } from './api';
@@ -144,7 +146,7 @@ export const startWorker = async ({
       async () => {
         const response = await apiClient.get<WorkflowExecutionListDto>(
           spaceUrl(`api/workflows/workflow/${workflowId}/executions`, spaceId),
-          { headers, responseType: 'json' }
+          { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
         );
         if (isTransientStatus(response.statusCode)) {
           return undefined;
@@ -218,6 +220,72 @@ export const disableWorker = async ({
     body: { enabled: false } satisfies UpdateWorkerRequestBody,
   });
   expectStatus(`Disable worker ${workerId}`, patched);
+};
+
+const SEARCH_INFERENCE_SETTINGS_PATH = '/internal/search_inference_endpoints/settings';
+
+interface InferenceSettings {
+  data?: { features?: Array<{ feature_id: string; endpoints: unknown[] }> };
+}
+
+/**
+ * Satisfies the worker's `noModel` gate without a model: creates a space-scoped `.gen-ai`
+ * connector whose URL resolves nowhere, and pins the space's AlertZero parent inference feature
+ * to it. The route that enables a worker refuses with "no AI model is available to you in this
+ * space" while that feature has no endpoint; a worker that runs no model step never calls the
+ * connector. The same shape as the suite's `setupHuntPrerequisites`, for the workers that do not
+ * need hunt's service account.
+ */
+export const pinModelToConnector = async ({
+  apiClient,
+  headers,
+  spaceId,
+}: SpaceArgs): Promise<string> => {
+  const connector = await apiClient.post<{ id: string }>(
+    spaceUrl('api/actions/connector', spaceId),
+    {
+      headers: { ...headers, 'kbn-xsrf': 'true' },
+      responseType: 'json',
+      body: {
+        name: `journey-model-${spaceId}`,
+        connector_type_id: '.gen-ai',
+        config: {
+          apiProvider: 'OpenAI',
+          apiUrl: 'https://example.invalid/v1',
+          defaultModel: 'gpt-4',
+        },
+        secrets: { apiKey: 'scout-test-key' },
+      },
+    }
+  );
+  expectStatus('Create the journey model connector', connector);
+  const { id: connectorId } = connector.body;
+
+  const settingsUrl = spaceUrl(SEARCH_INFERENCE_SETTINGS_PATH, spaceId);
+  const settingsHeaders = { ...headers, ...INTERNAL_V1_HEADERS };
+  const current = await apiClient.get<InferenceSettings>(settingsUrl, {
+    headers: settingsHeaders,
+    responseType: 'json',
+  });
+  expectStatus('Read the inference settings', current);
+  const others = (current.body.data?.features ?? []).filter(
+    ({ feature_id: featureId }) => featureId !== ALERTZERO_INFERENCE_PARENT_FEATURE_ID
+  );
+  const put = await apiClient.put(settingsUrl, {
+    headers: settingsHeaders,
+    responseType: 'json',
+    body: {
+      features: [
+        ...others,
+        {
+          feature_id: ALERTZERO_INFERENCE_PARENT_FEATURE_ID,
+          endpoints: [{ id: connectorId }],
+        },
+      ],
+    },
+  });
+  expectStatus('Pin the AlertZero feature to the model', put);
+  return connectorId;
 };
 
 /** What hunt's prerequisites leave behind: the account to reuse and how to remove it all. */

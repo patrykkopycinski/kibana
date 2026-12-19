@@ -13,6 +13,8 @@ import {
   assertJourney,
   followChain,
   incidentTag,
+  pinModelToConnector,
+  PUBLIC_API_HEADERS,
   readWorker,
   seedIncident,
   withWorker,
@@ -60,6 +62,8 @@ apiTest.describe(
         try {
           await apiServices.spaces.create({ id: spaceId, name: spaceId });
           await enableAlertZeroInSpace(space);
+          // Forensics enables only with a model in the space; its journal_note step calls none.
+          await pinModelToConnector(space);
 
           const incident = await seedIncident({
             ...space,
@@ -77,9 +81,10 @@ apiTest.describe(
               // Fixed 1-minute schedule: the first execution follows the PATCH within a minute.
               expect(worker.firstExecutionMs).toBeLessThanOrEqual(FIRST_EXECUTION_LIMIT_MS);
               milestones.worker_started = new Date().toISOString();
+              // The workflow run route is public: it refuses the internal v1 version.
               const noteExecutionId = await runWorkflow(
                 apiClient,
-                adminHeaders,
+                { ...adminHeaders, ...PUBLIC_API_HEADERS },
                 JOURNAL_NOTE_WORKFLOW_ID,
                 { conversation_id: `smoke-${incident.incidentId}`, message: 'journey smoke note' },
                 spaceId
@@ -108,7 +113,8 @@ apiTest.describe(
             scenarioId: 'journal_note',
             incidentId: incident.incidentId,
             gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
-            modelPins: { model: 'none' },
+            // The worker needs a model in the space to enable; the journal note step calls none.
+            modelPins: { model: 'pinned-not-called' },
             milestones,
           });
           const written = JSON.parse(await readFile(file, 'utf8'));

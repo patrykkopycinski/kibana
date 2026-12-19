@@ -14,7 +14,8 @@ import { runsOf } from './chain';
 import { buildRunRecord, writeRunRecord } from './run_record';
 import { assertJourney } from './verdict';
 import { ExecutionStatus } from '@kbn/workflows';
-import { WORKER_SCHEDULE } from './worker';
+import { INTERNAL_V1_HEADERS } from './api';
+import { startWorker, WORKER_SCHEDULE } from './worker';
 
 const node = (workflowId: string, status: ChainNode['status'], totalTokens = 0): ChainNode => ({
   executionId: `${workflowId}-exec`,
@@ -136,5 +137,96 @@ describe('WORKER_SCHEDULE', () => {
       false
     );
     expect(WORKER_SCHEDULE['system-security-floor-alert-triage'].scheduleInterval).toBe(true);
+  });
+});
+
+/**
+ * The API version each kind of route is registered at, as the server refuses a request that
+ * carries another one: the workflow routes are public (`2023-10-31`), the AlertZero worker route
+ * is internal (`1`). A request without the header gets the route's only version.
+ */
+const versionAcceptedBy = (url: string): string | undefined =>
+  url.includes('/api/workflows/')
+    ? '2023-10-31'
+    : url.includes('/internal/alertzero/')
+      ? '1'
+      : undefined;
+
+interface Recorded {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+}
+
+/**
+ * An apiClient that answers each route the worker start goes through with the body that route
+ * returns, refuses a request whose version header is not the one the route is registered at, and
+ * records every request it was asked.
+ */
+const recordingApiClient = (requests: Recorded[], workerId: string) => {
+  const answer = (
+    method: string,
+    url: string,
+    headers: Record<string, string>,
+    okBody: unknown
+  ) => {
+    requests.push({ method, url, headers });
+    const accepted = versionAcceptedBy(url);
+    const sent = headers['elastic-api-version'];
+    return accepted !== undefined && sent !== undefined && sent !== accepted
+      ? {
+          statusCode: 400,
+          body: {
+            statusCode: 400,
+            error: 'Bad Request',
+            message: `Invalid version. Received "${sent}", expected a valid date string formatted as YYYY-MM-DD.`,
+          },
+        }
+      : { statusCode: 200, body: okBody };
+  };
+  const bodyFor = (url: string) => {
+    if (url.includes('/internal/alertzero/workers')) {
+      return { workers: [{ id: workerId, enabled: false, settingsRevision: 1 }] };
+    }
+    return {
+      results: [{ id: 'exec-1', startedAt: new Date().toISOString() }],
+      total: 1,
+      page: 1,
+    };
+  };
+  return {
+    get: (url: string, options: { headers: Record<string, string> }) =>
+      answer('GET', url, options.headers, bodyFor(url)),
+    patch: (url: string, options: { headers: Record<string, string> }) =>
+      answer('PATCH', url, options.headers, { id: workerId, enabled: true }),
+  } as unknown as Parameters<typeof startWorker>[0]['apiClient'];
+};
+
+describe('API version headers', () => {
+  it('startWorker sends the internal version to the worker route and the public one to the executions route', async () => {
+    const requests: Recorded[] = [];
+    const workerId = 'system-security-floor-alert-triage';
+    const apiClient = recordingApiClient(requests, workerId);
+    // What the journey specs pass: the suite's internal v1 headers, for the AlertZero routes.
+    const headers = { ...INTERNAL_V1_HEADERS, cookie: 'sid=abc' };
+
+    const started = await startWorker({
+      apiClient,
+      headers,
+      spaceId: 'probe-space',
+      workerId,
+      serviceAccountId: 'sa-1',
+      timeoutMs: 1_000,
+    });
+    expect(started.executionId).toBe('exec-1');
+
+    const executions = requests.filter((r) => r.url.includes('/api/workflows/workflow/'));
+    expect(executions).toHaveLength(1);
+    expect(executions[0].headers['elastic-api-version']).toBe('2023-10-31');
+    expect(executions[0].headers.cookie).toBe('sid=abc'); // the caller's authentication is kept
+    // The worker routes keep the internal version.
+    for (const request of requests.filter((r) => r.url.includes('/internal/alertzero/'))) {
+      expect(request.headers['elastic-api-version']).toBe('1');
+    }
   });
 });

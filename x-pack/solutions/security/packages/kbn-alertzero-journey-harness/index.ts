@@ -11,6 +11,7 @@ export {
   withWorker,
   disableWorker,
   readWorker,
+  pinModelToConnector,
   WORKER_SCHEDULE,
   FIRST_EXECUTION_TIMEOUT_MS,
   type StartedWorker,
@@ -35,4 +36,10 @@ export {
   type ScriptedReview,
   type StructuredAnswerPicker,
 } from './src/scripted_model';
-export { poll, expectStatus, INTERNAL_V1_HEADERS, type SpaceArgs } from './src/api';
+export {
+  poll,
+  expectStatus,
+  INTERNAL_V1_HEADERS,
+  PUBLIC_API_HEADERS,
+  type SpaceArgs,
+} from './src/api';

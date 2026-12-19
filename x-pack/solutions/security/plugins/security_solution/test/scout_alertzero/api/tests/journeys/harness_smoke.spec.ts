@@ -14,7 +14,6 @@ import {
   followChain,
   incidentTag,
   pinModelToConnector,
-  PUBLIC_API_HEADERS,
   readWorker,
   seedIncident,
   withWorker,
@@ -27,18 +26,20 @@ import {
   enableAlertZeroInSpace,
   getPlaywrightTagsFor,
   runCleanupSteps,
-  runWorkflow,
   withHuntHeaders,
 } from '../../fixtures';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
-const JOURNAL_NOTE_WORKFLOW_ID = 'system-security-journal-note';
 const TEST_TIMEOUT_MS = 180_000;
 const FIRST_EXECUTION_LIMIT_MS = 60_000;
 
 /**
  * The harness end to end on the real routes: seed an incident, start a worker through its route,
- * run a `journal_note` under it, follow the chain, and write the run record.
+ * follow the worker's first run and what it started, assert it completed, and write the run record.
+ *
+ * The forensics worker is a dispatcher: a run searches the space for pending endpoint-analysis
+ * indicators and starts the analysis child for each. With none seeded it starts nothing, so this
+ * proves the harness path, not an analysis: the journeys that seed indicators do that.
  */
 apiTest.describe(
   'Journey harness - smoke',
@@ -52,7 +53,7 @@ apiTest.describe(
     });
 
     apiTest(
-      'seeds an incident, starts a worker, follows a journal note and writes the run record',
+      'seeds an incident, starts a worker, follows its first run and writes the run record',
       async ({ apiClient, apiServices, esClient }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const spaceId = `scout-journey-smoke-${Date.now()}`;
@@ -62,7 +63,7 @@ apiTest.describe(
         try {
           await apiServices.spaces.create({ id: spaceId, name: spaceId });
           await enableAlertZeroInSpace(space);
-          // Forensics enables only with a model in the space; its journal_note step calls none.
+          // A worker enables only with a model in the space; the dispatch step calls none.
           await pinModelToConnector(space);
 
           const incident = await seedIncident({
@@ -75,33 +76,29 @@ apiTest.describe(
           expect(incident.alertIds).toHaveLength(1);
           expect(incidentTag(incident.incidentId)).toBe(`az:incident:${incident.incidentId}`);
 
-          const { trace, started } = await withWorker(
+          const { trace, verdict, started } = await withWorker(
             { ...space, workerId: WORKER_ID },
             async (worker) => {
               // Fixed 1-minute schedule: the first execution follows the PATCH within a minute.
               expect(worker.firstExecutionMs).toBeLessThanOrEqual(FIRST_EXECUTION_LIMIT_MS);
               milestones.worker_started = new Date().toISOString();
-              // The workflow run route is public: it refuses the internal v1 version.
-              const noteExecutionId = await runWorkflow(
-                apiClient,
-                { ...adminHeaders, ...PUBLIC_API_HEADERS },
-                JOURNAL_NOTE_WORKFLOW_ID,
-                { conversation_id: `smoke-${incident.incidentId}`, message: 'journey smoke note' },
-                spaceId
-              );
               const chain = await followChain({
                 ...space,
-                rootExecutionId: noteExecutionId,
+                rootExecutionId: worker.executionId,
                 timeoutMs: 60_000,
               });
               milestones.chain_settled = new Date().toISOString();
-              return { trace: chain, started: worker };
+              const journey = assertJourney(chain, { reached: [worker.workflowId] });
+              return { trace: chain, verdict: journey, started: worker };
             }
           );
 
-          expect(trace.rootExecutionId).not.toBe(started.executionId);
-          const verdict = assertJourney(trace, { reached: [JOURNAL_NOTE_WORKFLOW_ID] });
-          expect(verdict.passed).toBe(true);
+          expect(trace.rootExecutionId).toBe(started.executionId);
+          expect(trace.nodes.map(({ executionId }) => executionId)).toContain(started.executionId);
+          expect(verdict).toMatchObject({
+            passed: true,
+            workflows: { [started.workflowId]: 'reached' },
+          });
 
           // Teardown left the worker disabled.
           const after = await readWorker({ ...space, workerId: WORKER_ID });
@@ -110,10 +107,10 @@ apiTest.describe(
           const { record, file } = await writeRunRecord(trace, verdict, {
             dir: path.join(os.tmpdir(), 'az-journey-smoke'),
             journey: 'harness_smoke',
-            scenarioId: 'journal_note',
+            scenarioId: 'worker_first_run',
             incidentId: incident.incidentId,
             gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
-            // The worker needs a model in the space to enable; the journal note step calls none.
+            // The worker needs a model in the space to enable; this run calls none.
             modelPins: { model: 'pinned-not-called' },
             milestones,
           });

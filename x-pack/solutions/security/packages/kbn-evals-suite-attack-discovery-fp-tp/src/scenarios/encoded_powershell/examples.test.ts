@@ -22,8 +22,8 @@ const situationOf = (id: string): string | undefined =>
   ENCODED_POWERSHELL_EXAMPLES.find((example) => example.id === id)?.situation;
 
 describe('encoded-powershell examples', () => {
-  it('returns nine examples', () => {
-    expect(ENCODED_POWERSHELL_EXAMPLES).toHaveLength(9);
+  it('returns ten examples', () => {
+    expect(ENCODED_POWERSHELL_EXAMPLES).toHaveLength(10);
   });
 
   it('returns U1 for the lookalike fp', () => {
@@ -115,6 +115,37 @@ describe('encoded-powershell examples', () => {
     expect(
       buildFpTpExampleWorld('encoded-powershell.failed-missing-ad', 'run1').attack
     ).toBeUndefined();
+  });
+
+  describe('SYSTEM attack', () => {
+    const world = buildFpTpExampleWorld('encoded-powershell.tp-wmi-system', 'run1');
+
+    it('returns raw events run as SYSTEM only', () => {
+      expect(
+        new Set(world.events.map(({ source }) => (source.user as { name?: string }).name))
+      ).toEqual(new Set(['SYSTEM']));
+    });
+
+    it('returns the WMI provider host as the only parent outside the chain', () => {
+      expect(new Set(processParents(world))).toEqual(new Set(['WmiPrvSE.exe', 'powershell.exe']));
+    });
+
+    it('returns a callback to the same unknown domain as tp', () => {
+      const domains = (id: string): unknown[] =>
+        buildFpTpExampleWorld(id, 'run1').events.flatMap(({ source }) => {
+          const domain = (source.destination as { domain?: string } | undefined)?.domain;
+          return domain ? [domain] : [];
+        });
+      expect(domains('encoded-powershell.tp-wmi-system')).toEqual(
+        domains('encoded-powershell.tp').slice(0, 1)
+      );
+    });
+
+    it('returns an employee workstation and no user record', () => {
+      expect(world.entities.map(({ source }) => source.entity)).toEqual([
+        expect.objectContaining({ type: 'host', sub_type: 'employee_workstation' }),
+      ]);
+    });
   });
 
   it('returns an attack that cites an alert the world does not seed', () => {

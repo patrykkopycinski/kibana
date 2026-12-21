@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'crypto';
 import {
+  ALERTZERO_BALANCED_INFERENCE_FEATURE_ID,
   ALERTZERO_INFERENCE_PARENT_FEATURE_ID,
   ALERTZERO_WORKERS_URL,
   buildServiceAccountUrl,
@@ -182,7 +183,7 @@ export const startWorker = async ({
 const SECURITY_HEADERS = { 'kbn-xsrf': 'true', 'x-elastic-internal-origin': 'kibana' };
 
 /** Creates a service account with the worker's built-in role and returns its id. */
-const createServiceAccount = async ({
+export const createWorkerServiceAccount = async ({
   apiClient,
   headers,
   spaceId,
@@ -193,8 +194,9 @@ const createServiceAccount = async ({
     headers: { ...headers, ...SECURITY_HEADERS },
     responseType: 'json',
     body: {
-      name: `${accountName}_journey_${randomUUID().slice(0, 8)}`.slice(0, 50),
-      description: `Journey ${workerId} (${spaceId})`,
+      // Unique, so a run never collides with an account that a failed run left behind.
+      name: `${accountName}_scout_${randomUUID().slice(0, 8)}`.slice(0, 50),
+      description: `Scout ${workerId} (${spaceId})`,
       roles: [getWorkerRoleName(accountName, { isServerless: false })],
     },
   });
@@ -202,7 +204,8 @@ const createServiceAccount = async ({
   return created.body.id;
 };
 
-const deleteServiceAccount = async ({
+/** Deletes a service account, and succeeds when it is already gone. */
+export const deleteServiceAccount = async ({
   apiClient,
   headers,
   serviceAccountId,
@@ -232,8 +235,50 @@ export const disableWorker = async ({
 const SEARCH_INFERENCE_SETTINGS_PATH = '/internal/search_inference_endpoints/settings';
 
 interface InferenceSettings {
-  data?: { features?: Array<{ feature_id: string; endpoints: unknown[] }> };
+  data?: { features?: Array<{ feature_id: string }> };
 }
+
+/**
+ * Points the given AlertZero model features of the space, and always the parent feature, at an
+ * inference endpoint or connector. The parent is pinned so enabling a worker is not blocked for
+ * lack of a model. Defaults to the balanced feature, which the review's agent steps run on.
+ */
+export const pinModelToEndpoint = async ({
+  apiClient,
+  headers,
+  spaceId,
+  endpointId,
+  featureIds = [ALERTZERO_BALANCED_INFERENCE_FEATURE_ID],
+}: SpaceArgs & {
+  endpointId: string;
+  featureIds?: readonly string[];
+}): Promise<void> => {
+  const settingsUrl = spaceUrl(SEARCH_INFERENCE_SETTINGS_PATH, spaceId);
+  const settingsHeaders = { ...headers, ...INTERNAL_V1_HEADERS };
+  const current = await apiClient.get<InferenceSettings>(settingsUrl, {
+    headers: settingsHeaders,
+    responseType: 'json',
+  });
+  expectStatus('Read the inference settings', current);
+  const pinned = new Set<string>([ALERTZERO_INFERENCE_PARENT_FEATURE_ID, ...featureIds]);
+  const others = (current.body.data?.features ?? []).filter(
+    ({ feature_id: featureId }) => !pinned.has(featureId)
+  );
+  const put = await apiClient.put(settingsUrl, {
+    headers: settingsHeaders,
+    responseType: 'json',
+    body: {
+      features: [
+        ...others,
+        ...[...pinned].map((featureId) => ({
+          feature_id: featureId,
+          endpoints: [{ id: endpointId }],
+        })),
+      ],
+    },
+  });
+  expectStatus('Pin the AlertZero features to the model', put);
+};
 
 /**
  * Satisfies the worker's `noModel` gate without a model: creates a space-scoped `.gen-ai`
@@ -267,31 +312,13 @@ export const pinModelToConnector = async ({
   );
   expectStatus('Create the journey model connector', connector);
   const { id: connectorId } = connector.body;
-
-  const settingsUrl = spaceUrl(SEARCH_INFERENCE_SETTINGS_PATH, spaceId);
-  const settingsHeaders = { ...headers, ...INTERNAL_V1_HEADERS };
-  const current = await apiClient.get<InferenceSettings>(settingsUrl, {
-    headers: settingsHeaders,
-    responseType: 'json',
+  await pinModelToEndpoint({
+    apiClient,
+    headers,
+    spaceId,
+    endpointId: connectorId,
+    featureIds: [],
   });
-  expectStatus('Read the inference settings', current);
-  const others = (current.body.data?.features ?? []).filter(
-    ({ feature_id: featureId }) => featureId !== ALERTZERO_INFERENCE_PARENT_FEATURE_ID
-  );
-  const put = await apiClient.put(settingsUrl, {
-    headers: settingsHeaders,
-    responseType: 'json',
-    body: {
-      features: [
-        ...others,
-        {
-          feature_id: ALERTZERO_INFERENCE_PARENT_FEATURE_ID,
-          endpoints: [{ id: connectorId }],
-        },
-      ],
-    },
-  });
-  expectStatus('Pin the AlertZero feature to the model', put);
   return connectorId;
 };
 
@@ -324,7 +351,12 @@ export const withWorker = async <T>(
   let serviceAccountId = prepared?.serviceAccountId;
   let enableSent = false;
   try {
-    serviceAccountId ??= await createServiceAccount({ apiClient, headers, spaceId, workerId });
+    serviceAccountId ??= await createWorkerServiceAccount({
+      apiClient,
+      headers,
+      spaceId,
+      workerId,
+    });
     enableSent = true;
     return await run(await startWorker({ ...args, serviceAccountId }));
   } finally {

@@ -5,66 +5,23 @@
  * 2.0.
  */
 
-import { randomUUID } from 'crypto';
 import {
   ALERTZERO_BALANCED_INFERENCE_FEATURE_ID,
-  ALERTZERO_INFERENCE_PARENT_FEATURE_ID,
   ALERTZERO_WORKERS_URL,
-  buildServiceAccountUrl,
   buildWorkerUrl,
-  getWorkerRoleName,
-  SECURITY_SERVICE_ACCOUNT_URL,
-  WORKER_SERVICE_ACCOUNT_NAMES,
   type ListWorkersResponse,
   type UpdateWorkerRequestBody,
 } from '@kbn/alertzero-common';
+import { pinModelToEndpoint } from '@kbn/alertzero-journey-harness';
 import { spaceUrl } from '../helpers';
 import { expectStatus, INTERNAL_V1_HEADERS, type SpaceArgs, type WorkerId } from './api';
 
-const SEARCH_INFERENCE_SETTINGS_PATH = 'internal/search_inference_endpoints/settings';
-
-interface InferenceSettings {
-  data?: { features?: Array<{ feature_id: string }> };
-}
-
-/** Points the given AlertZero model features of the space at an inference endpoint or connector. */
-export const pinModelToEndpoint = async ({
-  apiClient,
-  headers,
-  spaceId,
-  endpointId,
-  featureIds = [ALERTZERO_BALANCED_INFERENCE_FEATURE_ID],
-}: SpaceArgs & {
-  endpointId: string;
-  /** The features the review's agent steps run on. Defaults to the balanced one. */
-  featureIds?: readonly string[];
-}): Promise<void> => {
-  // The parent feature is pinned too, so enabling the worker is not blocked for lack of a model.
-  const settingsUrl = spaceUrl(SEARCH_INFERENCE_SETTINGS_PATH, spaceId);
-  const current = await apiClient.get<InferenceSettings>(settingsUrl, {
-    headers: { ...headers, ...INTERNAL_V1_HEADERS },
-    responseType: 'json',
-  });
-  expectStatus('Read the inference settings', current);
-  const pinned = new Set<string>([ALERTZERO_INFERENCE_PARENT_FEATURE_ID, ...featureIds]);
-  const features = (current.body.data?.features ?? []).filter(
-    ({ feature_id: featureId }) => !pinned.has(featureId)
-  );
-  const put = await apiClient.put(settingsUrl, {
-    headers: { ...headers, ...INTERNAL_V1_HEADERS },
-    responseType: 'json',
-    body: {
-      features: [
-        ...features,
-        ...[...pinned].map((featureId) => ({
-          feature_id: featureId,
-          endpoints: [{ id: endpointId }],
-        })),
-      ],
-    },
-  });
-  expectStatus('Pin the AlertZero features to the model', put);
-};
+// One copy of the account and model helpers, shared with the journey harness.
+export {
+  createWorkerServiceAccount,
+  deleteServiceAccount,
+  pinModelToEndpoint,
+} from '@kbn/alertzero-journey-harness';
 
 /**
  * Points the given AlertZero model features of the space at the LLM proxy and returns the
@@ -101,41 +58,6 @@ export const pinModelToProxy = async ({
   const { id: connectorId } = connector.body;
   await pinModelToEndpoint({ apiClient, headers, spaceId, endpointId: connectorId, featureIds });
   return connectorId;
-};
-
-/** Creates a service account with the worker's built-in role and returns its id. */
-export const createWorkerServiceAccount = async ({
-  apiClient,
-  headers,
-  spaceId,
-  workerId,
-}: SpaceArgs & { workerId: WorkerId }): Promise<string> => {
-  const accountName = WORKER_SERVICE_ACCOUNT_NAMES[workerId];
-  const created = await apiClient.post<{ id: string }>(SECURITY_SERVICE_ACCOUNT_URL, {
-    headers: { ...headers, 'kbn-xsrf': 'true', 'x-elastic-internal-origin': 'kibana' },
-    responseType: 'json',
-    body: {
-      // Unique, so a run never collides with an account that a failed run left behind.
-      name: `${accountName}_scout_${randomUUID().slice(0, 8)}`.slice(0, 50),
-      description: `Scout ${workerId} (${spaceId})`,
-      roles: [getWorkerRoleName(accountName, { isServerless: false })],
-    },
-  });
-  expectStatus('Create the worker service account', created);
-  return created.body.id;
-};
-
-/** Deletes a service account, and succeeds when it is already gone. */
-export const deleteServiceAccount = async ({
-  apiClient,
-  headers,
-  serviceAccountId,
-}: Omit<SpaceArgs, 'spaceId'> & { serviceAccountId: string }): Promise<void> => {
-  const deleted = await apiClient.delete(`${buildServiceAccountUrl(serviceAccountId)}?force=true`, {
-    headers: { ...headers, 'kbn-xsrf': 'true', 'x-elastic-internal-origin': 'kibana' },
-    responseType: 'json',
-  });
-  expectStatus('Delete the worker service account', deleted, [200, 204, 404]);
 };
 
 /** Enables or disables a worker in the space, with its settings when given. */

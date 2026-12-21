@@ -1,0 +1,289 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+
+import type { SpaceArgs } from './api';
+import { poll } from './api';
+import { decide } from './decide';
+import { proposalsFor } from './incident';
+import { startWorker, withWorker } from './worker';
+
+type ApiClient = SpaceArgs['apiClient'];
+type EsClient = Parameters<typeof proposalsFor>[0]['esClient'];
+
+interface Response {
+  statusCode: number;
+  body: unknown;
+}
+
+const WORKER_ID = 'system-security-floor-alert-triage';
+const SPACE = { headers: {}, spaceId: 'space-a' };
+
+/**
+ * An apiClient that answers the worker, executions and service-account routes, records each
+ * request as `<METHOD> <route>`, and returns `executions()` for the executions list.
+ */
+const workerApiClient = (
+  calls: string[],
+  { executions }: { executions: () => Array<{ id: string; startedAt: string }> }
+): ApiClient => {
+  const route = (url: string): string => {
+    if (url.includes('/api/workflows/workflow/')) return 'executions';
+    if (url.includes('/internal/alertzero/workers/')) return 'worker';
+    if (url.includes('/internal/alertzero/workers')) return 'workers';
+    if (url.includes('service_account')) return 'service-account';
+    return url;
+  };
+  const answer =
+    (method: string) =>
+    async (url: string): Promise<Response> => {
+      calls.push(`${method} ${route(url)}`);
+      switch (`${method} ${route(url)}`) {
+        case 'GET workers':
+          return {
+            statusCode: 200,
+            body: { workers: [{ id: WORKER_ID, enabled: false, settingsRevision: 1 }] },
+          };
+        case 'GET executions':
+          return { statusCode: 200, body: { results: executions(), total: 0, page: 1 } };
+        case 'POST service-account':
+          return { statusCode: 200, body: { id: 'sa-1' } };
+        default:
+          return { statusCode: 200, body: {} };
+      }
+    };
+  return {
+    get: answer('GET'),
+    post: answer('POST'),
+    patch: answer('PATCH'),
+    delete: answer('DELETE'),
+  } as unknown as ApiClient;
+};
+
+const startedNow = () => [{ id: 'exec-1', startedAt: new Date(Date.now() + 1_000).toISOString() }];
+
+describe('startWorker', () => {
+  it('returns the first execution that started after the PATCH, not an earlier run', async () => {
+    const calls: string[] = [];
+    const apiClient = workerApiClient(calls, {
+      executions: () => [
+        { id: 'left-behind', startedAt: new Date(Date.now() - 60_000).toISOString() },
+        { id: 'second', startedAt: new Date(Date.now() + 5_000).toISOString() },
+        { id: 'first', startedAt: new Date(Date.now() + 1_000).toISOString() },
+      ],
+    });
+
+    const started = await startWorker({
+      apiClient,
+      ...SPACE,
+      workerId: WORKER_ID,
+      serviceAccountId: 'sa-1',
+      timeoutMs: 1_000,
+    });
+
+    expect(started.executionId).toBe('first');
+    expect(started.workflowId).toBe(`${WORKER_ID}-space-a`);
+  });
+});
+
+describe('withWorker teardown', () => {
+  it('disables the worker, then deletes the account it created', async () => {
+    const calls: string[] = [];
+    const apiClient = workerApiClient(calls, { executions: startedNow });
+
+    const result = await withWorker({ apiClient, ...SPACE, workerId: WORKER_ID }, async () => 'ok');
+
+    expect(result).toBe('ok');
+    expect(calls).toEqual([
+      'POST service-account',
+      'GET workers',
+      'PATCH worker',
+      'GET executions',
+      'PATCH worker',
+      'DELETE service-account',
+    ]);
+  });
+
+  it('still disables the worker and deletes the account when run throws', async () => {
+    const calls: string[] = [];
+    const apiClient = workerApiClient(calls, { executions: startedNow });
+
+    await expect(
+      withWorker({ apiClient, ...SPACE, workerId: WORKER_ID }, async () => {
+        throw new Error('run failed');
+      })
+    ).rejects.toThrow('run failed');
+
+    expect(calls.slice(-2)).toEqual(['PATCH worker', 'DELETE service-account']);
+  });
+
+  it('still disables the worker and deletes the account when the first run never starts', async () => {
+    const calls: string[] = [];
+    const apiClient = workerApiClient(calls, { executions: () => [] });
+
+    await expect(
+      withWorker({ apiClient, ...SPACE, workerId: WORKER_ID, timeoutMs: 0 }, async () => 'ok')
+    ).rejects.toThrow(/Timed out after 0ms waiting for the first execution/);
+
+    expect(calls.slice(-2)).toEqual(['PATCH worker', 'DELETE service-account']);
+  });
+
+  it('runs the prerequisites cleanup after disabling, and keeps their account', async () => {
+    const calls: string[] = [];
+    const apiClient = workerApiClient(calls, { executions: startedNow });
+    const prerequisites = async () => ({
+      serviceAccountId: 'sa-hunt',
+      cleanup: async () => {
+        calls.push('cleanup');
+      },
+    });
+
+    await withWorker(
+      { apiClient, ...SPACE, workerId: WORKER_ID, prerequisites },
+      async () => undefined
+    );
+
+    expect(calls).not.toContain('POST service-account');
+    expect(calls).not.toContain('DELETE service-account');
+    expect(calls.slice(-2)).toEqual(['PATCH worker', 'cleanup']);
+  });
+
+  it('does not disable a worker it never enabled when the account cannot be created', async () => {
+    const calls: string[] = [];
+    const apiClient = {
+      ...workerApiClient(calls, { executions: startedNow }),
+      post: async () => {
+        calls.push('POST service-account');
+        return { statusCode: 403, body: { message: 'forbidden' } };
+      },
+    } as unknown as ApiClient;
+
+    await expect(
+      withWorker({ apiClient, ...SPACE, workerId: WORKER_ID }, async () => 'ok')
+    ).rejects.toThrow(/Create the worker service account: status 403/);
+
+    expect(calls).toEqual(['POST service-account']);
+  });
+});
+
+describe('poll', () => {
+  it('times out with what it waited for', async () => {
+    await expect(
+      poll('the thing', async () => undefined, { timeoutMs: 0, intervalMs: 1 })
+    ).rejects.toThrow('Timed out after 0ms waiting for the thing');
+  });
+
+  it('fails early when onPoll throws, without reading', async () => {
+    const read = jest.fn(async () => 'value');
+    await expect(
+      poll('the thing', read, {
+        timeoutMs: 60_000,
+        onPoll: () => {
+          throw new Error('the run failed');
+        },
+      })
+    ).rejects.toThrow('the run failed');
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('decide', () => {
+  // The clock moves with the timers, so the poll's deadline passes when they are advanced.
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const decideClient = (statuses: number[], posted: unknown[]) =>
+    ({
+      post: async (url: string, { body }: { body: unknown }) => {
+        posted.push({ url, body });
+        const statusCode = statuses.shift() ?? 200;
+        return { statusCode, body: {} };
+      },
+    }) as unknown as ApiClient;
+
+  it('retries while the route answers 409, then succeeds', async () => {
+    const posted: unknown[] = [];
+    const pending = decide({
+      apiClient: decideClient([409, 200], posted),
+      ...SPACE,
+      proposalId: 'p-1',
+      action: 'dismiss',
+    });
+    await jest.advanceTimersByTimeAsync(2_000);
+    await pending;
+
+    expect(posted).toHaveLength(2);
+    expect(posted[0]).toEqual({
+      url: '/s/space-a/internal/proposals/p-1/dismiss',
+      body: { dismissReason: 'no_reason' },
+    });
+  });
+
+  it('fails at once on a status other than 409', async () => {
+    const posted: unknown[] = [];
+    await expect(
+      decide({
+        apiClient: decideClient([500], posted),
+        ...SPACE,
+        proposalId: 'p-1',
+        action: 'approve',
+      })
+    ).rejects.toThrow(/approve proposal p-1: status 500/);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('gives up after timeoutMs while the route keeps answering 409', async () => {
+    const posted: unknown[] = [];
+    const pending = decide({
+      apiClient: decideClient([409, 409, 409], posted),
+      ...SPACE,
+      proposalId: 'p-1',
+      action: 'approve',
+      timeoutMs: 0,
+    });
+    const settled = expect(pending).rejects.toThrow(/Timed out after 0ms/);
+    await jest.advanceTimersByTimeAsync(2_000);
+    await settled;
+  });
+});
+
+describe('proposalsFor', () => {
+  it('joins the proposal tags of the incident alerts into one entry per proposal', async () => {
+    const search = jest.fn(async () => ({
+      hits: {
+        hits: [
+          {
+            _id: 'a1',
+            _source: { 'kibana.alert.workflow_tags': ['az:incident:i-1', 'az:proposal:p-1'] },
+          },
+          {
+            _id: 'a2',
+            _source: { 'kibana.alert.workflow_tags': ['az:proposal:p-1', 'az:proposal:p-2'] },
+          },
+          { _id: 'a3', _source: { 'kibana.alert.workflow_tags': 'not-a-list' } },
+          { _id: 'a4', _source: {} },
+        ],
+      },
+    }));
+
+    const proposals = await proposalsFor({
+      esClient: { search } as unknown as EsClient,
+      spaceId: 'space-a',
+      incidentId: 'i-1',
+    });
+
+    expect(proposals).toEqual([
+      { proposalId: 'p-1', alertIds: ['a1', 'a2'] },
+      { proposalId: 'p-2', alertIds: ['a2'] },
+    ]);
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        index: '.alerts-security.alerts-space-a',
+        query: { term: { 'kibana.alert.workflow_tags': 'az:incident:i-1' } },
+      })
+    );
+  });
+});

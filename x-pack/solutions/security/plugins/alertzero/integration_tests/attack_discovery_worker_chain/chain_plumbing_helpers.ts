@@ -52,7 +52,10 @@ export const managedWorkflowYaml = (workflowId: string): string => {
  * Built from the shipped definition so the fake repository lookup and a real one
  * cannot disagree about which YAML a workflow id names.
  */
-export const managedWorkflowDocumentSource = (workflowId: string) => ({
+export const managedWorkflowDocumentSource = (
+  workflowId: string,
+  resolveYaml: (id: string) => string = managedWorkflowYaml
+) => ({
   name: workflowId,
   description: '',
   enabled: true,
@@ -60,7 +63,7 @@ export const managedWorkflowDocumentSource = (workflowId: string) => ({
   managed: true,
   managedBy: 'alertzero',
   billable: false,
-  yaml: managedWorkflowYaml(workflowId),
+  yaml: resolveYaml(workflowId),
   created_at: new Date(0).toISOString(),
   updated_at: new Date(0).toISOString(),
   createdBy: 'system',

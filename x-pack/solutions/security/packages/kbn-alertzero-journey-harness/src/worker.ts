@@ -104,7 +104,7 @@ export interface StartedWorker {
 /**
  * Enables the worker in the space with a service account, and returns its first execution: the
  * first run of its per-space workflow that started after the PATCH. The caller disables the
- * worker in `finally` with `stopWorker`.
+ * worker in `finally` with `disableWorker`.
  */
 export const startWorker = async ({
   apiClient,

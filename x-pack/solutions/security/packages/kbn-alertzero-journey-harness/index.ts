@@ -14,6 +14,7 @@ export {
   pinModelToConnector,
   WORKER_SCHEDULE,
   FIRST_EXECUTION_TIMEOUT_MS,
+  JOURNEY_SCHEDULE_INTERVAL,
   type StartedWorker,
   type WorkerAutonomy,
   type WorkerId,

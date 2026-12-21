@@ -10,6 +10,7 @@ import os from 'os';
 import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import {
+  JOURNEY_SCHEDULE_INTERVAL,
   pinModelToConnector,
   readWorker,
   withWorker,
@@ -87,10 +88,16 @@ apiTest.describe(
 
             const after = await readWorker({ ...space, workerId: workerId as WorkerId });
             expect(after.enabled).toBe(false);
+            // WORKER_SCHEDULE decides whether the PATCH sent the journey interval: a worker that
+            // takes it stores it, and one that does not keeps its own schedule.
+            const acceptsInterval = WORKER_SCHEDULE[workerId as WorkerId].scheduleInterval;
+            expect(after.settings.scheduleInterval === JOURNEY_SCHEDULE_INTERVAL).toBe(
+              acceptsInterval
+            );
 
             const row = {
               workerId,
-              scheduleInterval: WORKER_SCHEDULE[workerId as WorkerId].scheduleInterval,
+              scheduleInterval: acceptsInterval,
               firstExecutionMs: started.firstExecutionMs,
               model: prerequisiteNotes[workerId] ?? 'pinModelToConnector',
             };

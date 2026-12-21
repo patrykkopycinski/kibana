@@ -30,8 +30,12 @@ import {
 } from '../../fixtures';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
-const TEST_TIMEOUT_MS = 180_000;
-const FIRST_EXECUTION_LIMIT_MS = 60_000;
+const TEST_TIMEOUT_MS = 240_000;
+/**
+ * The wait for the worker's first run. Its schedule is a fixed `every: "1m"`, so the first run
+ * can start a little over a minute after the PATCH; a 60s wait would flake on that.
+ */
+const FIRST_EXECUTION_LIMIT_MS = 120_000;
 
 /**
  * The harness end to end on the real routes: seed an incident, start a worker through its route,
@@ -77,9 +81,8 @@ apiTest.describe(
           expect(incidentTag(incident.incidentId)).toBe(`az:incident:${incident.incidentId}`);
 
           const { trace, verdict, started } = await withWorker(
-            { ...space, workerId: WORKER_ID },
+            { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_LIMIT_MS },
             async (worker) => {
-              // Fixed 1-minute schedule: the first execution follows the PATCH within a minute.
               expect(worker.firstExecutionMs).toBeLessThanOrEqual(FIRST_EXECUTION_LIMIT_MS);
               milestones.worker_started = new Date().toISOString();
               const chain = await followChain({

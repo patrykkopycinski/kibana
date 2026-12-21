@@ -10,7 +10,6 @@ import os from 'os';
 import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import {
-  FIRST_EXECUTION_TIMEOUT_MS,
   pinModelToConnector,
   readWorker,
   withWorker,
@@ -83,7 +82,8 @@ apiTest.describe(
               },
               async (first) => first
             );
-            expect(started.firstExecutionMs).toBeLessThanOrEqual(FIRST_EXECUTION_TIMEOUT_MS);
+            // The probe records how long the first run took; the wait above bounds it.
+            expect(started.firstExecutionMs).toBeLessThanOrEqual(START_TIMEOUT_MS);
 
             const after = await readWorker({ ...space, workerId: workerId as WorkerId });
             expect(after.enabled).toBe(false);

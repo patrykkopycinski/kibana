@@ -12,9 +12,10 @@ import {
   buildServiceAccountUrl,
   buildWorkerUrl,
   getWorkerRoleName,
+  getWorkerSettingsDeclaration,
   SECURITY_SERVICE_ACCOUNT_URL,
+  SYSTEM_SECURITY_WORKER_IDS,
   WORKER_SERVICE_ACCOUNT_NAMES,
-  type SYSTEM_SECURITY_WORKER_IDS,
   type ListWorkersResponse,
   type UpdateWorkerRequestBody,
 } from '@kbn/alertzero-common';
@@ -32,17 +33,23 @@ import {
 export type WorkerId = (typeof SYSTEM_SECURITY_WORKER_IDS)[number];
 export type WorkerAutonomy = 'manual' | 'assisted' | 'supervised';
 
-/** What each dispatcher accepts in a PATCH, from its settings declaration. */
-export const WORKER_SCHEDULE: Record<WorkerId, { scheduleInterval: boolean }> = {
-  'system-security-floor-alert-triage': { scheduleInterval: true },
-  'system-security-floor-attack-discovery': { scheduleInterval: true },
-  // Fixed `every: "1m"`; the strict settings schema rejects the field.
-  'system-security-forensics-endpoint-analysis': { scheduleInterval: false },
-  // Read-only: the route rejects it in a PATCH.
-  'system-security-hunt-continuous-threat-hunt': { scheduleInterval: false },
-  'system-security-detection-rule-tuning': { scheduleInterval: true },
-  'system-security-detection-rule-coverage': { scheduleInterval: true },
+/**
+ * Whether a worker's PATCH takes `scheduleInterval`, read from its settings declaration: it does
+ * when the declaration has the field and the field is not read-only. A worker without it (fixed
+ * `every: "1m"`) has a strict schema that rejects the field; a read-only one is refused by the route.
+ */
+const acceptsScheduleInterval = (workerId: WorkerId): boolean => {
+  const { scheduleInterval } = getWorkerSettingsDeclaration(workerId);
+  return scheduleInterval !== undefined && scheduleInterval.readOnly !== true;
 };
+
+/** What each dispatcher accepts in a PATCH, from its settings declaration. */
+export const WORKER_SCHEDULE = Object.fromEntries(
+  SYSTEM_SECURITY_WORKER_IDS.map((workerId) => [
+    workerId,
+    { scheduleInterval: acceptsScheduleInterval(workerId) },
+  ])
+) as Record<WorkerId, { scheduleInterval: boolean }>;
 
 /** The interval sent where the worker takes one: long enough that no second run joins the chain. */
 export const JOURNEY_SCHEDULE_INTERVAL = '24h';

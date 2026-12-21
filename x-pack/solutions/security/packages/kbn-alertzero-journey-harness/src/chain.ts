@@ -58,23 +58,27 @@ const readChildren = async ({
   headers,
   spaceId,
   executionId,
-}: SpaceArgs & { executionId: string }): Promise<ChildWorkflowExecutionItem[]> => {
+}: SpaceArgs & { executionId: string }): Promise<ChildWorkflowExecutionItem[] | undefined> => {
   const response = await apiClient.get<ChildWorkflowExecutionItem[]>(
     spaceUrl(`api/workflows/executions/${executionId}/children`, spaceId),
     { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
   );
   if (isTransientStatus(response.statusCode)) {
-    return [];
+    return undefined;
   }
   expectStatus(`Read the children of execution ${executionId}`, response);
   return response.body;
 };
 
-/** Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once. */
+/**
+ * Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once.
+ * Returns `undefined` when a read got a transient status, as the trace would then miss runs
+ * and could look settled.
+ */
 export const readChain = async ({
   rootExecutionId,
   ...space
-}: SpaceArgs & { rootExecutionId: string }): Promise<ChainTrace> => {
+}: SpaceArgs & { rootExecutionId: string }): Promise<ChainTrace | undefined> => {
   const nodes: ChainNode[] = [];
   const seen = new Set<string>();
   const queue: Array<{ executionId: string; parentExecutionId?: string }> = [
@@ -85,19 +89,23 @@ export const readChain = async ({
     if (next && !seen.has(next.executionId)) {
       seen.add(next.executionId);
       const execution = await readExecution({ ...space, executionId: next.executionId });
-      if (execution) {
-        nodes.push({
-          executionId: next.executionId,
-          workflowId: execution.workflowId ?? 'unknown',
-          status: execution.status,
-          parentExecutionId: next.parentExecutionId,
-          startedAt: execution.startedAt,
-          usage: execution.usage,
-        });
-        const children = await readChildren({ ...space, executionId: next.executionId });
-        for (const child of children) {
-          queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
-        }
+      if (!execution) {
+        return undefined;
+      }
+      nodes.push({
+        executionId: next.executionId,
+        workflowId: execution.workflowId ?? 'unknown',
+        status: execution.status,
+        parentExecutionId: next.parentExecutionId,
+        startedAt: execution.startedAt,
+        usage: execution.usage,
+      });
+      const children = await readChildren({ ...space, executionId: next.executionId });
+      if (!children) {
+        return undefined;
+      }
+      for (const child of children) {
+        queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
       }
     }
   }
@@ -126,6 +134,9 @@ export const followChain = async ({
     `the chain of ${rootExecutionId} to settle`,
     async () => {
       const trace = await readChain({ ...space, rootExecutionId });
+      if (!trace) {
+        return undefined;
+      }
       const settled = until
         ? until(trace)
         : trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));

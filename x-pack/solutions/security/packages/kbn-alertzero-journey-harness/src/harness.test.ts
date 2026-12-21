@@ -10,7 +10,7 @@ import os from 'os';
 import path from 'path';
 import { SYSTEM_SECURITY_WORKER_IDS } from '@kbn/alertzero-common';
 import type { ChainNode, ChainTrace } from './chain';
-import { runsOf } from './chain';
+import { readChain, runsOf } from './chain';
 import { buildRunRecord, writeRunRecord } from './run_record';
 import { assertJourney } from './verdict';
 import { ExecutionStatus } from '@kbn/workflows';
@@ -124,6 +124,47 @@ describe('chain', () => {
       node('a', ExecutionStatus.FAILED)
     );
     expect(runsOf(t, 'a')).toHaveLength(2);
+  });
+
+  /** Answers each execution and children read from the tables, and a 503 for `failChildrenOf`. */
+  const chainApiClient = (failChildrenOf?: string) =>
+    ({
+      get: async (url: string) => {
+        const children = url.match(/executions\/([^/?]+)\/children/);
+        if (children) {
+          return children[1] === failChildrenOf
+            ? { statusCode: 503, body: {} }
+            : {
+                statusCode: 200,
+                body: children[1] === 'root' ? [{ executionId: 'child' }] : [],
+              };
+        }
+        const executionId = url.match(/executions\/([^/?]+)/)?.[1];
+        return {
+          statusCode: 200,
+          body: { workflowId: `wf-${executionId}`, status: ExecutionStatus.COMPLETED },
+        };
+      },
+    }) as unknown as Parameters<typeof readChain>[0]['apiClient'];
+
+  it('reads the root and every run below it', async () => {
+    const read = await readChain({
+      apiClient: chainApiClient(),
+      headers: {},
+      spaceId: 'space',
+      rootExecutionId: 'root',
+    });
+    expect(read?.nodes.map(({ executionId }) => executionId)).toEqual(['root', 'child']);
+  });
+
+  it('returns no trace when a read is transient, so a missing run never looks settled', async () => {
+    const read = await readChain({
+      apiClient: chainApiClient('root'),
+      headers: {},
+      spaceId: 'space',
+      rootExecutionId: 'root',
+    });
+    expect(read).toBeUndefined();
   });
 });
 

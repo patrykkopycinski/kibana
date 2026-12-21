@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import type { MappingObjectProperty } from '@elastic/elasticsearch/lib/api/types';
 import type { EsClient } from '@kbn/scout-security';
 
 /** The alert tag every seeded alert carries, so a journey finds its own data. */
@@ -36,6 +37,53 @@ export interface IncidentArgs {
 
 const alertsIndex = ({ spaceId, index }: IncidentArgs): string =>
   index ?? `.alerts-security.alerts-${spaceId}`;
+
+const TEMPLATE_READY_TIMEOUT_MS = 60_000;
+
+type AlertsTemplate = Awaited<ReturnType<EsClient['indices']['simulateIndexTemplate']>>['template'];
+
+/** Kibana installs the security alerts template after start, so wait until it resolves. */
+const readAlertsTemplate = async (esClient: EsClient): Promise<AlertsTemplate> => {
+  const deadline = Date.now() + TEMPLATE_READY_TIMEOUT_MS;
+  for (;;) {
+    const { template } = await esClient.indices.simulateIndexTemplate({
+      name: '.internal.alerts-security.alerts-default-000001',
+    });
+    const alertFields = (
+      template?.mappings?.properties?.kibana as MappingObjectProperty | undefined
+    )?.properties?.alert as MappingObjectProperty | undefined;
+    if (alertFields?.properties?.workflow_tags?.type === 'keyword') return template;
+    if (Date.now() > deadline) {
+      throw new Error('The security alerts index template was not installed in time');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+};
+
+/**
+ * Makes sure the space's alerts alias exists before alerts are written to it. A rule's first run
+ * installs it; in a fresh space no rule has run, and a write to the bare name would make ES
+ * create a plain index that maps `kibana.alert.workflow_tags` as text. The index is created from
+ * the security alerts template instead, behind the alias, as the rule would.
+ */
+const ensureSpaceAlertsIndex = async (esClient: EsClient, spaceId: string): Promise<void> => {
+  const alias = `.alerts-security.alerts-${spaceId}`;
+  if (await esClient.indices.existsAlias({ name: alias })) return;
+  const template = await readAlertsTemplate(esClient);
+  try {
+    await esClient.indices.create({
+      index: `.internal.alerts-security.alerts-${spaceId}-000001`,
+      aliases: { [alias]: { is_write_index: true, is_hidden: true } },
+      // The alerts mapping has more fields than the default limit. The default space's lifecycle
+      // policy is left out: its rollover alias names the default space.
+      settings: { hidden: true, mapping: template.settings?.index?.mapping },
+      mappings: template.mappings,
+    });
+  } catch (error) {
+    // A rule's first run may have installed it in the meantime.
+    if (!(await esClient.indices.existsAlias({ name: alias }))) throw error;
+  }
+};
 
 /** The tag that marks an alert as part of the incident. */
 export const incidentTag = (incidentId: string): string => `${INCIDENT_TAG_PREFIX}${incidentId}`;
@@ -70,6 +118,9 @@ export const seedIncident = async ({
       },
     };
   });
+  if (args.index === undefined) {
+    await ensureSpaceAlertsIndex(args.esClient, args.spaceId);
+  }
   const bulk = await args.esClient.bulk({
     index: alertsIndex(args),
     refresh: 'wait_for',

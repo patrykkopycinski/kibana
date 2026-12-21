@@ -5,7 +5,8 @@ worker through the worker route, follow the workflow chain it runs, read its pro
 assert the journey and write a run record. The model behind a worker is either real or scripted
 through the LLM proxy (`scriptedReview`).
 
-- `seedIncident` writes alerts with the tag and returns the incident id.
+- `seedIncident` writes alerts with the tag and returns the incident id. In a space where no rule
+  has run yet, it first creates the space's alerts index from the security alerts template.
 - `withWorker` creates the worker's service account, enables the worker and returns its first
   execution, then disables the worker and deletes the account in `finally`. `startWorker` does the
   same without the account or the teardown.

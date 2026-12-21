@@ -45,7 +45,7 @@ export const JOURNEY_WORKFLOW_IDS = {
   floorAlertAnalysis: 'system-security-floor-alert-analysis',
   tuningSweep: 'system-security-rule-tuning-worker',
   tuningReview: 'system-security-rule-tuning-review',
-  coverageSweep: 'system-security-watch-detection',
+  coverageSweep: 'system-security-coverage-worker',
   coverageReview: 'system-security-coverage-review',
   abortStaleProposals: 'system-security-rule-abort-stale-proposals',
 } as const;
@@ -112,8 +112,9 @@ export interface JourneyFixture {
     batches: Array<{ rule_id: string; rule_name: string; alert_ids: string[] }>
   ) => void;
   /** Queues an ES response for the NEXT `elasticsearch.*` step hitting exactly
-   * `path` (e.g. `/_query`, `/ai-index-idx-security-investigations/_search`).
-   * Responses are consumed in order; an `Error` makes that step fail. */
+   * `path` (e.g. `/_query`, `/ai-index-idx-security-investigations/_search`), the
+   * query string ignored. Responses are consumed in order; an `Error` makes that
+   * step fail. */
   setEsResponse: (path: string, body: unknown) => void;
   esCalls: () => Array<{ path: string; body: unknown }>;
   /** Runs a top-level journey workflow to its first park or completion. Async
@@ -248,14 +249,16 @@ export const createJourneyFixture = (): JourneyFixture => {
   // Workflow lookups (`WorkflowRepository.getWorkflow`) and the ES steps both go
   // through the engine's mocked Elasticsearch client.
   const fakeEsRequest = jest.fn(
-    async (requestOptions: { path?: string; body?: Record<string, any> }) => {
+    async (requestOptions: { path?: string; body?: Record<string, any>; method?: string }) => {
       const body = requestOptions?.body ?? {};
-      const path = String(requestOptions?.path ?? '');
+      const path = String(requestOptions?.path ?? '').split('?')[0];
       const okShards = {
         timed_out: false,
         _shards: { total: 1, successful: 1, skipped: 0, failed: 0 },
       };
 
+      // A lookup of an id that does not ship reads as "not found", as the
+      // repository does on a cluster without that document.
       const workflowId = requestedWorkflowId(body?.query);
       if (workflowId && JOURNEY_WORKFLOW_ID_LIST.includes(workflowId)) {
         return {
@@ -265,6 +268,12 @@ export const createJourneyFixture = (): JourneyFixture => {
             total: { value: 1 },
           },
         };
+      }
+      // Any other workflow lookup (an id that does not ship, or the space
+      // copy of a managed id) reads as "not found", as the repository does on
+      // a cluster without that document.
+      if (workflowId) {
+        return { ...okShards, hits: { hits: [], total: { value: 0 } } };
       }
 
       esCalls.push({ path, body });

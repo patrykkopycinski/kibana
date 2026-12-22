@@ -304,6 +304,14 @@ export const createJourneyFixture = (): JourneyFixture => {
     asCurrentUser: { transport: { request: fakeEsRequest } },
     asInternalUser: engine.dependencies.coreStart.elasticsearch.client.asInternalUser,
   });
+  // `elasticsearch.esql.query` calls `asInternalUser.esql.query`, which the core
+  // mock answers with a bare default: routed through the same canned table at
+  // `/_query`, so a test can queue `values` rows per query in order.
+  (
+    engine.dependencies.coreStart.elasticsearch.client.asInternalUser.esql.query as jest.Mock
+  ).mockImplementation(async (params: Record<string, any>) =>
+    fakeEsRequest({ body: params, path: '/_query' })
+  );
 
   const table = installKibanaRequestTable({
     coreStart: engine.dependencies.coreStart,

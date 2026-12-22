@@ -68,12 +68,14 @@ hand-off tests (J1, J4, J5) included.
   future schema drift between the real step and this fake's assumptions fails
   loudly (a rendered `with:` that no longer validates) instead of silently
   degrading.
-- `kibana_request_fake.ts` — mocks `global.fetch`, which is what the built-in
-  `kibana.request` step type calls. Answers exactly the paths the chain's
-  `kibana.request` steps ever hit: the journal-note converse call, and the
-  review's read-back of the proposal decision (`GET /internal/proposals/:id`),
-  routed through the SAME `ProposalsService` instance the escalation gate
-  writes through.
+- `kibana_request_fake.ts` — mocks `coreStart.http.selfClient.asScoped(request).fetch`,
+  which is what `callKibanaApi` (behind every `kibana.request` step) calls.
+  Answers exactly the four routes the worker chain hits: the journal-note
+  converse call, the `kibana.SetAlertsStatus` call (`signals/status`), the
+  review's Attack Discovery `_find` read, and its read-back of the proposal
+  decision (`GET /internal/proposals/:id`), routed through the SAME
+  `ProposalsService` instance the escalation gate writes through. Any other
+  route throws.
 - `chain_plumbing_helpers.ts` — managed-YAML/document lookup helpers, and
   `driveChain()`: a driver loop that runs every PENDING execution, then
   resumes a parent once ITS CURRENT `workflow.execute` child (tracked

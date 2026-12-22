@@ -86,6 +86,16 @@ node scripts/jest_integration.js \
   branch, and the `failed` execution-state arm (an unknown
   `attack_discovery_id`, which fails `require_attack_discovery` in the fp/tp
   analysis child and reaches the review's `failed` arm).
+- `journey_chain_fixture.ts` — `createJourneyFixture()` for the per-journey
+  hand-off tests: runs one sweep with stubbed step outputs and canned ES
+  responses; each `workflow.executeAsync` child is recorded as a PENDING row
+  (workflow id, parent link, inputs) and never run.
+- `kibana_request_table.ts` — table-driven `kibana.request` fake: one canned
+  body per `METHOD path`, every call recorded, any undeclared route throws.
+- `j1_floor_alert_triage_handoff.test.ts`, `j4_tuning_sweep_handoffs.test.ts`,
+  `j5_coverage_sweep_handoffs.test.ts` — the `workflow-id:` hand-offs of the
+  Alert Triage, Rule Tuning and Detection Coverage sweeps, with their
+  fail-closed branches.
 
 ## Coverage notes
 

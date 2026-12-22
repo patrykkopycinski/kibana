@@ -38,10 +38,10 @@ import type { JourneyFixture } from './journey_chain_fixture';
  * review start does not stop the sweep.
  *
  * One shipped-behaviour finding this file pins rather than asserts as correct
- * (the YAML is out of this test's scope): `resolve_totals` reads the screen row
- * only inside a quoted `where_exp` argument, which the engine's rehydration
- * planner cannot see, so the row is blank and every review starts with
- * `total_alert_count` and `total_fp_count` at their `default: 0`.
+ * (the YAML is out of this test's scope): `resolve_totals` comes back empty, so
+ * every review starts with `total_alert_count` and `total_fp_count` at their
+ * `default: 0` instead of the screen row's counts. The cause is not established
+ * yet; when it is fixed, flip the pinned totals below to the screen row's values.
  */
 describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', () => {
   let fixture: JourneyFixture;

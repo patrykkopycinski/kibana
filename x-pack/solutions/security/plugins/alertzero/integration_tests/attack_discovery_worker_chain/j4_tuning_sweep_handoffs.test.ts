@@ -37,12 +37,11 @@ import type { JourneyFixture } from './journey_chain_fixture';
  * before any review, a rule the screen drops gets no review, and a failed
  * review start does not stop the sweep.
  *
- * One shipped-behaviour finding this file pins rather than asserts as correct
- * (the YAML is out of this test's scope): `resolve_totals` comes back empty, so
- * every review starts with `total_alert_count` and `total_fp_count` at their
- * `default: 0` instead of the screen row's counts. The cause is not established
- * yet. The `it.failing` case below asserts the intended totals and turns red
- * once the defect is fixed.
+ * The review's `total_alert_count` and `total_fp_count` come from the screen row
+ * with the same rule@revision key, matched by `where: '3', foreach.item[4]`. The
+ * key must be an unquoted argument: the engine's rehydration planner is blind to
+ * `foreach.item` inside a quoted `where_exp` predicate, so it never loaded the
+ * iteration's item and both totals fell back to 0.
  */
 describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', () => {
   let fixture: JourneyFixture;
@@ -177,7 +176,7 @@ describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', ()
           fp_count: 12,
           last_fp_at: LAST_FP_AT,
           alert_ids: ['alert-fp-1', 'alert-fp-2'],
-          // Asserted by the `it.failing` case below.
+          // Exact values asserted by 'hands the review the screen row totals'.
           total_alert_count: expect.any(Number),
           total_fp_count: expect.any(Number),
           autonomy_level: 'assisted',
@@ -188,10 +187,9 @@ describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', ()
       });
     });
 
-    // Known shipped defect (see the file header): `resolve_totals` comes back
-    // empty, so both totals arrive as 0. Turns red once it is fixed: then make
-    // this a plain `it`.
-    it.failing('hands the review the screen row totals', () => {
+    // Pins the rehydration fix: the key reaches `where` as an unquoted argument so
+    // the planner loads `foreach.item` (it is blind inside a quoted `where_exp`).
+    it('hands the review the screen row totals', () => {
       expect(fixture.child(JOURNEY_WORKFLOW_IDS.tuningReview).inputs).toMatchObject({
         total_alert_count: 40,
         total_fp_count: 30,

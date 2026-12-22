@@ -34,11 +34,18 @@ import type { JourneyFixture } from './journey_chain_fixture';
  * parent really read the child back. The children are never run here: each is
  * settled COMPLETED with a canned `workflow.output` (`setChildOutput`).
  *
+ * The branch's last two hand-offs are asserted the same way:
+ *   - `package_report` → `system-security-hunt-package-report`, which gets the
+ *     Investigation, the run id and the hunt's verdict (`huntStatus`, `failed`
+ *     when the hunt left no status);
+ *   - `write_run_conclusion` → `system-alertzero-journal-note`, which gets the
+ *     author, the Investigation conversation id and the rendered conclusion.
+ *     The note child owns its own no-op on an empty conversation id; the sweep
+ *     only passes the empty id through (that pass-through is asserted here).
+ *
  * Edges of this journey NOT covered at L1: the Worker's synchronous
- * `workflow.execute` of the sweep, which needs the chain runner; the third
- * hand-off of the branch, `package_report` → `system-security-hunt-package-report`
- * (driven here only so the branch finishes; asserted on the T16 follow-up);
- * the branch's closing journal note; and, L2-only, the hunt's own coordinator
+ * `workflow.execute` of the sweep, which needs the chain runner; and, L2-only,
+ * the hunt's own coordinator
  * route, `hunt_package_report.yaml`'s `workflow.executeAsync` of the proposal
  * gate and the gate's approve → action hop (`actionWorkflowId`, kind 2) and
  * the catalog hop (kind 3), which need the proposals service and the action
@@ -67,7 +74,6 @@ describe('J3: continuous threat hunt sweep -> find or create Investigation -> hu
     hit: false,
     sse_count: 0,
   };
-  /** Driven only so the branch finishes; its row is asserted by no test here. */
   const PACKAGE_REPORT_OUTPUT = { status: 'success', summary: 'Packaged 0 findings' };
 
   const stubRoutes = ({
@@ -96,6 +102,26 @@ describe('J3: continuous threat hunt sweep -> find or create Investigation -> hu
 
   const findOrCreateChild = () => fixture.child(JOURNEY_WORKFLOW_IDS.huntFindOrCreateInvestigation);
   const huntChild = () => fixture.child(JOURNEY_WORKFLOW_IDS.huntExecute);
+  const packageReportChild = () => fixture.child(JOURNEY_WORKFLOW_IDS.huntPackageReport);
+  const journalNoteChild = () => fixture.child(JOURNEY_WORKFLOW_IDS.journalNote);
+  /** Makes `workflow.execute` throw for one child id; every other child starts as usual. */
+  const disableChild = (workflowId: string, message: string) => {
+    const executeWorkflow = fixture.engine.workflowsExecutionEngineMock
+      .executeWorkflow as jest.Mock;
+    const realExecute = executeWorkflow.getMockImplementation();
+    executeWorkflow.mockImplementation(
+      async (workflow: { id: string; yaml: string }, context: Record<string, unknown>) => {
+        if (workflow.id === workflowId) {
+          throw new Error(message);
+        }
+        return realExecute?.(workflow, context);
+      }
+    );
+  };
+  const stepById = (stepId: string) =>
+    [...fixture.engine.stepExecutionRepositoryMock.stepExecutions.values()].find(
+      (step) => step.stepId === stepId
+    );
 
   beforeEach(() => {
     fixture = createJourneyFixture();
@@ -337,6 +363,13 @@ describe('J3: continuous threat hunt sweep -> find or create Investigation -> hu
     it('marks the branch partial only if the hunt reports so; here the canned hunt succeeds', () => {
       expect(fixture.stepOutput('resolve_run_outcome')).toMatchObject({ outcome: 'completed' });
     });
+
+    it('passes the empty conversation id through to package_report and the journal note', () => {
+      // Both children are started regardless: the note child's own
+      // `on-failure: continue` is what makes an empty id a no-op.
+      expect(packageReportChild().inputs).toMatchObject({ investigationConversationId: '' });
+      expect(journalNoteChild().inputs).toMatchObject({ conversation_id: '' });
+    });
   });
 
   describe('fail closed: the hunt child fails', () => {
@@ -373,6 +406,226 @@ describe('J3: continuous threat hunt sweep -> find or create Investigation -> hu
         ...fixture.engine.stepExecutionRepositoryMock.stepExecutions.values(),
       ].find((step) => step.stepId === 'report_worker_run_completed');
       expect(telemetry?.input).toMatchObject({ run_outcome: 'failed_all_items' });
+    });
+  });
+
+  describe('sweep -> package_report -> journal note', () => {
+    beforeEach(async () => {
+      stubRoutes();
+      stubChildOutputs();
+      await runSweep();
+    });
+
+    it('hands package_report exactly the ten inputs the step spells', () => {
+      expect(packageReportChild()).toMatchObject({
+        status: ExecutionStatus.COMPLETED,
+        workflowId: JOURNEY_WORKFLOW_IDS.huntPackageReport,
+        inputs: {
+          reportId: REPORT_ID,
+          investigationConversationId: INVESTIGATION_CONVERSATION_ID,
+          runId: JOURNEY_PARENT_EXECUTION_ID,
+          huntStatus: 'success',
+          hasConfirmedHit: false,
+          expectedSseCount: HUNT_OUTPUT.sse_count,
+          reportIntentTargets: [],
+          behaviors: [],
+          coverageGaps: [],
+          tier2_invoked: false,
+        },
+      });
+      expect(Object.keys(packageReportChild().inputs).sort()).toEqual([
+        'behaviors',
+        'coverageGaps',
+        'expectedSseCount',
+        'hasConfirmedHit',
+        'huntStatus',
+        'investigationConversationId',
+        'reportId',
+        'reportIntentTargets',
+        'runId',
+        'tier2_invoked',
+      ]);
+    });
+
+    it('carries a confirmed hunt through to package_report', async () => {
+      fixture.setChildOutput(JOURNEY_WORKFLOW_IDS.huntExecute, {
+        ...HUNT_OUTPUT,
+        hit: true,
+        sse_count: 2,
+        report_intent_targets: ['logs-*', null],
+        behaviors: [{ name: 'query-1' }],
+        coverage_gaps: [{ reason: 'unlinked_to_report' }],
+        tier2_invoked: true,
+      });
+      await runSweep();
+
+      expect(packageReportChild().inputs).toMatchObject({
+        huntStatus: 'success',
+        hasConfirmedHit: true,
+        expectedSseCount: 2,
+        // `compact` drops the nil target.
+        reportIntentTargets: ['logs-*'],
+        behaviors: [{ name: 'query-1' }],
+        coverageGaps: [{ reason: 'unlinked_to_report' }],
+        tier2_invoked: true,
+      });
+    });
+
+    it('links package_report to the sweep as a sync child of its step', () => {
+      expect(packageReportChild()).toMatchObject({
+        parentWorkflowId: JOURNEY_WORKFLOW_IDS.huntSweep,
+        parentWorkflowExecutionId: JOURNEY_PARENT_EXECUTION_ID,
+        parentStepId: 'package_report',
+        parentWorkflowInvocation: 'sync',
+      });
+    });
+
+    it('hands both children the sweep identity (run-as-mode: inherit)', () => {
+      expect(fixture.execution(packageReportChild().id)?.effectiveIdentity).toEqual(
+        JOURNEY_WORKER_IDENTITY
+      );
+      expect(fixture.execution(journalNoteChild().id)?.effectiveIdentity).toEqual(
+        JOURNEY_WORKER_IDENTITY
+      );
+    });
+
+    it('hands the journal note exactly the author, the Investigation conversation and the conclusion', () => {
+      const { inputs } = journalNoteChild();
+      expect(Object.keys(inputs).sort()).toEqual(['author_name', 'conversation_id', 'message']);
+      expect(inputs).toMatchObject({
+        author_name: 'Continuous Threat Hunt worker',
+        conversation_id: INVESTIGATION_CONVERSATION_ID,
+      });
+    });
+
+    it('renders the conclusion from the hunt and packaging outputs', () => {
+      const message = String(journalNoteChild().inputs.message);
+      expect(message).toContain('### Hunt Watch run completed');
+      expect(message).toContain(`- **Report:** \`${REPORT_ID}\``);
+      expect(message).toContain('- **Hunt:** No confirmed hits.');
+      expect(message).toContain('- **Packaging:** Packaged 0 findings');
+      expect(message).toContain(`- **Run:** \`${JOURNEY_PARENT_EXECUTION_ID}\``);
+      // The completed, clean arm carries no "what this means" paragraph.
+      expect(message).not.toContain('**What this means:**');
+    });
+
+    it('links the journal note to the sweep as a sync child of its step', () => {
+      expect(journalNoteChild()).toMatchObject({
+        status: ExecutionStatus.COMPLETED,
+        workflowId: JOURNEY_WORKFLOW_IDS.journalNote,
+        parentWorkflowId: JOURNEY_WORKFLOW_IDS.huntSweep,
+        parentWorkflowExecutionId: JOURNEY_PARENT_EXECUTION_ID,
+        parentStepId: 'write_run_conclusion',
+        parentWorkflowInvocation: 'sync',
+      });
+    });
+  });
+
+  describe('the verdicts travel to package_report and the conclusion', () => {
+    it('a hunt that left no status is huntStatus failed for packaging, yet counts as completed for the outcome', async () => {
+      stubRoutes();
+      stubChildOutputs();
+      fixture.setChildOutput(JOURNEY_WORKFLOW_IDS.huntExecute, { reason: 'no verdict' });
+      await runSweep();
+
+      expect(packageReportChild().inputs).toMatchObject({ huntStatus: 'failed' });
+      // The two expressions disagree on a statusless hunt: package_report's
+      // `default: 'failed'` covers a missing status, while resolve_run_outcome
+      // only matches `== 'failed'` and falls through to `completed`. Pinned as
+      // shipped; the conclusion below follows the outcome, not huntStatus.
+      expect(fixture.stepOutput('resolve_run_outcome')).toMatchObject({
+        outcome: 'completed',
+        incomplete_stage: '',
+      });
+      const message = String(journalNoteChild().inputs.message);
+      expect(message).toContain('### Hunt Watch run completed');
+      // The completed arm prints the headline (absent here), not the reason.
+      expect(message).toContain('- **Hunt:** .');
+      expect(message).not.toContain('no verdict');
+    });
+
+    it('a hunt that reports failed is huntStatus failed, and the conclusion is the failed one', async () => {
+      stubRoutes();
+      stubChildOutputs();
+      fixture.setChildOutput(JOURNEY_WORKFLOW_IDS.huntExecute, {
+        status: 'failed',
+        stage: 'coordinator',
+        reason: 'coordinator unavailable',
+      });
+      await runSweep();
+
+      expect(packageReportChild().inputs).toMatchObject({ huntStatus: 'failed' });
+      expect(fixture.stepOutput('resolve_run_outcome')).toMatchObject({
+        outcome: 'failed',
+        incomplete_stage: 'hunt',
+      });
+      const message = String(journalNoteChild().inputs.message);
+      expect(message).toContain('### Hunt Watch run failed: the hunt did not complete');
+      expect(message).toContain('- **Hunt:** did not complete. coordinator unavailable');
+      // The failed arm carries no Packaging line.
+      expect(message).not.toContain('**Packaging:**');
+      expect(message).toContain(
+        '- **What this means:** no findings or hunt evidence were recorded'
+      );
+    });
+
+    it('a packaging that did not complete makes the partial conclusion', async () => {
+      stubRoutes();
+      stubChildOutputs();
+      fixture.setChildOutput(JOURNEY_WORKFLOW_IDS.huntPackageReport, {
+        status: 'run_incomplete',
+        reason: 'proposal dispatch stopped',
+      });
+      await runSweep();
+
+      expect(packageReportChild().inputs).toMatchObject({ huntStatus: 'success' });
+      expect(fixture.stepOutput('resolve_run_outcome')).toMatchObject({ outcome: 'partial' });
+      const message = String(journalNoteChild().inputs.message);
+      expect(message).toContain('### Hunt Watch run partial: packaging did not complete');
+      expect(message).toContain('- **Packaging:** did not complete. proposal dispatch stopped.');
+    });
+  });
+
+  describe('fail closed: package_report fails to start', () => {
+    beforeEach(async () => {
+      stubRoutes();
+      stubChildOutputs();
+      disableChild(JOURNEY_WORKFLOW_IDS.huntPackageReport, 'package-report disabled');
+      await runSweep();
+    });
+
+    it('records no package_report or journal row and derives no outcome', () => {
+      expect(fixture.parentExecution()?.status).toBe(ExecutionStatus.COMPLETED);
+      expect(childWorkflowIds()).toEqual([
+        JOURNEY_WORKFLOW_IDS.huntFindOrCreateInvestigation,
+        JOURNEY_WORKFLOW_IDS.huntExecute,
+      ]);
+      expect(fixture.stepOutput('resolve_run_outcome')).toBeUndefined();
+      expect(stepById('package_report')?.error?.message).toContain('package-report disabled');
+      expect(stepById('report_worker_run_completed')?.input).toMatchObject({
+        run_outcome: 'failed_all_items',
+      });
+    });
+  });
+
+  describe('fail closed: the journal note fails to start', () => {
+    beforeEach(async () => {
+      stubRoutes();
+      stubChildOutputs();
+      disableChild(JOURNEY_WORKFLOW_IDS.journalNote, 'journal-note disabled');
+      await runSweep();
+    });
+
+    it('records no journal row and stops the branch at the note, before its outcome record', () => {
+      expect(fixture.parentExecution()?.status).toBe(ExecutionStatus.COMPLETED);
+      expect(childWorkflowIds()).toEqual([
+        JOURNEY_WORKFLOW_IDS.huntFindOrCreateInvestigation,
+        JOURNEY_WORKFLOW_IDS.huntExecute,
+        JOURNEY_WORKFLOW_IDS.huntPackageReport,
+      ]);
+      expect(fixture.stepOutput('resolve_run_outcome')).toMatchObject({ outcome: 'completed' });
+      expect(stepById('write_run_conclusion')?.error?.message).toContain('journal-note disabled');
+      expect(stepById('record_report_outcome')?.output).toBeUndefined();
     });
   });
 });

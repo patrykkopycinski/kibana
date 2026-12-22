@@ -482,8 +482,13 @@ export const createJourneyFixture = (): JourneyFixture => {
             maxTicks: 20,
           });
         } catch (error) {
+          // Usually a child left PENDING with no canned output, but driveChain
+          // also throws on maxTicks and a failed resume: keep the original.
           throw new Error(
-            'journey fixture: the sweep stayed parked on a child with no canned output (setChildOutput)'
+            `journey fixture: the sweep did not settle (a child with no canned output from setChildOutput keeps it parked): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { cause: error }
           );
         }
       }

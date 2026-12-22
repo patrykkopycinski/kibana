@@ -44,7 +44,7 @@ node scripts/jest_integration.js \
 ```
 
 The same config runs every `*.test.ts` file in this directory, the journey
-hand-off tests (J1, J4, J5) included.
+hand-off tests (J1, J3, J4, J5) included.
 
 ## Files
 
@@ -92,13 +92,16 @@ hand-off tests (J1, J4, J5) included.
 - `journey_chain_fixture.ts` — `createJourneyFixture()` for the per-journey
   hand-off tests: runs one sweep with stubbed step outputs and canned ES
   responses; each `workflow.executeAsync` child is recorded as a PENDING row
-  (workflow id, parent link, inputs) and never run.
+  (workflow id, parent link, inputs) and never run. A synchronous
+  `workflow.execute` child (`run(..., { driveChildren: true })`) is settled
+  COMPLETED with the test's canned output (`setChildOutput`) and the parked
+  parent is resumed through `driveChain`, so the edge after it renders too.
 - `kibana_request_table.ts` — table-driven `kibana.request` fake: one canned
   body per `METHOD path`, every call recorded, any undeclared route throws.
-- `j1_floor_alert_triage_handoff.test.ts`, `j4_tuning_sweep_handoffs.test.ts`,
-  `j5_coverage_sweep_handoffs.test.ts` — the `workflow-id:` hand-offs of the
-  Alert Triage, Rule Tuning and Detection Coverage sweeps, with their
-  fail-closed branches.
+- `j1_floor_alert_triage_handoff.test.ts`, `j3_hunt_sweep_handoffs.test.ts`,
+  `j4_tuning_sweep_handoffs.test.ts`, `j5_coverage_sweep_handoffs.test.ts` —
+  the `workflow-id:` hand-offs of the Alert Triage, Continuous Threat Hunt,
+  Rule Tuning and Detection Coverage sweeps, with their fail-closed branches.
 
 ## Coverage notes
 

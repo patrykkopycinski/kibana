@@ -12,6 +12,7 @@ import { getManagedWorkflowDefinition } from '@kbn/workflows/managed';
 import { createServerStepDefinition } from '@kbn/workflows-extensions/server';
 import type { z } from '@kbn/zod/v4';
 import { WorkflowRunFixture } from '@kbn/workflows-execution-engine/test_helpers';
+import { resumeWorkflow } from '@kbn/workflows-execution-engine/server/execution_functions';
 import {
   triageHeadroomStepCommonDefinition,
   triageMatchFpDecisionsStepCommonDefinition,
@@ -22,7 +23,11 @@ import { withFakeAuthorizationHeader } from './kibana_request_fake';
 import { installKibanaRequestTable } from './kibana_request_table';
 import type { KibanaRouteKey, RecordedKibanaCall } from './kibana_request_table';
 import { CHAIN_SPACE_ID } from './workflow_chain_runner';
-import { managedWorkflowDocumentSource, requestedWorkflowId } from './chain_plumbing_helpers';
+import {
+  driveChain,
+  managedWorkflowDocumentSource,
+  requestedWorkflowId,
+} from './chain_plumbing_helpers';
 
 export const JOURNEY_SPACE_ID = CHAIN_SPACE_ID;
 /** The id the parent runs under, so a child's `parentWorkflowExecutionId` can be asserted. */
@@ -48,6 +53,11 @@ export const JOURNEY_WORKFLOW_IDS = {
   coverageSweep: 'system-security-coverage-worker',
   coverageReview: 'system-security-coverage-review',
   abortStaleProposals: 'system-security-rule-abort-stale-proposals',
+  huntSweep: 'system-security-hunt-continuous-threat-hunt',
+  huntFindOrCreateInvestigation: 'system-security-hunt-find-or-create-investigation',
+  huntExecute: 'system-security-hunt-execute',
+  huntPackageReport: 'system-security-hunt-package-report',
+  journalNote: 'system-alertzero-journal-note',
 } as const;
 
 const JOURNEY_WORKFLOW_ID_LIST: string[] = Object.values(JOURNEY_WORKFLOW_IDS);
@@ -63,19 +73,23 @@ export const journeyWorkflowYaml = (workflowId: string): string => {
   if (!definition) {
     throw new Error(`Managed definition ${workflowId} does not exist`);
   }
+  const isHuntSweep = workflowId === JOURNEY_WORKFLOW_IDS.huntSweep;
   if ('yamlTemplate' in definition && typeof definition.yamlTemplate === 'function') {
+    // Hunt Watch locks its autonomy at manual (its template lowers anything else).
     return definition.yamlTemplate({
       settingsVersion: 1,
-      autonomyLevel: 'supervised',
-      scheduleInterval: '15m',
-      extras: {
-        autoCloseConfidenceScoreMinThreshold: 0.85,
-        budgetPerHour: 1300,
-        lookbackHours: 24,
-        minSeverity: 'low',
-        excludeBuildingBlocks: false,
-        excludedRuleTags: [],
-      },
+      autonomyLevel: isHuntSweep ? 'manual' : 'supervised',
+      scheduleInterval: isHuntSweep ? '4h' : '15m',
+      extras: isHuntSweep
+        ? {}
+        : {
+            autoCloseConfidenceScoreMinThreshold: 0.85,
+            budgetPerHour: 1300,
+            lookbackHours: 24,
+            minSeverity: 'low',
+            excludeBuildingBlocks: false,
+            excludedRuleTags: [],
+          },
     } as never);
   }
   if (!('yaml' in definition) || typeof definition.yaml !== 'string') {
@@ -117,9 +131,21 @@ export interface JourneyFixture {
    * step fail. */
   setEsResponse: (path: string, body: unknown) => void;
   esCalls: () => Array<{ path: string; body: unknown }>;
+  /**
+   * The `workflow.output` a child settled by `run({ driveChildren: true })`
+   * completes with, per child workflow id. A sync child with no canned output
+   * stays PENDING and its parent parks on it.
+   */
+  setChildOutput: (workflowId: string, output: Record<string, unknown>) => void;
   /** Runs a top-level journey workflow to its first park or completion. Async
-   * children are inserted as PENDING rows and never run. */
-  run: (workflowId: string, inputs?: Record<string, unknown>) => Promise<void>;
+   * children are inserted as PENDING rows and never run. With `driveChildren`,
+   * a sync child that has a canned output is settled COMPLETED and the parent
+   * is resumed until the sweep stops moving. */
+  run: (
+    workflowId: string,
+    inputs?: Record<string, unknown>,
+    options?: { driveChildren?: boolean }
+  ) => Promise<void>;
   execution: (executionId: string) => EsWorkflowExecution | undefined;
   /** The top-level execution of the last `run`. */
   parentExecution: () => EsWorkflowExecution | undefined;
@@ -319,12 +345,13 @@ export const createJourneyFixture = (): JourneyFixture => {
     routes: {},
   });
 
-  // The async seam: `workflow.executeAsync` calls `executeWorkflow` and reads
-  // the new execution back. This inserts the child's PENDING row into the SAME
-  // repository, with the parent link and inputs the real engine would write.
-  // Nothing ever runs the child: the sweep does not wait for it, and neither
-  // does the test.
+  // The child seam: `workflow.executeAsync` and `workflow.execute` both call
+  // `executeWorkflow` and read the new execution back. This inserts the
+  // child's row into the SAME repository, with the parent link and inputs the
+  // real engine would write. No child's steps are ever run.
   let childSequence = 0;
+  let childOutputs: Record<string, Record<string, unknown>> = {};
+  const childToParent = new Map<string, string>();
   (engine.workflowsExecutionEngineMock.executeWorkflow as jest.Mock).mockImplementation(
     async (workflow: { id: string; yaml: string }, context: Record<string, unknown>) => {
       childSequence += 1;
@@ -335,6 +362,14 @@ export const createJourneyFixture = (): JourneyFixture => {
               context.parentWorkflowExecutionId
             )
           : undefined;
+      if (typeof context.parentWorkflowExecutionId === 'string') {
+        childToParent.set(childExecutionId, context.parentWorkflowExecutionId);
+      }
+      // A sync (`workflow.execute`) child parks its parent in WAITING_FOR_CHILD.
+      // Nothing in this harness schedules the parent's wake, so the child is
+      // settled here with the test's canned output and `driveChain` resumes the
+      // parent; a child with no canned output stays PENDING and the parent parks.
+      const output = childOutputs[workflow.id];
       engine.workflowExecutionRepositoryMock.workflowExecutions.set(childExecutionId, {
         id: childExecutionId,
         spaceId: context.spaceId,
@@ -351,8 +386,9 @@ export const createJourneyFixture = (): JourneyFixture => {
           parentWorkflowExecutionId: context.parentWorkflowExecutionId,
           parentStepId: context.parentStepId,
           parentWorkflowInvocation: context.parentWorkflowInvocation,
+          ...(output ? { output } : {}),
         },
-        status: ExecutionStatus.PENDING,
+        status: output ? ExecutionStatus.COMPLETED : ExecutionStatus.PENDING,
         createdAt: new Date().toISOString(),
         createdBy: 'system',
         triggeredBy: 'workflow-step',
@@ -360,6 +396,21 @@ export const createJourneyFixture = (): JourneyFixture => {
       return { workflowExecutionId: childExecutionId };
     }
   );
+
+  const resumeParent = () =>
+    resumeWorkflow({
+      workflowRunId: JOURNEY_PARENT_EXECUTION_ID,
+      spaceId: CHAIN_SPACE_ID,
+      signal: engine.taskAbortController.signal,
+      logger: engine.loggerMock,
+      config: engine.configMock,
+      fakeRequest: engine.fakeKibanaRequest,
+      dependencies: engine.dependencies,
+      workflowsExecutionEngine: engine.workflowsExecutionEngineMock,
+      internalResumeWorkflowExecution: engine.internalResumeWorkflowExecutionMock,
+      workflowExecutionRepository: engine.workflowExecutionRepositoryMock as never,
+      stepExecutionRepository: engine.stepExecutionRepositoryMock as never,
+    });
 
   const parentSteps = () =>
     [...engine.stepExecutionRepositoryMock.stepExecutions.values()]
@@ -401,8 +452,11 @@ export const createJourneyFixture = (): JourneyFixture => {
     setEsResponse: (path, body) => {
       esResponses.set(path, [...(esResponses.get(path) ?? []), body]);
     },
+    setChildOutput: (workflowId, output) => {
+      childOutputs = { ...childOutputs, [workflowId]: output };
+    },
     esCalls: () => esCalls.map((call) => ({ ...call })),
-    run: async (workflowId, inputs = {}) => {
+    run: async (workflowId, inputs = {}, { driveChildren = false } = {}) => {
       await engine.runWorkflow({
         workflowYaml: journeyWorkflowYaml(workflowId),
         workflowId,
@@ -413,6 +467,26 @@ export const createJourneyFixture = (): JourneyFixture => {
       // A step that retries or waits parks the run; re-tick it to a terminal
       // status the way Task Manager would.
       await engine.driveToTerminal();
+      if (driveChildren) {
+        // Every child is settled on start, so there is nothing to run: only
+        // the parked parent is resumed. A child left PENDING on purpose (no
+        // canned output) keeps the parent parked and the loop gives up.
+        try {
+          await driveChain({
+            repository: engine.workflowExecutionRepositoryMock,
+            run: async () => {},
+            resume: async () => {
+              await resumeParent();
+            },
+            childToParent,
+            maxTicks: 20,
+          });
+        } catch (error) {
+          throw new Error(
+            'journey fixture: the sweep stayed parked on a child with no canned output (setChildOutput)'
+          );
+        }
+      }
     },
     execution: (executionId) =>
       engine.workflowExecutionRepositoryMock.workflowExecutions.get(executionId),

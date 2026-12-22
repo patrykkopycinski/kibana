@@ -103,6 +103,8 @@ export const readWorker = async ({
 
 export interface StartedWorker {
   executionId: string;
+  /** The service account the worker was enabled with; gone once `withWorker` has torn down. */
+  serviceAccountId: string;
   /** Milliseconds from sending the PATCH to the first execution's start. */
   firstExecutionMs: number;
   /** The per-space workflow the worker installed. */
@@ -169,6 +171,7 @@ export const startWorker = async ({
     );
     return {
       executionId: first.id,
+      serviceAccountId,
       firstExecutionMs: Math.max(0, Date.parse(first.startedAt) - patchedAt),
       workflowId,
     };
@@ -215,6 +218,26 @@ export const deleteServiceAccount = async ({
     responseType: 'json',
   });
   expectStatus('Delete the worker service account', deleted, [200, 204, 404]);
+};
+
+/**
+ * Reads a service account through the security route. Returns `undefined` when the route answers
+ * 404, i.e. the account no longer exists.
+ */
+export const readServiceAccount = async ({
+  apiClient,
+  headers,
+  serviceAccountId,
+}: Omit<SpaceArgs, 'spaceId'> & { serviceAccountId: string }): Promise<unknown> => {
+  const response = await apiClient.get(buildServiceAccountUrl(serviceAccountId), {
+    headers: { ...headers, ...SECURITY_HEADERS },
+    responseType: 'json',
+  });
+  if (response.statusCode === 404) {
+    return undefined;
+  }
+  expectStatus(`Read service account ${serviceAccountId}`, response);
+  return response.body;
 };
 
 /** Disables the worker. Its settings stay as they were. */

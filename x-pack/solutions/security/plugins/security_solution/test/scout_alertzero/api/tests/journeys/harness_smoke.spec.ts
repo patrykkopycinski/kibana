@@ -11,9 +11,11 @@ import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import {
   assertJourney,
+  descendantsOfRoot,
   followChain,
   incidentTag,
   pinModelToConnector,
+  readServiceAccount,
   readWorker,
   seedIncident,
   withWorker,
@@ -98,14 +100,24 @@ apiTest.describe(
 
           expect(trace.rootExecutionId).toBe(started.executionId);
           expect(trace.nodes.map(({ executionId }) => executionId)).toContain(started.executionId);
+          // The trace holds the root and its descendants only: a run the worker's own schedule
+          // started meanwhile is another root and would fail this.
+          expect(descendantsOfRoot(trace)).toStrictEqual(trace.nodes);
           expect(verdict).toMatchObject({
             passed: true,
             workflows: { [started.workflowId]: 'reached' },
           });
 
-          // Teardown left the worker disabled.
+          // Teardown left the worker disabled and deleted the service account it was enabled with.
           const after = await readWorker({ ...space, workerId: WORKER_ID });
           expect(after.enabled).toBe(false);
+          expect(
+            await readServiceAccount({
+              apiClient,
+              headers: adminHeaders,
+              serviceAccountId: started.serviceAccountId,
+            })
+          ).toBeUndefined();
 
           const { record, file } = await writeRunRecord(trace, verdict, {
             dir: path.join(os.tmpdir(), 'az-journey-smoke'),

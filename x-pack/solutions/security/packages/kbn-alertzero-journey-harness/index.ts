@@ -11,6 +11,7 @@ export {
   withWorker,
   disableWorker,
   readWorker,
+  readServiceAccount,
   pinModelToConnector,
   pinModelToEndpoint,
   createWorkerServiceAccount,
@@ -23,7 +24,15 @@ export {
   type WorkerId,
   type WorkerPrerequisites,
 } from './src/worker';
-export { followChain, readChain, runsOf, type ChainNode, type ChainTrace } from './src/chain';
+export {
+  followChain,
+  readChain,
+  runsOf,
+  descendsFromRoot,
+  descendantsOfRoot,
+  type ChainNode,
+  type ChainTrace,
+} from './src/chain';
 export { decide } from './src/decide';
 export { assertJourney, type ExpectedJourney, type JourneyVerdict } from './src/verdict';
 export {

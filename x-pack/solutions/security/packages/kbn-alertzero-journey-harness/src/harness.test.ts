@@ -10,12 +10,12 @@ import os from 'os';
 import path from 'path';
 import { SYSTEM_SECURITY_WORKER_IDS } from '@kbn/alertzero-common';
 import type { ChainNode, ChainTrace } from './chain';
-import { readChain, runsOf } from './chain';
+import { descendsFromRoot, descendantsOfRoot, readChain, runsOf } from './chain';
 import { buildRunRecord, writeRunRecord } from './run_record';
 import { assertJourney } from './verdict';
 import { ExecutionStatus } from '@kbn/workflows';
 import { INTERNAL_V1_HEADERS } from './api';
-import { startWorker, WORKER_SCHEDULE } from './worker';
+import { readServiceAccount, startWorker, WORKER_SCHEDULE } from './worker';
 
 const node = (workflowId: string, status: ChainNode['status'], totalTokens = 0): ChainNode => ({
   executionId: `${workflowId}-exec`,
@@ -124,6 +124,25 @@ describe('chain', () => {
       node('a', ExecutionStatus.FAILED)
     );
     expect(runsOf(t, 'a')).toHaveLength(2);
+  });
+
+  it('keeps the root and every run below it, and leaves out a run that is another root', () => {
+    const t = trace(
+      { ...node('worker', ExecutionStatus.COMPLETED), executionId: 'root' },
+      { ...node('child', ExecutionStatus.COMPLETED), executionId: 'c1', parentExecutionId: 'root' },
+      {
+        ...node('grandchild', ExecutionStatus.COMPLETED),
+        executionId: 'c2',
+        parentExecutionId: 'c1',
+      },
+      { ...node('worker', ExecutionStatus.COMPLETED), executionId: 'later-scheduled-run' }
+    );
+    expect(descendantsOfRoot(t).map(({ executionId }) => executionId)).toEqual([
+      'root',
+      'c1',
+      'c2',
+    ]);
+    expect(descendsFromRoot(t, t.nodes[3])).toBe(false);
   });
 
   /** Answers each execution and children read from the tables, and a 503 for `failChildrenOf`. */
@@ -243,6 +262,22 @@ const recordingApiClient = (requests: Recorded[], workerId: string) => {
   } as unknown as Parameters<typeof startWorker>[0]['apiClient'];
 };
 
+describe('service account teardown', () => {
+  const accountApiClient = (statusCode: number) =>
+    ({
+      get: async () => ({ statusCode, body: statusCode === 200 ? { id: 'sa-1' } : {} }),
+    }) as unknown as Parameters<typeof readServiceAccount>[0]['apiClient'];
+
+  it('readServiceAccount returns the account while it exists and undefined once the route answers 404', async () => {
+    const args = { apiClient: accountApiClient(200), headers: {}, serviceAccountId: 'sa-1' };
+    expect(await readServiceAccount(args)).toEqual({ id: 'sa-1' });
+    expect(await readServiceAccount({ ...args, apiClient: accountApiClient(404) })).toBeUndefined();
+    await expect(readServiceAccount({ ...args, apiClient: accountApiClient(500) })).rejects.toThrow(
+      'Read service account sa-1: status 500'
+    );
+  });
+});
+
 describe('API version headers', () => {
   it('startWorker sends the internal version to the worker route and the public one to the executions route', async () => {
     const requests: Recorded[] = [];
@@ -260,6 +295,7 @@ describe('API version headers', () => {
       timeoutMs: 1_000,
     });
     expect(started.executionId).toBe('exec-1');
+    expect(started.serviceAccountId).toBe('sa-1');
 
     const executions = requests.filter((r) => r.url.includes('/api/workflows/workflow/'));
     expect(executions).toHaveLength(1);

@@ -145,6 +145,35 @@ export const followChain = async ({
     { timeoutMs, intervalMs }
   );
 
+/**
+ * Whether `node` is the root of `trace` or was started, through any number of runs, by a run
+ * that is: a walk up the parent links recorded in the trace.
+ */
+export const descendsFromRoot = (trace: ChainTrace, node: ChainNode): boolean => {
+  const parents = new Map(
+    trace.nodes.map(({ executionId, parentExecutionId }) => [executionId, parentExecutionId])
+  );
+  let cursor: ChainNode | undefined = node;
+  for (let depth = 0; depth <= trace.nodes.length; depth++) {
+    if (cursor.executionId === trace.rootExecutionId) {
+      return true;
+    }
+    const parentId = parents.get(cursor.executionId);
+    cursor = parentId ? trace.nodes.find(({ executionId }) => executionId === parentId) : undefined;
+    if (!cursor) {
+      return false;
+    }
+  }
+  return false;
+};
+
+/**
+ * The runs of the trace that are the root or its descendants. A later scheduled run of the same
+ * worker is another root, so it is not among them.
+ */
+export const descendantsOfRoot = (trace: ChainTrace): ChainNode[] =>
+  trace.nodes.filter((node) => descendsFromRoot(trace, node));
+
 /** The runs of a workflow in the trace. */
 export const runsOf = (trace: ChainTrace, workflowId: string): ChainNode[] =>
   trace.nodes.filter((node) => node.workflowId === workflowId);

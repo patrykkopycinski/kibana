@@ -41,7 +41,8 @@ import type { JourneyFixture } from './journey_chain_fixture';
  * (the YAML is out of this test's scope): `resolve_totals` comes back empty, so
  * every review starts with `total_alert_count` and `total_fp_count` at their
  * `default: 0` instead of the screen row's counts. The cause is not established
- * yet; when it is fixed, flip the pinned totals below to the screen row's values.
+ * yet. The `it.failing` case below asserts the intended totals and turns red
+ * once the defect is fixed.
  */
 describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', () => {
   let fixture: JourneyFixture;
@@ -176,15 +177,24 @@ describe('J4: detection rule tuning sweep hand-offs (workflow.executeAsync)', ()
           fp_count: 12,
           last_fp_at: LAST_FP_AT,
           alert_ids: ['alert-fp-1', 'alert-fp-2'],
-          // Pinned defect 1: the screen row (40 alerts, 30 FPs) never reaches
-          // `resolve_totals`, so both totals fall back to 0.
-          total_alert_count: 0,
-          total_fp_count: 0,
+          // Asserted by the `it.failing` case below.
+          total_alert_count: expect.any(Number),
+          total_fp_count: expect.any(Number),
           autonomy_level: 'assisted',
           analysis_window_days: 7,
           preview_invocation_count: 2,
           parent_run_id: JOURNEY_PARENT_EXECUTION_ID,
         },
+      });
+    });
+
+    // Known shipped defect (see the file header): `resolve_totals` comes back
+    // empty, so both totals arrive as 0. Turns red once it is fixed: then make
+    // this a plain `it`.
+    it.failing('hands the review the screen row totals', () => {
+      expect(fixture.child(JOURNEY_WORKFLOW_IDS.tuningReview).inputs).toMatchObject({
+        total_alert_count: 40,
+        total_fp_count: 30,
       });
     });
 

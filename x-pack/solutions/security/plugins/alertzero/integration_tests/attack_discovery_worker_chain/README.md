@@ -43,7 +43,8 @@ node scripts/jest_integration.js \
   --runInBand
 ```
 
-26/26 chain tests passing as of this suite's introduction, plus 7 contract tests for `workflow_chain_runner.ts`.
+The same config runs every `*.test.ts` file in this directory, the journey
+hand-off tests (J1, J4, J5) included.
 
 ## Files
 

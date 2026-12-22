@@ -38,8 +38,9 @@ import type {
  * `callKibanaApi` calls to reach a `kibana.request` step's target — real HTTP
  * is not available in this harness.
  *
- * Routes exactly the three paths the AlertZero worker chain's `kibana.request`
- * steps ever hit:
+ * Routes exactly the four paths the AlertZero worker chain's `kibana.request`
+ * steps ever hit (the fourth, `kibana.SetAlertsStatus`, is described below the
+ * list); any other path throws:
  *  - `GET /api/attack_discovery/_find?ids=…` — the review's `resolve_display_text`
  *    step, which reads the discovery's analyst-facing title and summary. Answered
  *    from the same seeded Attack Discovery document the FP/TP analysis loads. An

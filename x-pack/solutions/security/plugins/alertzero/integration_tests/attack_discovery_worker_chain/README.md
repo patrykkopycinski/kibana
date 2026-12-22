@@ -43,7 +43,8 @@ node scripts/jest_integration.js \
   --runInBand
 ```
 
-26/26 chain tests passing as of this suite's introduction, plus 7 contract tests for `workflow_chain_runner.ts`.
+The same config runs every `*.test.ts` file in this directory, the journey
+hand-off tests (J1, J3, J4, J5) included.
 
 ## Files
 
@@ -67,12 +68,14 @@ node scripts/jest_integration.js \
   future schema drift between the real step and this fake's assumptions fails
   loudly (a rendered `with:` that no longer validates) instead of silently
   degrading.
-- `kibana_request_fake.ts` — mocks `global.fetch`, which is what the built-in
-  `kibana.request` step type calls. Answers exactly the paths the chain's
-  `kibana.request` steps ever hit: the journal-note converse call, and the
-  review's read-back of the proposal decision (`GET /internal/proposals/:id`),
-  routed through the SAME `ProposalsService` instance the escalation gate
-  writes through.
+- `kibana_request_fake.ts` — mocks `coreStart.http.selfClient.asScoped(request).fetch`,
+  which is what `callKibanaApi` (behind every `kibana.request` step) calls.
+  Answers exactly the four routes the worker chain hits: the journal-note
+  converse call, the `kibana.SetAlertsStatus` call (`signals/status`), the
+  review's Attack Discovery `_find` read, and its read-back of the proposal
+  decision (`GET /internal/proposals/:id`), routed through the SAME
+  `ProposalsService` instance the escalation gate writes through. Any other
+  route throws.
 - `chain_plumbing_helpers.ts` — managed-YAML/document lookup helpers, and
   `driveChain()`: a driver loop that runs every PENDING execution, then
   resumes a parent once ITS CURRENT `workflow.execute` child (tracked
@@ -86,6 +89,19 @@ node scripts/jest_integration.js \
   branch, and the `failed` execution-state arm (an unknown
   `attack_discovery_id`, which fails `require_attack_discovery` in the fp/tp
   analysis child and reaches the review's `failed` arm).
+- `journey_chain_fixture.ts` — `createJourneyFixture()` for the per-journey
+  hand-off tests: runs one sweep with stubbed step outputs and canned ES
+  responses; each `workflow.executeAsync` child is recorded as a PENDING row
+  (workflow id, parent link, inputs) and never run. A synchronous
+  `workflow.execute` child (`run(..., { driveChildren: true })`) is settled
+  COMPLETED with the test's canned output (`setChildOutput`) and the parked
+  parent is resumed through `driveChain`, so the edge after it renders too.
+- `kibana_request_table.ts` — table-driven `kibana.request` fake: one canned
+  body per `METHOD path`, every call recorded, any undeclared route throws.
+- `j1_floor_alert_triage_handoff.test.ts`, `j3_hunt_sweep_handoffs.test.ts`,
+  `j4_tuning_sweep_handoffs.test.ts`, `j5_coverage_sweep_handoffs.test.ts` —
+  the `workflow-id:` hand-offs of the Alert Triage, Continuous Threat Hunt,
+  Rule Tuning and Detection Coverage sweeps, with their fail-closed branches.
 
 ## Coverage notes
 

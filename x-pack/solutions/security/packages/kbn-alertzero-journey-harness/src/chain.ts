@@ -60,6 +60,32 @@ export const readExecution = async ({
   return response.body;
 };
 
+/** Reads the execution route: its status and body, for a caller that treats 404 on its own. */
+const readExecutionStatus = async (
+  args: SpaceArgs & { executionId: string }
+): Promise<{ statusCode: number; body: WorkflowExecutionDto }> =>
+  args.apiClient.get<WorkflowExecutionDto>(
+    spaceUrl(`api/workflows/executions/${args.executionId}?includeOutput=false`, args.spaceId),
+    { headers: { ...args.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+  );
+
+/** How many consecutive polls a child may answer 404 before the teardown stops waiting for it. */
+export const CHILD_NOT_FOUND_POLLS = 3;
+
+/**
+ * The execution route answered 404 for a child on `CHILD_NOT_FOUND_POLLS` consecutive walks: it
+ * was purged, and no wait brings it back.
+ */
+export class ChildNotFoundError extends Error {
+  readonly executionId: string;
+
+  constructor(executionId: string) {
+    super(`Execution ${executionId} answered 404 on ${CHILD_NOT_FOUND_POLLS} consecutive reads`);
+    this.name = 'ChildNotFoundError';
+    this.executionId = executionId;
+  }
+}
+
 /**
  * True when the route answers 404 for the execution: it is gone, or its space is. Used by the
  * teardown, which has nothing to wait for then.
@@ -67,10 +93,7 @@ export const readExecution = async ({
 export const isExecutionMissing = async (
   args: SpaceArgs & { executionId: string }
 ): Promise<boolean> => {
-  const response = await args.apiClient.get<WorkflowExecutionDto>(
-    spaceUrl(`api/workflows/executions/${args.executionId}?includeOutput=false`, args.spaceId),
-    { headers: { ...args.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
-  );
+  const response = await readExecutionStatus(args);
   if (isTransientStatus(response.statusCode) && response.statusCode !== 404) {
     return false;
   }
@@ -96,6 +119,47 @@ const readChildren = async ({
   return response.body;
 };
 
+/** Steps per page of the `/steps` route: its default and its maximum, so a run needs the fewest pages. */
+export const STEPS_PAGE_SIZE = 1_000;
+
+/**
+ * Every step of the execution, through every page of `/steps`: the route pages its answer and
+ * caps the page size, so one read of a longer run would miss its last steps. Returns `undefined`
+ * while a page answers a transient status. A page that adds nothing before `total` is reached
+ * fails the read: the route and this walk would otherwise loop forever.
+ */
+const readAllSteps = async ({
+  apiClient,
+  headers,
+  spaceId,
+  executionId,
+}: SpaceArgs & { executionId: string }): Promise<EsWorkflowStepExecution[] | undefined> => {
+  const steps: EsWorkflowStepExecution[] = [];
+  for (let page = 1; ; page++) {
+    const response = await apiClient.get<WorkflowStepExecutionListDto>(
+      spaceUrl(
+        `api/workflows/executions/${executionId}/steps?page=${page}&size=${STEPS_PAGE_SIZE}`,
+        spaceId
+      ),
+      { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+    );
+    if (isTransientStatus(response.statusCode)) {
+      return undefined;
+    }
+    expectStatus(`Read page ${page} of the steps of execution ${executionId}`, response);
+    const { total } = response.body;
+    if (steps.length + response.body.results.length >= total) {
+      return [...steps, ...response.body.results];
+    }
+    if (response.body.results.length === 0) {
+      throw new Error(
+        `Read the steps of execution ${executionId}: page ${page} holds no step with ${total} expected and ${steps.length} read`
+      );
+    }
+    steps.push(...response.body.results);
+  }
+};
+
 /**
  * The runs an execution started through `workflow.executeAsync`, read from the step list and
  * then each async step's own route: the list leaves out input and output, and the child's
@@ -107,15 +171,11 @@ const readAsyncChildren = async ({
   spaceId,
   executionId,
 }: SpaceArgs & { executionId: string }): Promise<string[] | undefined> => {
-  const steps = await apiClient.get<WorkflowStepExecutionListDto>(
-    spaceUrl(`api/workflows/executions/${executionId}/steps`, spaceId),
-    { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
-  );
-  if (isTransientStatus(steps.statusCode)) {
+  const steps = await readAllSteps({ apiClient, headers, spaceId, executionId });
+  if (!steps) {
     return undefined;
   }
-  expectStatus(`Read the steps of execution ${executionId}`, steps);
-  const asyncStepIds = steps.body.results
+  const asyncStepIds = steps
     .filter(({ stepType }) => stepType === WORKFLOW_EXECUTE_ASYNC_STEP_TYPE)
     .map(({ id }) => id);
   const children: string[] = [];
@@ -137,14 +197,59 @@ const readAsyncChildren = async ({
 };
 
 /**
+ * `readExecution` for a walk below `rootExecutionId`: the root is read as it is, and a child that
+ * keeps answering 404 is reported missing through `ChildNotFoundError` instead of holding the walk
+ * as transient.
+ */
+const readChainExecution = async ({
+  executionId,
+  rootExecutionId,
+  notFoundCounts,
+  ...space
+}: SpaceArgs & {
+  executionId: string;
+  rootExecutionId: string;
+  notFoundCounts?: Map<string, number>;
+}): Promise<WorkflowExecutionDto | undefined> => {
+  const response = await readExecutionStatus({ ...space, executionId });
+  if (response.statusCode !== 404) {
+    notFoundCounts?.delete(executionId);
+    if (isTransientStatus(response.statusCode)) {
+      return undefined;
+    }
+    expectStatus(`Read execution ${executionId}`, response);
+    return response.body;
+  }
+  if (executionId === rootExecutionId || !notFoundCounts) {
+    // Transient, like a 5xx: a run that was just started is not readable yet.
+    return undefined;
+  }
+  const count = (notFoundCounts.get(executionId) ?? 0) + 1;
+  notFoundCounts.set(executionId, count);
+  if (count >= CHILD_NOT_FOUND_POLLS) {
+    throw new ChildNotFoundError(executionId);
+  }
+  return undefined;
+};
+
+/**
  * Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once.
  * Returns `undefined` when a read got a transient status, as the trace would then miss runs
  * and could look settled.
  */
 export const readChain = async ({
   rootExecutionId,
+  notFoundCounts,
   ...space
-}: SpaceArgs & { rootExecutionId: string }): Promise<ChainTrace | undefined> => {
+}: SpaceArgs & {
+  rootExecutionId: string;
+  /**
+   * Counts, per run below the root, in how many consecutive walks the execution route answered
+   * 404 for it. A child that was just started is not readable yet, so the first 404s are waited
+   * out; once a run reaches `CHILD_NOT_FOUND_POLLS` the walk throws `ChildNotFoundError`.
+   */
+  notFoundCounts?: Map<string, number>;
+}): Promise<ChainTrace | undefined> => {
   const nodes: ChainNode[] = [];
   const seen = new Set<string>();
   const queue: Array<{
@@ -156,7 +261,12 @@ export const readChain = async ({
     const next = queue.shift();
     if (next && !seen.has(next.executionId)) {
       seen.add(next.executionId);
-      const execution = await readExecution({ ...space, executionId: next.executionId });
+      const execution = await readChainExecution({
+        ...space,
+        executionId: next.executionId,
+        rootExecutionId,
+        notFoundCounts,
+      });
       if (!execution) {
         return undefined;
       }

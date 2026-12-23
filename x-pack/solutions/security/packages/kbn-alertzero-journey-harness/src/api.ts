@@ -45,6 +45,14 @@ export const expectStatus = <TBody>(
 export const isTransientStatus = (statusCode: number): boolean =>
   statusCode === 404 || statusCode >= 500;
 
+/** Thrown by `poll` when `read` stayed undefined for the whole `timeoutMs`. */
+export class PollTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PollTimeoutError';
+  }
+}
+
 /** Runs before each poll of a wait, and throws to fail the wait early. */
 export type PollHook = () => void | Promise<void>;
 
@@ -65,7 +73,7 @@ export const poll = async <T>(
       return value;
     }
     if (Date.now() > deadline) {
-      throw new Error(`Timed out after ${timeoutMs}ms waiting for ${what}`);
+      throw new PollTimeoutError(`Timed out after ${timeoutMs}ms waiting for ${what}`);
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }

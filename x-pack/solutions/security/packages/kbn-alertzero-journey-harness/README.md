@@ -38,11 +38,26 @@ was recorded for older runs.
 Each `ChainNode` below the root carries `invocation: 'sync' | 'async'` and `parentExecutionId`.
 
 `withWorker` waits before it tears down: once `run` returns, `waitForChainToSettle` polls the
-chain of the first execution (`CHAIN_SETTLE_TIMEOUT_MS`, 15 minutes; `settleTimeoutMs` overrides,
-`0` skips) until every run is terminal, and only then disables the worker and deletes the service
-account, so an async child is never cut short. On a timeout it reports the runs still open through
-`log` (stderr by default) and tears down anyway. When the first execution itself reads 404 (its
-space is gone), there is nothing to wait for.
+chain of the first execution until every run is terminal, and only then disables the worker and
+deletes the service account, so an async child is never cut short.
+
+- After `run` returned: at most `CHAIN_SETTLE_TIMEOUT_MS` (90 s; `settleTimeoutMs` overrides, `0`
+  skips). The default is lower than the 15 minutes a forensics child can take on purpose: the
+  journey specs set a 240 s Playwright timeout, and the first run alone can take up to two minutes
+  to start, so a longer wait would be killed by Playwright before the disable and the delete ran,
+  leaving the worker enabled. A spec whose children need more passes `settleTimeoutMs` and raises
+  its own test timeout to match, rather than every spec deriving one.
+- After `run` threw: at most `FAILED_RUN_SETTLE_TIMEOUT_MS` (20 s, or `settleTimeoutMs` if lower).
+  The test has already failed and its deadline is near, so the teardown must not wait it out.
+
+On a timeout it reports the runs still open through `log` (stderr by default) and tears down
+anyway. A child that answers 404 on `CHILD_NOT_FOUND_POLLS` (3) consecutive polls was purged: the
+wait ends at once with a log line naming it (the first 404s are waited out, as a child that was
+just started is not readable yet). When the first execution itself reads 404 (its space is gone),
+there is nothing to wait for.
+
+`/steps` is read page by page (`page`, `size` 1000) until the steps read reach `total`; a page
+that adds no step before that fails the read instead of looping.
 
 ## Worker start probe
 

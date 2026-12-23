@@ -81,6 +81,11 @@ const TEST_TIMEOUT_MS = 300_000;
 const GATE_TIMEOUT_MS = 180_000;
 /** From the decision to the last run of the chain ending. */
 const SETTLE_TIMEOUT_MS = 120_000;
+/**
+ * The teardown's own wait for the chain: a case leaves the worker only after its chain settled,
+ * so the wait is one read, and this bounds the harness's default inside the test timeout.
+ */
+const TEARDOWN_SETTLE_TIMEOUT_MS = 30_000;
 /** Between two reads of a chain while the review may be parking on its gate. */
 const GATE_POLL_INTERVAL_MS = 1_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
@@ -262,6 +267,9 @@ apiTest.describe(
             ...space,
             workerId: WORKER_ID,
             autonomy: 'assisted',
+            settleTimeoutMs: TEARDOWN_SETTLE_TIMEOUT_MS,
+            settleIntervalMs: GATE_POLL_INTERVAL_MS,
+            log: (message) => log.info(message),
           },
           async (worker) => {
             milestone('worker_started');

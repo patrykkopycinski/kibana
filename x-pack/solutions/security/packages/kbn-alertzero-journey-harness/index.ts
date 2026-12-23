@@ -66,6 +66,7 @@ export {
   type ScriptedReview,
   type StructuredAnswerPicker,
   type TextReplyPicker,
+  type ForcedToolArgsPicker,
 } from './src/scripted_model';
 export {
   poll,

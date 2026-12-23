@@ -74,15 +74,17 @@ const buildAnalysisReply = (verdict: AnalysisVerdict): Record<string, unknown> =
 });
 
 /**
- * The verdict the analysis contract does not list. An agent that returns it fails the analysis
- * run at `require_supported_verdict`, which is the journey's fail-closed path.
+ * A reply the agent's output schema accepts and the analysis contract rejects: a verdict with an
+ * empty summary. It fails the analysis run at `require_supported_verdict`, which is the
+ * journey's fail-closed path. A verdict outside the enum never gets there: the agent rejects the
+ * tool call first.
  */
 export const INVALID_ANALYSIS_REPLY: Record<string, unknown> = {
   ...buildAnalysisReply('true_positive'),
-  verdict: 'probably_fine',
+  summary_markdown: '',
 };
 
-/** Answers the analysis with a verdict the contract rejects. */
+/** Answers the analysis with a payload the contract rejects. */
 export const pickInvalidAnalysisAnswer: StructuredAnswerPicker = (schemaProperties) =>
   sameProperties(schemaProperties, ANALYSIS_SCHEMA_PROPERTIES) ? INVALID_ANALYSIS_REPLY : undefined;
 

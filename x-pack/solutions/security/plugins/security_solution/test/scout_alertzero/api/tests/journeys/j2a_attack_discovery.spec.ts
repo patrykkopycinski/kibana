@@ -75,10 +75,13 @@ import {
   pickInvalidAnalysisAnswer,
 } from '../../fixtures/journeys/j2a/scripted_replies';
 
-/** The whole case must fit the Scout worker timeout (240 s), with room for teardown. */
-const TEST_TIMEOUT_MS = 230_000;
-/** Generation and the review take minutes on their own; the two chain waits share the budget. */
-const CHAIN_TIMEOUT_MS = 110_000;
+/** Set per case: the first case on a cold stack is still in its review after 230 s. */
+const TEST_TIMEOUT_MS = 420_000;
+/**
+ * Per chain wait. The analysis retries a failed run twice, 30 s and 60 s later, so the chain of
+ * the invalid case needs more than 90 s on top of the runs themselves to settle.
+ */
+const CHAIN_TIMEOUT_MS = 240_000;
 const STEP_READ_TIMEOUT_MS = 60_000;
 const SUMMARY_WAIT_TIMEOUT_MS = 30_000;
 
@@ -540,7 +543,7 @@ apiTest.describe(
     );
 
     apiTest(
-      'invalid: an unsupported verdict fails the analysis and the review takes no lifecycle action',
+      'invalid: an unusable analysis payload fails the analysis and the review takes no lifecycle action',
       async ({ apiClient, apiServices, esClient, log }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const fixtures = { apiClient, apiServices, esClient, log };
@@ -560,6 +563,12 @@ apiTest.describe(
             failedClosed: [ANALYSIS_WORKFLOW_ID],
           });
           expect(verdict.problems).toStrictEqual([]);
+          // It failed at the verdict contract, not on an unrelated error.
+          const analysis = await readExecutionWithOutput(
+            space,
+            singleRun(outcome.trace, ANALYSIS_WORKFLOW_ID).executionId
+          );
+          expect(analysis?.error?.message).toContain('FP/TP analysis produced no usable payload');
 
           expect(await listProposals(space, outcome.investigationId)).toStrictEqual([]);
           const metadata = (await readInvestigation(space, outcome.investigationId)).metadata as

@@ -7,7 +7,7 @@
 
 import type { SpaceArgs } from './api';
 import { poll } from './api';
-import { followChain } from './chain';
+import { findRunStartedAfter, followChain } from './chain';
 import { decide } from './decide';
 import { proposalsFor } from './incident';
 import { startWorker, withWorker } from './worker';
@@ -193,15 +193,16 @@ describe('poll', () => {
 
 describe('followChain', () => {
   /** An apiClient answering one completed root run without children. */
-  const chainClient = (onRead: (url: string) => void): ApiClient => ({
-    get: async (url: string): Promise<Response> => {
-      onRead(url);
-      if (url.includes('/children')) {
-        return { statusCode: 200, body: [] };
-      }
-      return { statusCode: 200, body: { id: 'root-1', status: 'completed' } };
-    },
-  });
+  const chainClient = (onRead: (url: string) => void): ApiClient =>
+    ({
+      get: async (url: string): Promise<Response> => {
+        onRead(url);
+        if (url.includes('/children')) {
+          return { statusCode: 200, body: [] };
+        }
+        return { statusCode: 200, body: { id: 'root-1', status: 'completed' } };
+      },
+    }) as unknown as ApiClient;
 
   it('runs onPoll before each read, and fails the wait when it throws', async () => {
     const order: string[] = [];
@@ -211,7 +212,9 @@ describe('followChain', () => {
       rootExecutionId: 'root-1',
       timeoutMs: 1_000,
       intervalMs: 1,
-      onPoll: () => order.push('onPoll'),
+      onPoll: () => {
+        order.push('onPoll');
+      },
     });
     expect(order[0]).toBe('onPoll');
     expect(order.length).toBeGreaterThan(1);
@@ -230,6 +233,48 @@ describe('followChain', () => {
       })
     ).rejects.toThrow('the model was not answered');
     expect(reads).toHaveLength(0);
+  });
+  it('lists the runs of the workflow and keeps the earliest one started at or after `since`', async () => {
+    const lists: string[] = [];
+    const apiClient = {
+      get: async (url: string): Promise<Response> => {
+        lists.push(url);
+        return {
+          statusCode: 200,
+          body: {
+            results: [
+              { id: 'old', startedAt: '2026-01-01T00:00:00.000Z', status: 'completed' },
+              { id: 'late', startedAt: '2026-01-01T00:00:05.000Z', status: 'completed' },
+              { id: 'first', startedAt: '2026-01-01T00:00:02.000Z', status: 'running' },
+            ],
+          },
+        };
+      },
+    } as unknown as ApiClient;
+    const run = await findRunStartedAfter({
+      ...SPACE,
+      apiClient,
+      workflowId: 'sweep',
+      since: Date.parse('2026-01-01T00:00:01.000Z'),
+    });
+    expect(run).toMatchObject({ executionId: 'first', workflowId: 'sweep' });
+    expect(lists[0]).toContain('/api/workflows/workflow/sweep/executions');
+  });
+
+  it('returns undefined while the workflow lists no run started at or after `since`', async () => {
+    const apiClient = {
+      get: async (): Promise<Response> => ({
+        statusCode: 200,
+        body: { results: [{ id: 'old', startedAt: '2026-01-01T00:00:00.000Z' }] },
+      }),
+    } as unknown as ApiClient;
+    const run = await findRunStartedAfter({
+      ...SPACE,
+      apiClient,
+      workflowId: 'sweep',
+      since: Date.parse('2026-01-01T00:00:01.000Z'),
+    });
+    expect(run).toBeUndefined();
   });
 });
 

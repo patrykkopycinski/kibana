@@ -14,8 +14,7 @@ import { ExecutionStatus, isTerminalStatus, type WorkflowExecutionDto } from '@k
 import {
   assertJourney,
   decide,
-  descendantsOfRoot,
-  followChain,
+  findRunStartedAfter,
   incidentTag,
   poll,
   proposalsFor,
@@ -236,13 +235,43 @@ apiTest.describe(
           async (worker) => {
             milestones.worker_started = new Date().toISOString();
 
+            // The worker starts its sweep with `workflow.executeAsync`, so the sweep is a run of
+            // its own with no parent link: the chain the journey follows is rooted at the sweep,
+            // and the worker's run is recorded as what started it.
+            const sweep = await poll(
+              `the worker to start a ${TUNING_SWEEP_WORKFLOW_ID} sweep`,
+              () =>
+                findRunStartedAfter({
+                  ...space,
+                  workflowId: TUNING_SWEEP_WORKFLOW_ID,
+                  since: Date.parse(milestones.worker_started) - 1_000,
+                }),
+              { timeoutMs: GATE_TIMEOUT_MS, onPoll: journey.onPoll }
+            );
+            milestones.sweep_started = new Date().toISOString();
+            const readJourney = async (): Promise<ChainTrace | undefined> => {
+              // The worker's run, then the sweep's chain: the worker started the sweep, and the
+              // API has no parent link for it, so the trace records it that way.
+              const workerChain = await readChain({
+                ...space,
+                rootExecutionId: worker.executionId,
+              });
+              const chain = await readChain({ ...space, rootExecutionId: sweep.executionId });
+              return workerChain && chain
+                ? {
+                    rootExecutionId: sweep.executionId,
+                    nodes: [...workerChain.nodes, ...chain.nodes],
+                  }
+                : undefined;
+            };
+
             // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
             // status does not tell it apart from a review still diagnosing. What does is the
             // proposal: the gate is reached once the review's proposal tags the incident. A
             // review that ended without one (too few false positives, a rejected model answer)
             // leaves the chain settled instead.
             const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
-              const current = await readChain({ ...space, rootExecutionId: worker.executionId });
+              const current = await readJourney();
               if (!current) {
                 return undefined;
               }
@@ -271,12 +300,19 @@ apiTest.describe(
               milestones.decided = new Date().toISOString();
             }
 
-            const trace = await followChain({
-              ...space,
-              rootExecutionId: worker.executionId,
-              timeoutMs: SETTLE_TIMEOUT_MS,
-              onPoll: journey.onPoll,
-            });
+            const trace = await poll(
+              `the journey's chain to settle`,
+              async () => {
+                const current = await readJourney();
+                return current?.nodes.every(({ status }) => isTerminalStatus(status))
+                  ? current
+                  : undefined;
+              },
+              {
+                timeoutMs: SETTLE_TIMEOUT_MS,
+                onPoll: journey.onPoll,
+              }
+            );
 
             milestones.chain_settled = new Date().toISOString();
             const verdict = assertJourney(trace, { reached, skipped });
@@ -303,7 +339,8 @@ apiTest.describe(
         );
 
         journey.verifyModelCalls();
-        expect(descendantsOfRoot(outcome.trace)).toStrictEqual(outcome.trace.nodes);
+        // The worker's run is kept as the first node, with the sweep's chain below it.
+        expect(outcome.trace.nodes[0]?.workflowId).toBe(WORKER_ID);
         await check({
           trace: outcome.trace,
           verdict: outcome.verdict,

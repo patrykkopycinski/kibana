@@ -218,9 +218,13 @@ const expectCommonChain = (outcome: JourneyOutcome, expected: { handoff: boolean
     ),
     `${ATTACH_WORKFLOW_ID} is a child of the runner`
   ).toBe(true);
+  // The floor worker's execution is the root; its workflow id is the worker id suffixed with the
+  // space, so it is read from the root node rather than spelled out.
+  const floor = trace.nodes.find(({ executionId }) => executionId === trace.rootExecutionId);
+  expect(floor, 'the root of the chain was read').toBeDefined();
   const verdict = assertJourney(trace, {
     reached: [
-      WORKER_ID,
+      String(floor?.workflowId),
       RUNNER_WORKFLOW_ID,
       GENERATION_WORKFLOW_ID,
       ATTACH_WORKFLOW_ID,

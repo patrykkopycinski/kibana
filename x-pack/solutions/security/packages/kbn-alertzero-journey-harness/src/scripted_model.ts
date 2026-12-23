@@ -95,6 +95,14 @@ export type ForcedToolArgsPicker = (
 export type TextReplyPicker = (body: ProxyRequestBody) => string | undefined;
 
 /**
+ * Returns a tool call for a request that forces no tool call, or undefined for the text reply.
+ * An agent that must exercise a tool before its structured answer (the forensic agent calls
+ * `security.alertzero.actions.list`) is scripted here: the proxy answers with the call, the agent
+ * runs the real tool, and its next request carries the tool result.
+ */
+export type ToolCallPicker = (body: ProxyRequestBody) => LLMMessage | undefined;
+
+/**
  * A plain text reply ends the agent's research phase, so the agent goes straight to its
  * structured answer. A forced call the model has no reply for also gets text.
  */
@@ -102,13 +110,14 @@ const reply = (
   body: ProxyRequestBody,
   pickStructuredAnswer: StructuredAnswerPicker,
   pickTextReply: TextReplyPicker = () => undefined,
-  pickForcedToolArgs: ForcedToolArgsPicker = () => undefined
+  pickForcedToolArgs: ForcedToolArgsPicker = () => undefined,
+  pickToolCall: ToolCallPicker = () => undefined
 ): LLMMessage => {
   const forced = forcedCall(body, pickStructuredAnswer, pickForcedToolArgs);
   if (forced) {
     return forced.args ? createToolCallMessage(forced.toolName, forced.args) : DEFAULT_TEXT;
   }
-  return pickTextReply(body) ?? DEFAULT_TEXT;
+  return pickToolCall(body) ?? pickTextReply(body) ?? DEFAULT_TEXT;
 };
 
 const DEFAULT_TEXT = 'The investigation is complete.';
@@ -118,6 +127,8 @@ export interface ScriptedModel {
   answeredToolCalls: string[];
   /** Tool names of the forced calls the model had no reply for. A test expects none. */
   unansweredToolCalls: string[];
+  /** Tool names the model called on an unforced request, in order. */
+  toolCalls: string[];
   /** Requests the proxy answered with an error because no interceptor was free. */
   unmatchedRequestCount: () => number;
   stop: () => void;
@@ -133,6 +144,7 @@ export const startScriptedModel = ({
   pickStructuredAnswer,
   pickTextReply,
   pickForcedToolArgs,
+  pickToolCall,
 }: {
   proxy: LlmProxy;
   log: ToolingLog;
@@ -141,10 +153,13 @@ export const startScriptedModel = ({
   pickTextReply?: TextReplyPicker;
   /** Answers the forced tool calls outside `structured_answer` and `FIXED_TOOL_ARGS`. */
   pickForcedToolArgs?: ForcedToolArgsPicker;
+  /** Calls a tool on an unforced request, before the text reply is considered. */
+  pickToolCall?: ToolCallPicker;
 }): ScriptedModel => {
   let stopped = false;
   const answeredToolCalls: string[] = [];
   const unansweredToolCalls: string[] = [];
+  const toolCalls: string[] = [];
   proxy.clear();
 
   // A proxy interceptor answers one request, and the wait for it ends after 30 seconds. An
@@ -168,8 +183,19 @@ export const startScriptedModel = ({
             }
             return true;
           },
-          responseMock: (body) =>
-            reply(body, pickStructuredAnswer, pickTextReply, pickForcedToolArgs),
+          responseMock: (body) => {
+            const message = reply(
+              body,
+              pickStructuredAnswer,
+              pickTextReply,
+              pickForcedToolArgs,
+              pickToolCall
+            );
+            if (typeof message === 'object' && message?.tool_calls !== undefined) {
+              toolCalls.push(...message.tool_calls.map(({ function: { name } }) => name));
+            }
+            return message;
+          },
         })
         .completeAfterIntercept();
     } catch (err) {
@@ -190,6 +216,7 @@ export const startScriptedModel = ({
   return {
     answeredToolCalls,
     unansweredToolCalls,
+    toolCalls,
     unmatchedRequestCount: () =>
       proxy.interceptedRequests.filter(({ matchingInterceptorName }) => !matchingInterceptorName)
         .length,

@@ -1,0 +1,561 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+
+import os from 'os';
+import path from 'path';
+import type { ApiClientFixture, ApiServicesFixture, EsClient } from '@kbn/scout-security';
+import type { ToolingLog } from '@kbn/tooling-log';
+import { expect } from '@kbn/scout-security/api';
+import { createLlmProxy, type LlmProxy } from '@kbn/ftr-llm-proxy';
+import {
+  assertJourney,
+  decide,
+  followChain,
+  readChain,
+  runsOf,
+  startScriptedModel,
+  withWorker,
+  writeRunRecord,
+  type ChainNode,
+  type ChainTrace,
+  type SpaceArgs,
+  type StructuredAnswerPicker,
+} from '@kbn/alertzero-journey-harness';
+import {
+  apiTest,
+  deleteSpaceAlertsIndex,
+  enableAlertZeroInSpace,
+  getPlaywrightTagsFor,
+  runCleanupSteps,
+  withHuntHeaders,
+} from '../../fixtures';
+import {
+  WORKER_ID,
+  OTHER_HOST,
+  listProposals,
+  pinModelToProxy,
+  prepareSpace,
+  readExecutionWithOutput,
+  readInvestigation,
+  readRunInputs,
+  readStepRequestBody,
+  seedHandoff,
+  waitFor,
+  type ListedProposal,
+  type SeededHandoff,
+} from '../../fixtures/journeys/j2b';
+import {
+  CLOSE_ACTION_WORKFLOW_ID,
+  CLOSE_ATTACK_WORKFLOW_ID,
+  CLOSE_GATE_WORKFLOW_ID,
+  CREATE_PROPOSAL_WORKFLOW_ID,
+  DEFEND_ACTIONS,
+  FORENSICS_AI_INDEX_ID,
+  JOURNAL_NOTE_WORKFLOW_ID,
+  PROPOSAL_GATE_WORKFLOW_ID,
+  RUN_ANALYSIS_WORKFLOW_ID,
+  type DefendAction,
+} from '../../fixtures/journeys/j2b/constants';
+import {
+  pickAnalysisAnswer,
+  pickCatalogToolCall,
+  type AnalysisOutcome,
+} from '../../fixtures/journeys/j2b/scripted_replies';
+
+const TEST_TIMEOUT_MS = 230_000;
+const STEP_READ_TIMEOUT_MS = 90_000;
+const CHAIN_TIMEOUT_MS = 90_000;
+const DEFEND_ENDPOINT_PATH = '/api/endpoint/action/';
+
+interface JourneySpace extends SpaceArgs {
+  esClient: EsClient;
+  log: ToolingLog;
+}
+
+interface JourneyFixtures {
+  apiClient: ApiClientFixture;
+  apiServices: ApiServicesFixture;
+  esClient: EsClient;
+  log: ToolingLog;
+}
+
+/** The ids of the three states a proposal can settle in the table of the result. */
+const SETTLED_STATUSES: readonly string[] = ['succeeded', 'failed', 'dismissed', 'rejected'];
+
+const isDecided = ({ status }: ListedProposal): boolean =>
+  status !== undefined && SETTLED_STATUSES.includes(status);
+
+/** Proposals on the Investigation that are not yet decided, oldest first. */
+const pendingOf = (proposals: readonly ListedProposal[]): ListedProposal[] =>
+  proposals.filter(({ status }) => status === 'pending');
+
+const closeGateRuns = (trace: ChainTrace): ChainNode[] => runsOf(trace, CLOSE_GATE_WORKFLOW_ID);
+
+apiTest.describe(
+  'Journey J2b - Forensics to containment',
+  { tag: [...getPlaywrightTagsFor('stateful', 'classic', 'local')] },
+  () => {
+    let adminHeaders: Record<string, string>;
+    let llmProxy: LlmProxy | undefined;
+
+    const startedProxy = (): LlmProxy => {
+      if (!llmProxy) {
+        throw new Error('The LLM proxy did not start');
+      }
+      return llmProxy;
+    };
+
+    apiTest.beforeAll(async ({ samlAuth, log }) => {
+      const { cookieHeader } = await samlAuth.asInteractiveUser('admin');
+      adminHeaders = withHuntHeaders(cookieHeader);
+      llmProxy = await createLlmProxy(log);
+    });
+
+    apiTest.afterAll(() => {
+      llmProxy?.close();
+    });
+
+    const setupSpace = async (
+      fixtures: JourneyFixtures,
+      scenarioId: string
+    ): Promise<JourneySpace> => {
+      const spaceId = `scout-j2b-${scenarioId}-${Date.now()}`;
+      await fixtures.apiServices.spaces.create({ id: spaceId, name: spaceId });
+      const space: JourneySpace = {
+        apiClient: fixtures.apiClient,
+        headers: adminHeaders,
+        spaceId,
+        esClient: fixtures.esClient,
+        log: fixtures.log,
+      };
+      await enableAlertZeroInSpace(space);
+      await prepareSpace(space);
+      await pinModelToProxy({ ...space, proxyPort: startedProxy().getPort() });
+      return space;
+    };
+
+    const teardown = async (esClient: EsClient, space: JourneySpace, seeded?: SeededHandoff) =>
+      runCleanupSteps([
+        {
+          name: 'knowledge indicator',
+          run: async () => {
+            if (seeded) {
+              await esClient.deleteByQuery({
+                index: `ai-index-idx-${FORENSICS_AI_INDEX_ID}`,
+                refresh: true,
+                query: { term: { 'attributes.space_id': space.spaceId } },
+                ignore_unavailable: true,
+              });
+            }
+          },
+        },
+        {
+          name: 'telemetry',
+          run: async () => {
+            if (seeded) {
+              await esClient.deleteByQuery({
+                index: 'logs-endpoint.events.process-default',
+                refresh: true,
+                query: {
+                  terms: {
+                    'agent.id': [seeded.endpoints.investigated, seeded.endpoints.other],
+                  },
+                },
+                ignore_unavailable: true,
+              });
+            }
+          },
+        },
+        {
+          name: 'attack discovery alerts',
+          run: async () => {
+            await esClient.indices.delete({
+              index: `.alerts-security.attack.discovery.alerts-${space.spaceId}`,
+              ignore_unavailable: true,
+            });
+          },
+        },
+        { name: 'alerts index', run: () => deleteSpaceAlertsIndex(esClient, space.spaceId) },
+        { name: 'space', run: () => space.apiClient.delete(`api/spaces/space/${space.spaceId}`) },
+      ]);
+
+    /**
+     * Seeds the handoff, starts the forensics worker on the scripted model and runs the journey up
+     * to the point `drive` returns, then follows the chain until it settles.
+     */
+    const runJourney = async ({
+      space,
+      analysis,
+      drive,
+      expectedFailed = [],
+    }: {
+      space: JourneySpace;
+      analysis: (seeded: SeededHandoff) => StructuredAnswerPicker;
+      drive?: (context: {
+        seeded: SeededHandoff;
+        trace: () => Promise<ChainTrace>;
+      }) => Promise<void>;
+      expectedFailed?: readonly string[];
+    }): Promise<{
+      trace: ChainTrace;
+      seeded: SeededHandoff;
+      toolCalls: string[];
+      unanswered: string[];
+    }> => {
+      const seeded = await seedHandoff(space);
+      const model = startScriptedModel({
+        proxy: startedProxy(),
+        log: space.log,
+        pickStructuredAnswer: analysis(seeded),
+        pickToolCall: pickCatalogToolCall,
+      });
+      try {
+        const trace = await withWorker(
+          { ...space, workerId: WORKER_ID, log: (message) => space.log.info(message) },
+          async (worker) => {
+            const readCurrent = async (): Promise<ChainTrace> => {
+              const current = await readChain({ ...space, rootExecutionId: worker.executionId });
+              if (!current) {
+                throw new Error('The chain of the first execution was not readable');
+              }
+              return current;
+            };
+            if (drive) {
+              await drive({ seeded, trace: readCurrent });
+            }
+            const settled = await followChain({
+              ...space,
+              rootExecutionId: worker.executionId,
+              timeoutMs: CHAIN_TIMEOUT_MS,
+            });
+            const failed = settled.nodes.filter(
+              ({ workflowId, status }) =>
+                status === 'failed' && !expectedFailed.includes(workflowId)
+            );
+            expect(
+              failed.map(({ workflowId }) => workflowId),
+              'runs that failed without the journey expecting it'
+            ).toStrictEqual([]);
+            return settled;
+          }
+        );
+        return {
+          trace,
+          seeded,
+          toolCalls: model.toolCalls,
+          unanswered: model.unansweredToolCalls,
+        };
+      } finally {
+        model.stop();
+      }
+    };
+
+    /** Waits for a pending proposal on the Investigation and returns it. */
+    const waitForPending = async (
+      space: JourneySpace,
+      investigationId: string,
+      what: string,
+      predicate: (proposal: ListedProposal) => boolean = () => true
+    ): Promise<ListedProposal> =>
+      waitFor(
+        what,
+        async () => pendingOf(await listProposals(space, investigationId)).find(predicate),
+        { timeoutMs: STEP_READ_TIMEOUT_MS }
+      );
+
+    const recordRun = async (trace: ChainTrace, journey: string, scenarioId: string) => {
+      const verdict = assertJourney(trace, { reached: [WORKER_ID, RUN_ANALYSIS_WORKFLOW_ID] });
+      return writeRunRecord(trace, verdict, {
+        dir: path.join(os.tmpdir(), 'az-journey-j2b'),
+        journey,
+        scenarioId,
+        incidentId: scenarioId,
+        gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
+        modelPins: { model: 'scripted' },
+        milestones: {},
+      });
+    };
+
+    for (const action of DEFEND_ACTIONS) {
+      apiTest(
+        `defend ${action.id}: the model recommends ${action.workflowId} from the catalog and the action reaches the endpoint route`,
+        async ({ apiClient, apiServices, esClient, log }) => {
+          apiTest.setTimeout(TEST_TIMEOUT_MS);
+          const space = await setupSpace({ apiClient, apiServices, esClient, log }, action.id);
+          let seeded: SeededHandoff | undefined;
+          try {
+            const outcome = await runJourney({
+              space,
+              analysis: (handoff) =>
+                pickAnalysisAnswer(
+                  { kind: 'defend', action } satisfies AnalysisOutcome,
+                  handoff.endpoints
+                ),
+              drive: async ({ seeded: handoff }) => {
+                seeded = handoff;
+                const proposal = await waitForPending(
+                  space,
+                  handoff.investigationId,
+                  `the ${action.id} proposal`,
+                  ({ actionWorkflowId }) => actionWorkflowId === action.workflowId
+                );
+                await decide({ ...space, proposalId: proposal.id, action: 'approve' });
+                // The seeded host runs no live Defend agent, so the route answers the action as
+                // failed and the gate re-offers it as a new pending proposal: that clone is
+                // dismissed here, which is what lets the close gate ask.
+                const failed = await waitFor(
+                  `the ${action.id} proposal to settle as failed`,
+                  async () =>
+                    (await listProposals(space, handoff.investigationId)).find(
+                      ({ id, status }) => id === proposal.id && status === 'failed'
+                    ),
+                  { timeoutMs: STEP_READ_TIMEOUT_MS }
+                );
+                expect(failed.id).toBe(proposal.id);
+                const retry = await waitForPending(
+                  space,
+                  handoff.investigationId,
+                  `the re-offered ${action.id} proposal`,
+                  ({ id, actionWorkflowId }) =>
+                    id !== proposal.id && actionWorkflowId === action.workflowId
+                );
+                await decide({ ...space, proposalId: retry.id, action: 'dismiss' });
+                const close = await waitForPending(
+                  space,
+                  handoff.investigationId,
+                  'the Close Investigation proposal',
+                  ({ actionWorkflowId }) => actionWorkflowId === CLOSE_ACTION_WORKFLOW_ID
+                );
+                await decide({ ...space, proposalId: close.id, action: 'approve' });
+              },
+            });
+            seeded = outcome.seeded;
+            await expectDefendOutcome({ space, outcome, action });
+            await recordRun(outcome.trace, 'j2b_forensics', `defend_${action.id}`);
+          } finally {
+            await teardown(esClient, space, seeded);
+          }
+        }
+      );
+    }
+
+    const expectDefendOutcome = async ({
+      space,
+      outcome,
+      action,
+    }: {
+      space: JourneySpace;
+      outcome: {
+        trace: ChainTrace;
+        seeded: SeededHandoff;
+        toolCalls: string[];
+        unanswered: string[];
+      };
+      action: DefendAction;
+    }) => {
+      const { trace, seeded, toolCalls, unanswered } = outcome;
+      // The model consulted the catalog, and answered everything it was asked.
+      expect(toolCalls).toContain('security.alertzero.actions.list');
+      expect(unanswered).toStrictEqual([]);
+
+      const verdict = assertJourney(trace, {
+        reached: [
+          WORKER_ID,
+          RUN_ANALYSIS_WORKFLOW_ID,
+          PROPOSAL_GATE_WORKFLOW_ID,
+          CLOSE_GATE_WORKFLOW_ID,
+          CREATE_PROPOSAL_WORKFLOW_ID,
+          JOURNAL_NOTE_WORKFLOW_ID,
+          action.workflowId,
+          CLOSE_ACTION_WORKFLOW_ID,
+          CLOSE_ATTACK_WORKFLOW_ID,
+        ],
+        // The action fails: the route has no live agent to answer it.
+        failedClosed: [action.workflowId],
+      });
+      expect(verdict.problems).toStrictEqual([]);
+
+      // (a) The action workflow ran, with the proposal's input.
+      const actionRun = runsOf(trace, action.workflowId)[0];
+      expect(actionRun, `an execution of ${action.workflowId}`).toBeDefined();
+      const actionExecution = await readExecutionWithOutput(space, actionRun.executionId);
+      if (!actionExecution) {
+        throw new Error(`Execution ${actionRun.executionId} was not readable`);
+      }
+      const actionInput = readRunInputs(actionExecution)?.actionInput as
+        | Record<string, unknown>
+        | undefined;
+      expect(actionInput?.endpoint_ids).toStrictEqual([seeded.endpoints.investigated]);
+
+      // (b) The endpoint route got the seeded host's agent id and the endpoint agent type.
+      const dispatched = actionExecution.stepExecutions.find(({ stepId }) => stepId === 'dispatch');
+      expect(dispatched, `the dispatch step of ${action.workflowId}`).toBeDefined();
+      expect(readStepRequestBody(actionExecution, 'dispatch')).toMatchObject({
+        endpoint_ids: [seeded.endpoints.investigated],
+        agent_type: 'endpoint',
+      });
+      expect(
+        JSON.stringify(dispatched?.input ?? {}),
+        `the ${action.id} step sent no other host`
+      ).not.toContain(seeded.endpoints.other);
+      expect(String((dispatched?.input as { path?: string } | undefined)?.path)).toContain(
+        `${DEFEND_ENDPOINT_PATH}${action.id}`
+      );
+
+      // (c) The route's no-live-agent answer: the action did not complete, and the proposal
+      // records that as its settled outcome rather than a crash.
+      expect(actionRun.status).toBe('failed');
+      const proposals = await listProposals(space, seeded.investigationId);
+      expect(
+        proposals
+          .filter(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)
+          .map(({ status }) => status)
+      ).toStrictEqual(expect.arrayContaining(['failed', 'dismissed']));
+      // The action gets `actionInput` only, so the proposal's execution id is what ties them.
+      expect(proposals.map(({ actionExecutionId }) => actionExecutionId)).toContain(
+        actionRun.executionId
+      );
+      // Every proposal on the Investigation targeted the investigated host only.
+      expect(
+        proposals.every(({ targetId }) => targetId === undefined || targetId !== OTHER_HOST)
+      ).toBe(true);
+
+      // The Close Investigation proposal ran the close action and closed the Investigation.
+      expect(closeGateRuns(trace)).not.toHaveLength(0);
+      const investigation = await readInvestigation(space, seeded.investigationId);
+      expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(
+        'closed'
+      );
+    };
+
+    apiTest(
+      'benign: a not_an_incident verdict raises no containment proposal and still asks to close',
+      async ({ apiClient, apiServices, esClient, log }) => {
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
+        const space = await setupSpace({ apiClient, apiServices, esClient, log }, 'benign');
+        let seeded: SeededHandoff | undefined;
+        try {
+          const outcome = await runJourney({
+            space,
+            analysis: (handoff) => pickAnalysisAnswer({ kind: 'benign' }, handoff.endpoints),
+            drive: async ({ seeded: handoff }) => {
+              seeded = handoff;
+              // Nothing to contain: the only proposal is the always-gated close question.
+              const close = await waitForPending(
+                space,
+                handoff.investigationId,
+                'the Close Investigation proposal',
+                ({ actionWorkflowId }) => actionWorkflowId === CLOSE_ACTION_WORKFLOW_ID
+              );
+              await decide({ ...space, proposalId: close.id, action: 'dismiss' });
+            },
+          });
+          seeded = outcome.seeded;
+          const proposals = await listProposals(space, outcome.seeded.investigationId);
+          expect(
+            proposals.filter(({ actionWorkflowId }) =>
+              DEFEND_ACTIONS.some(({ workflowId }) => workflowId === actionWorkflowId)
+            )
+          ).toStrictEqual([]);
+          for (const { workflowId } of DEFEND_ACTIONS) {
+            expect(runsOf(outcome.trace, workflowId), `${workflowId} ran`).toHaveLength(0);
+          }
+          expect(runsOf(outcome.trace, PROPOSAL_GATE_WORKFLOW_ID)).toHaveLength(0);
+          await recordRun(outcome.trace, 'j2b_forensics', 'benign_no_proposal');
+        } finally {
+          await teardown(esClient, space, seeded);
+        }
+      }
+    );
+
+    apiTest(
+      'dismissed: a dismissed containment proposal runs no action',
+      async ({ apiClient, apiServices, esClient, log }) => {
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
+        const space = await setupSpace({ apiClient, apiServices, esClient, log }, 'dismissed');
+        const [action] = DEFEND_ACTIONS;
+        let seeded: SeededHandoff | undefined;
+        try {
+          const outcome = await runJourney({
+            space,
+            analysis: (handoff) =>
+              pickAnalysisAnswer(
+                { kind: 'defend', action } satisfies AnalysisOutcome,
+                handoff.endpoints
+              ),
+            drive: async ({ seeded: handoff }) => {
+              seeded = handoff;
+              const proposal = await waitForPending(
+                space,
+                handoff.investigationId,
+                'the containment proposal',
+                ({ actionWorkflowId }) => actionWorkflowId === action.workflowId
+              );
+              await decide({ ...space, proposalId: proposal.id, action: 'dismiss' });
+              const close = await waitForPending(
+                space,
+                handoff.investigationId,
+                'the Close Investigation proposal',
+                ({ actionWorkflowId }) => actionWorkflowId === CLOSE_ACTION_WORKFLOW_ID
+              );
+              await decide({ ...space, proposalId: close.id, action: 'dismiss' });
+            },
+          });
+          seeded = outcome.seeded;
+          expect(runsOf(outcome.trace, action.workflowId), `${action.workflowId} ran`).toHaveLength(
+            0
+          );
+          const proposals = await listProposals(space, outcome.seeded.investigationId);
+          expect(proposals.every(isDecided)).toBe(true);
+          expect(
+            proposals.find(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)?.status
+          ).toBe('dismissed');
+          // Dismissing the close question keeps the Investigation open.
+          const investigation = await readInvestigation(space, outcome.seeded.investigationId);
+          expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(
+            'open'
+          );
+          await recordRun(outcome.trace, 'j2b_forensics', 'dismissed_no_action');
+        } finally {
+          await teardown(esClient, space, seeded);
+        }
+      }
+    );
+
+    apiTest(
+      'invalid: a recommendation outside the catalog fails closed and proposes nothing',
+      async ({ apiClient, apiServices, esClient, log }) => {
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
+        const space = await setupSpace({ apiClient, apiServices, esClient, log }, 'invalid');
+        let seeded: SeededHandoff | undefined;
+        try {
+          const outcome = await runJourney({
+            space,
+            analysis: (handoff) => pickAnalysisAnswer({ kind: 'invalid' }, handoff.endpoints),
+            expectedFailed: [PROPOSAL_GATE_WORKFLOW_ID, RUN_ANALYSIS_WORKFLOW_ID],
+          });
+          seeded = outcome.seeded;
+          // Fail closed: no defend action ran, and the run is recorded as failed closed rather
+          // than crashing the chain.
+          for (const { workflowId } of DEFEND_ACTIONS) {
+            expect(runsOf(outcome.trace, workflowId), `${workflowId} ran`).toHaveLength(0);
+          }
+          const verdict = assertJourney(outcome.trace, {
+            reached: [WORKER_ID, RUN_ANALYSIS_WORKFLOW_ID],
+            skipped: DEFEND_ACTIONS.map(({ workflowId }) => workflowId),
+            failedClosed: [PROPOSAL_GATE_WORKFLOW_ID],
+          });
+          expect(verdict.problems).toStrictEqual([]);
+          expect(await listProposals(space, outcome.seeded.investigationId)).toStrictEqual([]);
+          await recordRun(outcome.trace, 'j2b_forensics', 'invalid_failed_closed');
+        } finally {
+          await teardown(esClient, space, seeded);
+        }
+      }
+    );
+  }
+);

@@ -11,6 +11,8 @@ import path from 'path';
 import { SYSTEM_SECURITY_WORKER_IDS } from '@kbn/alertzero-common';
 import type { ChainNode, ChainTrace } from './chain';
 import {
+  CHILD_NOT_FOUND_POLLS,
+  ChildNotFoundError,
   descendsFromRoot,
   descendantsOfRoot,
   followChain,
@@ -22,12 +24,14 @@ import {
 import { buildRunRecord, writeRunRecord } from './run_record';
 import { assertJourney } from './verdict';
 import { ExecutionStatus } from '@kbn/workflows';
-import { INTERNAL_V1_HEADERS } from './api';
+import { INTERNAL_V1_HEADERS, PollTimeoutError, poll } from './api';
 import {
   readServiceAccount,
   startWorker,
   waitForChainToSettle,
   withWorker,
+  FAILED_RUN_SETTLE_TIMEOUT_MS,
+  CHAIN_SETTLE_TIMEOUT_MS,
   WORKER_SCHEDULE,
 } from './worker';
 
@@ -182,9 +186,13 @@ interface ChainApiFailures {
   failChildrenOf?: string;
   failStepsOf?: string;
   failStep?: string;
+  /** Serves `/steps` in pages of this size, as the real route does; `undefined` is one page. */
+  stepsPageSize?: number;
+  /** The execution route answers 404 for this run. */
+  missingExecution?: string;
 }
 
-type ChainApiClient = Parameters<typeof readChain>[0]['apiClient'];
+type ChainApiClient = Parameters<typeof readChain>[0]['apiClient'] & { stepRequests: string[] };
 
 /**
  * An apiClient that answers the workflow routes the chain reads with what each route really
@@ -196,7 +204,7 @@ type ChainApiClient = Parameters<typeof readChain>[0]['apiClient'];
  */
 const chainApiClient = (
   executions: Record<string, FakeExecution>,
-  { failChildrenOf, failStepsOf, failStep }: ChainApiFailures = {}
+  { failChildrenOf, failStepsOf, failStep, stepsPageSize, missingExecution }: ChainApiFailures = {}
 ): ChainApiClient => {
   const asyncSteps: FakeAsyncStep[] = Object.entries(executions).flatMap(([parent, execution]) =>
     (execution.asyncChildren ?? []).map((childId, index) => ({
@@ -205,14 +213,15 @@ const chainApiClient = (
       childId,
     }))
   );
-  return {
+  const stepRequests: string[] = [];
+  const client = {
     get: async (url: string) => {
       const publicUrl = url.replace(/^\/s\/[^/]+\//, '');
       const base = 'api/workflows/executions/';
       if (!publicUrl.startsWith(base)) {
         return { statusCode: 404, body: {} };
       }
-      const rest = publicUrl.slice(base.length).split('?')[0];
+      const [rest, query = ''] = publicUrl.slice(base.length).split('?');
       const [executionId, part, stepExecutionId] = rest.split('/');
       const execution = executions[executionId];
       if (part === 'children') {
@@ -238,20 +247,23 @@ const chainApiClient = (
         if (executionId === failStepsOf) {
           return { statusCode: 503, body: {} };
         }
+        stepRequests.push(url);
+        const own = asyncSteps.filter(({ parent }) => parent === executionId);
+        const page = Number(new URLSearchParams(query).get('page') ?? 1);
+        const size = stepsPageSize ?? own.length;
+        const results = own.slice((page - 1) * size, page * size);
         return {
           statusCode: 200,
           body: {
-            page: 1,
-            size: 1000,
-            total: asyncSteps.filter(({ parent }) => parent === executionId).length,
-            results: asyncSteps
-              .filter(({ parent }) => parent === executionId)
-              .map(({ id }) => ({
-                id,
-                stepType: 'workflow.executeAsync',
-                status: ExecutionStatus.COMPLETED,
-                // The list never carries input or output.
-              })),
+            page,
+            size,
+            total: own.length,
+            results: results.map(({ id }) => ({
+              id,
+              stepType: 'workflow.executeAsync',
+              status: ExecutionStatus.COMPLETED,
+              // The list never carries input or output.
+            })),
           },
         };
       }
@@ -271,6 +283,9 @@ const chainApiClient = (
               },
             };
       }
+      if (executionId === missingExecution) {
+        return { statusCode: 404, body: {} };
+      }
       if (!execution) {
         return { statusCode: 404, body: {} };
       }
@@ -280,6 +295,7 @@ const chainApiClient = (
       };
     },
   } as unknown as ChainApiClient;
+  return Object.assign(client, { stepRequests });
 };
 
 describe('chain reads', () => {
@@ -366,6 +382,94 @@ describe('chain reads', () => {
     executions.batch.status = ExecutionStatus.COMPLETED;
     const settled = await readChain({ ...args, apiClient: chainApiClient(executions) });
     expect(settled && isChainSettled(settled)).toBe(true);
+  });
+
+  it('reads every page of the steps, and fails when a page adds no step before total', async () => {
+    const executions = {
+      root: {
+        workflowId: 'wf-root',
+        status: ExecutionStatus.COMPLETED,
+        asyncChildren: ['a', 'b', 'c'],
+      },
+      a: { workflowId: 'wf', status: ExecutionStatus.COMPLETED },
+      b: { workflowId: 'wf', status: ExecutionStatus.COMPLETED },
+      c: { workflowId: 'wf', status: ExecutionStatus.COMPLETED },
+    };
+    const paged = chainApiClient(executions, { stepsPageSize: 2 });
+    const read = await readChain({
+      apiClient: paged,
+      headers: {},
+      spaceId: 'space',
+      rootExecutionId: 'root',
+    });
+    expect(read?.nodes.map(({ executionId }) => executionId)).toEqual(['root', 'a', 'b', 'c']);
+    expect(paged.stepRequests.filter((url) => url.includes('/root/'))).toEqual([
+      '/s/space/api/workflows/executions/root/steps?page=1&size=1000',
+      '/s/space/api/workflows/executions/root/steps?page=2&size=1000',
+    ]);
+  });
+
+  it('fails the steps read when a page is empty before total is reached', async () => {
+    const apiClient = chainApiClient(
+      { root: { workflowId: 'wf-root', status: ExecutionStatus.COMPLETED } },
+      { stepsPageSize: 2 }
+    );
+    const lying = {
+      get: async (url: string) => {
+        const response = await apiClient.get(url);
+        return url.includes('/steps?')
+          ? { ...response, body: { ...response.body, total: 5 } }
+          : response;
+      },
+    } as unknown as ChainApiClient;
+    await expect(
+      readChain({ apiClient: lying, headers: {}, spaceId: 'space', rootExecutionId: 'root' })
+    ).rejects.toThrow('Read the steps of execution root: page 1 holds no step with 5 expected');
+  });
+
+  it('stops waiting for a child that keeps answering 404, and names it', async () => {
+    const executions = {
+      root: {
+        workflowId: 'wf-root',
+        status: ExecutionStatus.COMPLETED,
+        asyncChildren: ['purged'],
+      },
+    };
+    const apiClient = chainApiClient(executions);
+    const notFoundCounts = new Map<string, number>();
+    for (let pollIndex = 0; pollIndex < CHILD_NOT_FOUND_POLLS - 1; pollIndex++) {
+      await expect(
+        readChain({
+          apiClient,
+          headers: {},
+          spaceId: 'space',
+          rootExecutionId: 'root',
+          notFoundCounts,
+        })
+      ).resolves.toBeUndefined();
+    }
+    await expect(
+      readChain({
+        apiClient,
+        headers: {},
+        spaceId: 'space',
+        rootExecutionId: 'root',
+        notFoundCounts,
+      })
+    ).rejects.toBeInstanceOf(ChildNotFoundError);
+    await expect(
+      readChain({
+        apiClient,
+        headers: {},
+        spaceId: 'space',
+        rootExecutionId: 'root',
+        notFoundCounts,
+      })
+    ).rejects.toThrow('Execution purged answered 404');
+    // Without the counts the 404 stays transient, as for a run that is not readable yet.
+    await expect(
+      readChain({ apiClient, headers: {}, spaceId: 'space', rootExecutionId: 'root' })
+    ).resolves.toBeUndefined();
   });
 
   it('followChain resolves once the async child ends, and keeps a scheduled sibling root out', async () => {
@@ -561,6 +665,92 @@ describe('withWorker settle wait', () => {
     ).rejects.toThrow('the test failed');
     expect(requests.some((r) => r.includes('/step/'))).toBe(false);
     expect(teardown(requests)).toHaveLength(2);
+  });
+
+  it('caps the wait at FAILED_RUN_SETTLE_TIMEOUT_MS when run throws, then disables and deletes', async () => {
+    jest.useFakeTimers();
+    try {
+      const logged: string[] = [];
+      const log = (message: string) => logged.push(message);
+      const { apiClient, requests } = workerApiClient({
+        'exec-1': {
+          workflowId: WORKFLOW_ID,
+          status: ExecutionStatus.COMPLETED,
+          asyncChildren: ['batch'],
+        },
+        batch: { workflowId: 'batch', status: ExecutionStatus.RUNNING },
+      });
+      const outcome = withWorker(
+        {
+          apiClient,
+          headers: { ...INTERNAL_V1_HEADERS },
+          spaceId: 'space',
+          workerId: WORKER_ID,
+          timeoutMs: 1_000,
+          log,
+        },
+        async () => {
+          throw new Error('the test failed');
+        }
+      ).catch((error: unknown) => error);
+      // The teardown has not run while the capped wait is still inside its bound ...
+      await jest.advanceTimersByTimeAsync(FAILED_RUN_SETTLE_TIMEOUT_MS - 1_000);
+      expect(requests.filter((r) => r.startsWith('PATCH'))).toHaveLength(1);
+      expect(requests.some((r) => r.startsWith('DELETE'))).toBe(false);
+      // ... and has by the time the bound is passed, well before the 90s success default.
+      await jest.advanceTimersByTimeAsync(11_000);
+      expect(await outcome).toMatchObject({ message: 'the test failed' });
+      expect(CHAIN_SETTLE_TIMEOUT_MS).toBeGreaterThan(FAILED_RUN_SETTLE_TIMEOUT_MS + 10_000);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain(`did not settle in ${FAILED_RUN_SETTLE_TIMEOUT_MS}ms`);
+      expect(teardown(requests)).toEqual([
+        `PATCH /s/space/internal/alertzero/workers/${WORKER_ID}`,
+        'DELETE /internal/security/service_account/sa-1?force=true',
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ends the wait at once when a child keeps answering 404, logging its id', async () => {
+    const logged: string[] = [];
+    const log = (message: string) => logged.push(message);
+    const { apiClient } = workerApiClient({
+      'exec-1': {
+        workflowId: WORKFLOW_ID,
+        status: ExecutionStatus.COMPLETED,
+        asyncChildren: ['purged'],
+      },
+    });
+    const startedAt = Date.now();
+    await expect(
+      waitForChainToSettle({
+        apiClient,
+        headers: {},
+        spaceId: 'space',
+        started: {
+          executionId: 'exec-1',
+          serviceAccountId: 'sa-1',
+          firstExecutionMs: 0,
+          workflowId: WORKFLOW_ID,
+        },
+        timeoutMs: 60_000,
+        intervalMs: 10,
+        log,
+      })
+    ).resolves.toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('lost the run purged');
+  });
+
+  it('poll throws PollTimeoutError, whose message still starts with "Timed out"', async () => {
+    const timeout = await poll('nothing', async () => undefined, {
+      timeoutMs: 10,
+      intervalMs: 5,
+    }).catch((error: unknown) => error);
+    expect(timeout).toBeInstanceOf(PollTimeoutError);
+    expect((timeout as Error).message).toMatch(/^Timed out after 10ms waiting for nothing$/);
   });
 
   it('waitForChainToSettle resolves once the chain is terminal', async () => {

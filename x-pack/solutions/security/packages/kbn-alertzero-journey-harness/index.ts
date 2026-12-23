@@ -27,6 +27,7 @@ export {
   FIRST_EXECUTION_TIMEOUT_MS,
   JOURNEY_SCHEDULE_INTERVAL,
   CHAIN_SETTLE_TIMEOUT_MS,
+  FAILED_RUN_SETTLE_TIMEOUT_MS,
   waitForChainToSettle,
   type TeardownLog,
   type StartedWorker,
@@ -43,6 +44,8 @@ export {
   isChainSettled,
   isTerminalRunStatus,
   runningNodes,
+  CHILD_NOT_FOUND_POLLS,
+  ChildNotFoundError,
   type ChainNode,
   type ChainTrace,
   type ChildInvocation,
@@ -66,6 +69,7 @@ export {
 } from './src/scripted_model';
 export {
   poll,
+  PollTimeoutError,
   expectStatus,
   INTERNAL_V1_HEADERS,
   PUBLIC_API_HEADERS,

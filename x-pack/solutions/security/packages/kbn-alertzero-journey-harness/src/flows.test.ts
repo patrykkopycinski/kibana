@@ -23,8 +23,10 @@ const WORKER_ID = 'system-security-floor-alert-triage';
 const SPACE = { headers: {}, spaceId: 'space-a' };
 
 /**
- * An apiClient that answers the worker, executions and service-account routes, records each
- * request as `<METHOD> <route>`, and returns `executions()` for the executions list.
+ * An apiClient that answers the worker, executions, chain and service-account routes, records each
+ * request as `<METHOD> <route>`, and returns `executions()` for the executions list. The first
+ * run is terminal and started nothing, so the chain reads see one completed execution with no
+ * step of either `workflow.execute` kind.
  */
 const workerApiClient = (
   calls: string[],
@@ -32,6 +34,9 @@ const workerApiClient = (
 ): ApiClient => {
   const route = (url: string): string => {
     if (url.includes('/api/workflows/workflow/')) return 'executions';
+    if (/\/api\/workflows\/executions\/[^/]+\/children/.test(url)) return 'children';
+    if (/\/api\/workflows\/executions\/[^/]+\/steps/.test(url)) return 'steps';
+    if (url.includes('/api/workflows/executions/')) return 'execution';
     if (url.includes('/internal/alertzero/workers/')) return 'worker';
     if (url.includes('/internal/alertzero/workers')) return 'workers';
     if (url.includes('service_account')) return 'service-account';
@@ -49,6 +54,15 @@ const workerApiClient = (
           };
         case 'GET executions':
           return { statusCode: 200, body: { results: executions(), total: 0, page: 1 } };
+        case 'GET execution':
+          return {
+            statusCode: 200,
+            body: { id: 'exec-1', workflowId: `${WORKER_ID}-space-a`, status: 'completed' },
+          };
+        case 'GET children':
+          return { statusCode: 200, body: [] };
+        case 'GET steps':
+          return { statusCode: 200, body: { results: [], total: 0, page: 1, size: 1000 } };
         case 'POST service-account':
           return { statusCode: 200, body: { id: 'sa-1' } };
         default:
@@ -102,6 +116,11 @@ describe('withWorker teardown', () => {
       'GET workers',
       'PATCH worker',
       'GET executions',
+      // The teardown first waits for the chain below the first run.
+      'GET execution',
+      'GET execution',
+      'GET children',
+      'GET steps',
       'PATCH worker',
       'DELETE service-account',
     ]);

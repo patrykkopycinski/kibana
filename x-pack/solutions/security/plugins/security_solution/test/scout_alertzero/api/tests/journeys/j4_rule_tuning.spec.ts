@@ -275,9 +275,18 @@ apiTest.describe(
 
             // The worker starts its sweep, the sweep its abort of stale proposals and each review
             // with `workflow.executeAsync`: readChain follows those children, so the journey's
-            // trace is the chain of the worker's first execution.
-            const readJourney = async (): Promise<ChainTrace | undefined> =>
-              readChain({ ...space, rootExecutionId: worker.executionId });
+            // trace is the chain of the worker's first execution. A worker's own workflow is
+            // per space (`<worker id>-<space id>`); the journey records it under the worker id.
+            const readJourney = async (): Promise<ChainTrace | undefined> => {
+              const chain = await readChain({ ...space, rootExecutionId: worker.executionId });
+              if (!chain) {
+                return undefined;
+              }
+              const nodes = chain.nodes.map((node) =>
+                node.executionId === worker.executionId ? { ...node, workflowId: WORKER_ID } : node
+              );
+              return { ...chain, nodes };
+            };
 
             // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
             // status does not tell it apart from a review still diagnosing. What does is the

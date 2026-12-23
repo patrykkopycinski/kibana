@@ -7,8 +7,11 @@
 
 import {
   isTerminalStatus,
+  WORKFLOW_EXECUTE_ASYNC_STEP_TYPE,
   type ChildWorkflowExecutionItem,
+  type EsWorkflowStepExecution,
   type WorkflowExecutionDto,
+  type WorkflowStepExecutionListDto,
 } from '@kbn/workflows';
 import {
   expectStatus,
@@ -19,23 +22,28 @@ import {
   type SpaceArgs,
 } from './api';
 
+/** How the run that started a child invoked it. */
+export type ChildInvocation = 'sync' | 'async';
+
 /** One run of the chain, with the run that started it. */
 export interface ChainNode {
   executionId: string;
   workflowId: string;
   status: WorkflowExecutionDto['status'];
   parentExecutionId?: string;
+  /** Set on every run but the root: through `workflow.execute` (waits for the child) or `workflow.executeAsync`. */
+  invocation?: ChildInvocation;
   startedAt?: string;
   usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number; totalTokens: number };
 }
 
-/** The root run and every run it started through `workflow.execute`, at any depth. */
+/** The root run and every run it started through `workflow.execute` or `workflow.executeAsync`, at any depth. */
 export interface ChainTrace {
   rootExecutionId: string;
   nodes: ChainNode[];
 }
 
-const readExecution = async ({
+export const readExecution = async ({
   apiClient,
   headers,
   spaceId,
@@ -50,6 +58,24 @@ const readExecution = async ({
   }
   expectStatus(`Read execution ${executionId}`, response);
   return response.body;
+};
+
+/**
+ * True when the route answers 404 for the execution: it is gone, or its space is. Used by the
+ * teardown, which has nothing to wait for then.
+ */
+export const isExecutionMissing = async (
+  args: SpaceArgs & { executionId: string }
+): Promise<boolean> => {
+  const response = await args.apiClient.get<WorkflowExecutionDto>(
+    spaceUrl(`api/workflows/executions/${args.executionId}?includeOutput=false`, args.spaceId),
+    { headers: { ...args.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+  );
+  if (isTransientStatus(response.statusCode) && response.statusCode !== 404) {
+    return false;
+  }
+  expectStatus(`Read execution ${args.executionId}`, response, [200, 404]);
+  return response.statusCode === 404;
 };
 
 // TODO(#297368): replace this walk with the chain seam of WorkflowRunFixture once it merges.
@@ -71,6 +97,46 @@ const readChildren = async ({
 };
 
 /**
+ * The runs an execution started through `workflow.executeAsync`, read from the step list and
+ * then each async step's own route: the list leaves out input and output, and the child's
+ * execution id is in the step's output (`output.executionId`), not in its state.
+ */
+const readAsyncChildren = async ({
+  apiClient,
+  headers,
+  spaceId,
+  executionId,
+}: SpaceArgs & { executionId: string }): Promise<string[] | undefined> => {
+  const steps = await apiClient.get<WorkflowStepExecutionListDto>(
+    spaceUrl(`api/workflows/executions/${executionId}/steps`, spaceId),
+    { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+  );
+  if (isTransientStatus(steps.statusCode)) {
+    return undefined;
+  }
+  expectStatus(`Read the steps of execution ${executionId}`, steps);
+  const asyncStepIds = steps.body.results
+    .filter(({ stepType }) => stepType === WORKFLOW_EXECUTE_ASYNC_STEP_TYPE)
+    .map(({ id }) => id);
+  const children: string[] = [];
+  for (const stepExecutionId of asyncStepIds) {
+    const step = await apiClient.get<EsWorkflowStepExecution>(
+      spaceUrl(`api/workflows/executions/${executionId}/step/${stepExecutionId}`, spaceId),
+      { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+    );
+    if (isTransientStatus(step.statusCode)) {
+      return undefined;
+    }
+    expectStatus(`Read the async step ${stepExecutionId} of execution ${executionId}`, step);
+    const childId = (step.body.output as { executionId?: unknown } | undefined)?.executionId;
+    if (typeof childId === 'string') {
+      children.push(childId);
+    }
+  }
+  return children;
+};
+
+/**
  * Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once.
  * Returns `undefined` when a read got a transient status, as the trace would then miss runs
  * and could look settled.
@@ -81,9 +147,11 @@ export const readChain = async ({
 }: SpaceArgs & { rootExecutionId: string }): Promise<ChainTrace | undefined> => {
   const nodes: ChainNode[] = [];
   const seen = new Set<string>();
-  const queue: Array<{ executionId: string; parentExecutionId?: string }> = [
-    { executionId: rootExecutionId },
-  ];
+  const queue: Array<{
+    executionId: string;
+    parentExecutionId?: string;
+    invocation?: ChildInvocation;
+  }> = [{ executionId: rootExecutionId }];
   while (queue.length > 0) {
     const next = queue.shift();
     if (next && !seen.has(next.executionId)) {
@@ -97,20 +165,46 @@ export const readChain = async ({
         workflowId: execution.workflowId ?? 'unknown',
         status: execution.status,
         parentExecutionId: next.parentExecutionId,
+        ...(next.invocation ? { invocation: next.invocation } : {}),
         startedAt: execution.startedAt,
         usage: execution.usage,
       });
       const children = await readChildren({ ...space, executionId: next.executionId });
-      if (!children) {
+      const asyncChildren = children
+        ? await readAsyncChildren({ ...space, executionId: next.executionId })
+        : undefined;
+      if (!children || !asyncChildren) {
         return undefined;
       }
       for (const child of children) {
-        queue.push({ executionId: child.executionId, parentExecutionId: next.executionId });
+        queue.push({
+          executionId: child.executionId,
+          parentExecutionId: next.executionId,
+          invocation: 'sync',
+        });
+      }
+      for (const childId of asyncChildren) {
+        queue.push({
+          executionId: childId,
+          parentExecutionId: next.executionId,
+          invocation: 'async',
+        });
       }
     }
   }
   return { rootExecutionId, nodes };
 };
+
+/** True for a run status that no longer changes: completed, failed, cancelled, skipped. */
+export const isTerminalRunStatus = isTerminalStatus;
+
+/** True when every run of the trace ended. */
+export const isChainSettled = (trace: ChainTrace): boolean =>
+  trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
+
+/** The runs of the trace that have not ended yet. */
+export const runningNodes = (trace: ChainTrace): ChainNode[] =>
+  trace.nodes.filter(({ status }) => !isTerminalStatus(status));
 
 /**
  * Follows the chain from the root until `until` holds for the trace, or every run in it ended.
@@ -137,9 +231,7 @@ export const followChain = async ({
       if (!trace) {
         return undefined;
       }
-      const settled = until
-        ? until(trace)
-        : trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
+      const settled = until ? until(trace) : isChainSettled(trace);
       return settled ? trace : undefined;
     },
     { timeoutMs, intervalMs }

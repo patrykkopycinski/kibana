@@ -14,7 +14,9 @@ import {
   descendantsOfRoot,
   followChain,
   incidentTag,
+  isTerminalRunStatus,
   pinModelToConnector,
+  readChain,
   readServiceAccount,
   readWorker,
   seedIncident,
@@ -82,7 +84,7 @@ apiTest.describe(
           expect(incident.alertIds).toHaveLength(1);
           expect(incidentTag(incident.incidentId)).toBe(`az:incident:${incident.incidentId}`);
 
-          const { trace, verdict, started } = await withWorker(
+          const { trace, verdict, started, startedAsync } = await withWorker(
             { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_LIMIT_MS },
             async (worker) => {
               expect(worker.firstExecutionMs).toBeLessThanOrEqual(FIRST_EXECUTION_LIMIT_MS);
@@ -94,7 +96,12 @@ apiTest.describe(
               });
               milestones.chain_settled = new Date().toISOString();
               const journey = assertJourney(chain, { reached: [worker.workflowId] });
-              return { trace: chain, verdict: journey, started: worker };
+              // What the first run fanned out with; the teardown waits for them before it returns.
+              const fanout = chain.nodes.filter(
+                ({ parentExecutionId, invocation }) =>
+                  parentExecutionId === worker.executionId && invocation === 'async'
+              );
+              return { trace: chain, verdict: journey, started: worker, startedAsync: fanout };
             }
           );
 
@@ -107,6 +114,29 @@ apiTest.describe(
             passed: true,
             workflows: { [started.workflowId]: 'reached' },
           });
+
+          // The async children the first run started (none, on a space with no indicator to
+          // analyse; the count goes to the milestones) are in the trace, and each had ended before
+          // the teardown cut the account.
+          const afterTeardown = await readChain({
+            ...space,
+            rootExecutionId: started.executionId,
+          });
+          expect(afterTeardown).toBeDefined();
+          milestones.async_children_started = String(startedAsync.length);
+          for (const child of startedAsync) {
+            const node = afterTeardown?.nodes.find(
+              ({ executionId }) => executionId === child.executionId
+            );
+            expect(
+              node,
+              `async child ${child.executionId} is in the trace after teardown`
+            ).toBeDefined();
+            expect(
+              node && isTerminalRunStatus(node.status),
+              `async child ${child.executionId} is terminal before teardown (${node?.status})`
+            ).toBe(true);
+          }
 
           // Teardown left the worker disabled and deleted the service account it was enabled with.
           const after = await readWorker({ ...space, workerId: WORKER_ID });

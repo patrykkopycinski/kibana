@@ -19,6 +19,9 @@ export {
   WORKER_SCHEDULE,
   FIRST_EXECUTION_TIMEOUT_MS,
   JOURNEY_SCHEDULE_INTERVAL,
+  CHAIN_SETTLE_TIMEOUT_MS,
+  waitForChainToSettle,
+  type TeardownLog,
   type StartedWorker,
   type WorkerAutonomy,
   type WorkerId,
@@ -30,8 +33,12 @@ export {
   runsOf,
   descendsFromRoot,
   descendantsOfRoot,
+  isChainSettled,
+  isTerminalRunStatus,
+  runningNodes,
   type ChainNode,
   type ChainTrace,
+  type ChildInvocation,
 } from './src/chain';
 export { decide } from './src/decide';
 export { assertJourney, type ExpectedJourney, type JourneyVerdict } from './src/verdict';

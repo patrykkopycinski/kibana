@@ -27,6 +27,8 @@ import { FORENSICS_AI_INDEX_ID, KI_TYPE, PROXY_CONNECTOR_NAME } from './constant
 export const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
 
 const ATTACK_DISCOVERY_WORKFLOWS_SETTING = 'securitySolution:enableAttackDiscoveryWorkflows';
+// The worker's `context-engine.updateKi` step is refused while the space has Context Engine off.
+const CONTEXT_ENGINE_SETTING = 'contextEngine:enabled';
 const AGENT_BUILDER_API_VERSION = '2023-10-31';
 const ELSER_INFERENCE_ID = '.elser-2-elasticsearch';
 const SEED_REQUEST_TIMEOUT_MS = 90_000;
@@ -261,9 +263,11 @@ export const prepareSpace = async (space: SpaceArgs): Promise<void> => {
   const settings = await space.apiClient.post(spaceUrl('internal/kibana/settings', space.spaceId), {
     headers: { ...space.headers, 'kbn-xsrf': 'true' },
     responseType: 'json',
-    body: { changes: { [ATTACK_DISCOVERY_WORKFLOWS_SETTING]: true } },
+    body: {
+      changes: { [ATTACK_DISCOVERY_WORKFLOWS_SETTING]: true, [CONTEXT_ENGINE_SETTING]: true },
+    },
   });
-  expectStatus('Enable Attack Discovery workflows in the space', settings);
+  expectStatus('Enable the settings the journey needs in the space', settings);
 };
 
 export const pinModelToProxy = async ({

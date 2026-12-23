@@ -208,8 +208,16 @@ const runJourney = async (
           const proposals = await waitFor(
             `a proposal on Investigation ${investigationId}`,
             async () => {
-              const listed = await listProposals(space, investigationId);
-              return listed.length > 0 ? listed : undefined;
+              try {
+                const listed = await listProposals(space, investigationId);
+                return listed.length > 0 ? listed : undefined;
+              } catch (error) {
+                // The first proposal creates its index, whose shard may not be searchable yet.
+                if (String(error).includes('no_shard_available_action_exception')) {
+                  return undefined;
+                }
+                throw error;
+              }
             },
             { timeoutMs: PROPOSAL_TIMEOUT_MS }
           );

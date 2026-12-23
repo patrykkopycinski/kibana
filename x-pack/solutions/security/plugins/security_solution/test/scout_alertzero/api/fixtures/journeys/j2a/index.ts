@@ -178,13 +178,6 @@ export const readStepOutput = (
 ): Record<string, unknown> | undefined =>
   asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.output);
 
-/** The input one step of an execution received, read with `includeOutput=true`. */
-export const readStepInput = (
-  execution: WorkflowExecutionDto,
-  stepId: string
-): Record<string, unknown> | undefined =>
-  asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.input);
-
 /** The `inputs` a run was started with. */
 export const readRunInputs = (
   execution: WorkflowExecutionDto
@@ -204,6 +197,24 @@ export const readExecutionWithOutput = async (
   }
   expectStatus(`Read execution ${executionId}`, response);
   return response.body;
+};
+
+/**
+ * Why each failed run of the chain failed: its failed step and the error the execution recorded.
+ * Best effort, for failure messages.
+ */
+export const describeFailedRuns = async (space: SpaceArgs, trace: ChainTrace): Promise<string> => {
+  const failed = trace.nodes.filter(({ status }) => status === 'failed');
+  const described = await Promise.all(
+    failed.map(async ({ workflowId, executionId }) => {
+      const execution = await readExecutionWithOutput(space, executionId);
+      const step = execution?.stepExecutions.find(({ status }) => status === 'failed');
+      const reason =
+        step?.error?.message ?? JSON.stringify(step?.output ?? 'no step error recorded');
+      return `${workflowId} ${executionId} failed at step ${step?.stepId ?? '?'}: ${reason.slice(0, 500)}`;
+    })
+  );
+  return described.join('\n');
 };
 
 /** Waits for the review to write its Investigation id, and returns it. */

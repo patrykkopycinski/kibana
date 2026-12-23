@@ -19,6 +19,7 @@ import {
   expectStatus,
   followChain,
   incidentTag,
+  isChainSettled,
   proposalsFor,
   PUBLIC_API_HEADERS,
   readChain,
@@ -43,6 +44,7 @@ import {
 } from '../../fixtures';
 import {
   ANALYSIS_WORKFLOW_ID,
+  ATTACH_WORKFLOW_ID,
   FP_CHAIN_TAG,
   FORENSICS_AI_INDEX_ID,
   GENERATION_WORKFLOW_ID,
@@ -53,6 +55,7 @@ import {
   RUNNER_WORKFLOW_ID,
   SUMMARY_WORKFLOW_ID,
   WORKER_ID,
+  describeFailedRuns,
   listProposals,
   pinModelToProxy,
   readExecutionWithOutput,
@@ -71,11 +74,12 @@ import {
   pickInvalidAnalysisAnswer,
 } from '../../fixtures/journeys/j2a/scripted_replies';
 
-const TEST_TIMEOUT_MS = 480_000;
-/** Generation, a review and its children take minutes; the chain wait covers them. */
-const CHAIN_TIMEOUT_MS = 300_000;
-const STEP_READ_TIMEOUT_MS = 120_000;
-const SUMMARY_WAIT_TIMEOUT_MS = 60_000;
+/** The whole case must fit the Scout worker timeout (240 s), with room for teardown. */
+const TEST_TIMEOUT_MS = 230_000;
+/** Generation and the review take minutes on their own; the two chain waits share the budget. */
+const CHAIN_TIMEOUT_MS = 110_000;
+const STEP_READ_TIMEOUT_MS = 60_000;
+const SUMMARY_WAIT_TIMEOUT_MS = 30_000;
 
 interface JourneySpace extends SpaceArgs {
   esClient: EsClient;
@@ -111,7 +115,9 @@ const runJourney = async (
   proxy: LlmProxy,
   space: JourneySpace,
   analysis: StructuredAnswerPicker,
-  decision?: 'approve' | 'dismiss'
+  decision?: 'approve' | 'dismiss',
+  /** Workflows the case expects to end failed: any other failed run fails the case at once. */
+  expectedFailed: readonly string[] = []
 ): Promise<JourneyOutcome> => {
   const model = startScriptedModel({
     proxy,
@@ -125,23 +131,30 @@ const runJourney = async (
       {
         ...space,
         workerId: WORKER_ID,
-        settleTimeoutMs: 0,
         log: (message) => space.log.info(message),
       },
       async (worker) => {
         const milestones: Record<string, string> = {};
-        // The first wait ends once the review has started: its gate parks on the analyst.
+        // The first wait ends once the review has started, or the chain settled without one: a
+        // failed worker or generation would otherwise burn the whole wait.
         await followChain({
           ...space,
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
-          until: (current) => runsOf(current, REVIEW_WORKFLOW_ID).length > 0,
+          until: (current) =>
+            runsOf(current, REVIEW_WORKFLOW_ID).length > 0 || isChainSettled(current),
         });
         const started = await readChain({ ...space, rootExecutionId: worker.executionId });
         if (!started) {
           throw new Error('The chain of the first execution was not readable');
         }
-        const reviewId = singleRun(started, REVIEW_WORKFLOW_ID).executionId;
+        const reviews = runsOf(started, REVIEW_WORKFLOW_ID);
+        if (reviews.length === 0) {
+          throw new Error(
+            `No ${REVIEW_WORKFLOW_ID} run in the chain:\n${await describeFailedRuns(space, started)}`
+          );
+        }
+        const reviewId = reviews[0].executionId;
         const investigationId = await waitForInvestigationId(space, reviewId, STEP_READ_TIMEOUT_MS);
         milestones.investigation_opened = new Date().toISOString();
 
@@ -164,6 +177,16 @@ const runJourney = async (
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
         });
+        const failed = trace.nodes.filter(
+          ({ workflowId, status }) => status === 'failed' && !expectedFailed.includes(workflowId)
+        );
+        if (failed.length > 0) {
+          throw new Error(
+            `The chain ended with failed runs: ${failed
+              .map(({ workflowId }) => workflowId)
+              .join(', ')}\n${await describeFailedRuns(space, trace)}`
+          );
+        }
         milestones.chain_settled = new Date().toISOString();
         return {
           space,
@@ -185,8 +208,23 @@ const runJourney = async (
 const expectCommonChain = (outcome: JourneyOutcome, expected: { handoff: boolean }) => {
   const { trace, review } = outcome;
   expect(descendantsOfRoot(trace)).toStrictEqual(trace.nodes);
+  // A fresh run groups the two same-run insights: one review, one attach, both from the runner.
+  expect(
+    trace.nodes.some(
+      ({ workflowId, parentExecutionId }) =>
+        workflowId === ATTACH_WORKFLOW_ID &&
+        parentExecutionId === singleRun(trace, RUNNER_WORKFLOW_ID).executionId
+    ),
+    `${ATTACH_WORKFLOW_ID} is a child of the runner`
+  ).toBe(true);
   const verdict = assertJourney(trace, {
-    reached: [WORKER_ID, RUNNER_WORKFLOW_ID, GENERATION_WORKFLOW_ID, REVIEW_WORKFLOW_ID],
+    reached: [
+      WORKER_ID,
+      RUNNER_WORKFLOW_ID,
+      GENERATION_WORKFLOW_ID,
+      ATTACH_WORKFLOW_ID,
+      REVIEW_WORKFLOW_ID,
+    ],
     skipped: expected.handoff ? [] : [HANDOFF_ACTION_WORKFLOW_ID],
   });
   expect(verdict.problems).toStrictEqual([]);
@@ -342,7 +380,12 @@ apiTest.describe(
     /** Writes the run record of a journey under the OS temp dir and returns its file. */
     const recordRun = async (outcome: JourneyOutcome, scenarioId: string) => {
       const verdict = assertJourney(outcome.trace, {
-        reached: [RUNNER_WORKFLOW_ID, GENERATION_WORKFLOW_ID, REVIEW_WORKFLOW_ID],
+        reached: [
+          RUNNER_WORKFLOW_ID,
+          GENERATION_WORKFLOW_ID,
+          ATTACH_WORKFLOW_ID,
+          REVIEW_WORKFLOW_ID,
+        ],
         skipped: outcome.handoffAction ? [] : [HANDOFF_ACTION_WORKFLOW_ID],
       });
       return writeRunRecord(outcome.trace, verdict, {
@@ -476,7 +519,13 @@ apiTest.describe(
         const fixtures = { apiClient, apiServices, esClient, log };
         const space = await setupSpace(fixtures, 'invalid');
         try {
-          const outcome = await runJourney(startedProxy(), space, pickInvalidAnalysisAnswer);
+          const outcome = await runJourney(
+            startedProxy(),
+            space,
+            pickInvalidAnalysisAnswer,
+            undefined,
+            [ANALYSIS_WORKFLOW_ID]
+          );
           // Fail closed: the analysis run failed, and nothing behind it ran.
           const verdict = assertJourney(outcome.trace, {
             reached: [RUNNER_WORKFLOW_ID, GENERATION_WORKFLOW_ID, REVIEW_WORKFLOW_ID],

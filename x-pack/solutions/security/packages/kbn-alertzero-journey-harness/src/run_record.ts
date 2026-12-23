@@ -36,6 +36,8 @@ export interface RunRecord {
   segments: Array<{
     workflow_execution_id: string;
     workflow_id: string;
+    /** How the run ended, so the record alone is the workflow id → execution id → status table. */
+    status: ChainNode['status'];
     tokens: { input: number; output: number; cached: number; total: number };
     cost_usd: number;
   }>;
@@ -49,7 +51,7 @@ export const buildRunRecord = (
   verdict: JourneyVerdict,
   input: RunRecordInput
 ): RunRecord => {
-  const segments = trace.nodes.map(({ executionId, workflowId, usage }) => {
+  const segments = trace.nodes.map(({ executionId, workflowId, usage, status }) => {
     const tokens = {
       input: usage?.inputTokens ?? 0,
       output: usage?.outputTokens ?? 0,
@@ -63,6 +65,7 @@ export const buildRunRecord = (
     return {
       workflow_execution_id: executionId,
       workflow_id: workflowId,
+      status,
       tokens,
       cost_usd: cost,
     };

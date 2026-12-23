@@ -10,15 +10,17 @@ import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import type { EsClient } from '@kbn/scout-security';
 import type { LlmProxy } from '@kbn/ftr-llm-proxy';
-import { ExecutionStatus, type WorkflowExecutionDto } from '@kbn/workflows';
+import { ExecutionStatus, isTerminalStatus, type WorkflowExecutionDto } from '@kbn/workflows';
 import {
   assertJourney,
   decide,
   descendantsOfRoot,
   followChain,
   incidentTag,
+  poll,
   proposalsFor,
   PUBLIC_API_HEADERS,
+  readChain,
   runsOf,
   scriptedReview,
   withWorker,
@@ -80,13 +82,6 @@ const GATE_TIMEOUT_MS = 180_000;
 /** From the decision to the last run of the chain ending. */
 const SETTLE_TIMEOUT_MS = 120_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
-
-/** A run that may still start more runs or end differently. */
-const OPEN_STATUSES: ReadonlySet<ExecutionStatus> = new Set([
-  ExecutionStatus.PENDING,
-  ExecutionStatus.RUNNING,
-  ExecutionStatus.WAITING_FOR_CHILD,
-]);
 
 /** The status text of every run of one workflow, for failure messages. */
 const statusesOf = (trace: ChainTrace, workflowId: string): string =>
@@ -241,16 +236,29 @@ apiTest.describe(
           async (worker) => {
             milestones.worker_started = new Date().toISOString();
 
-            const reviewParkedOrEnded = (current: ChainTrace): boolean => {
-              journey.onPoll();
-              const review = runsOf(current, TUNING_REVIEW_WORKFLOW_ID)[0];
-              return review !== undefined && !OPEN_STATUSES.has(review.status);
+            // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
+            // status does not tell it apart from a review still diagnosing. What does is the
+            // proposal: the gate is reached once the review's proposal tags the incident. A
+            // review that ended without one (too few false positives, a rejected model answer)
+            // leaves the chain settled instead.
+            const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
+              const current = await readChain({ ...space, rootExecutionId: worker.executionId });
+              if (!current) {
+                return undefined;
+              }
+              const settled =
+                current.nodes.length > 0 &&
+                current.nodes.every(({ status }) => isTerminalStatus(status));
+              if (settled) {
+                return current;
+              }
+              return (await proposalsFor({ esClient, spaceId, incidentId })).length > 0
+                ? current
+                : undefined;
             };
-            await followChain({
-              ...space,
-              rootExecutionId: worker.executionId,
+            await poll(`the review to reach its gate or end`, reviewAtGateOrEnded, {
               timeoutMs: GATE_TIMEOUT_MS,
-              until: reviewParkedOrEnded,
+              onPoll: journey.onPoll,
             });
             milestones.review_parked_or_ended = new Date().toISOString();
 
@@ -267,7 +275,9 @@ apiTest.describe(
               ...space,
               rootExecutionId: worker.executionId,
               timeoutMs: SETTLE_TIMEOUT_MS,
+              onPoll: journey.onPoll,
             });
+
             milestones.chain_settled = new Date().toISOString();
             const verdict = assertJourney(trace, { reached, skipped });
             await writeRunRecord(trace, verdict, {

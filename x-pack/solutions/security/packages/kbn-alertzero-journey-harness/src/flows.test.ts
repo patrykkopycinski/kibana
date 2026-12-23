@@ -7,6 +7,7 @@
 
 import type { SpaceArgs } from './api';
 import { poll } from './api';
+import { followChain } from './chain';
 import { decide } from './decide';
 import { proposalsFor } from './incident';
 import { startWorker, withWorker } from './worker';
@@ -187,6 +188,48 @@ describe('poll', () => {
       })
     ).rejects.toThrow('the run failed');
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('followChain', () => {
+  /** An apiClient answering one completed root run without children. */
+  const chainClient = (onRead: (url: string) => void): ApiClient => ({
+    get: async (url: string): Promise<Response> => {
+      onRead(url);
+      if (url.includes('/children')) {
+        return { statusCode: 200, body: [] };
+      }
+      return { statusCode: 200, body: { id: 'root-1', status: 'completed' } };
+    },
+  });
+
+  it('runs onPoll before each read, and fails the wait when it throws', async () => {
+    const order: string[] = [];
+    await followChain({
+      ...SPACE,
+      apiClient: chainClient((url) => order.push(`read ${url}`)),
+      rootExecutionId: 'root-1',
+      timeoutMs: 1_000,
+      intervalMs: 1,
+      onPoll: () => order.push('onPoll'),
+    });
+    expect(order[0]).toBe('onPoll');
+    expect(order.length).toBeGreaterThan(1);
+
+    const reads: string[] = [];
+    await expect(
+      followChain({
+        ...SPACE,
+        apiClient: chainClient((url) => reads.push(url)),
+        rootExecutionId: 'root-1',
+        timeoutMs: 1_000,
+        intervalMs: 1,
+        onPoll: () => {
+          throw new Error('the model was not answered');
+        },
+      })
+    ).rejects.toThrow('the model was not answered');
+    expect(reads).toHaveLength(0);
   });
 });
 

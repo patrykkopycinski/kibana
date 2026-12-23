@@ -122,6 +122,7 @@ export const followChain = async ({
   timeoutMs,
   until,
   intervalMs = 2_000,
+  onPoll,
   ...space
 }: SpaceArgs & {
   rootExecutionId: string;
@@ -129,6 +130,8 @@ export const followChain = async ({
   /** Stops the wait early, e.g. once a workflow of interest has run. Defaults to every run ended. */
   until?: (trace: ChainTrace) => boolean;
   intervalMs?: number;
+  /** Runs before each poll of the wait, e.g. to answer the scripted model's pending call. */
+  onPoll?: () => void | Promise<void>;
 }): Promise<ChainTrace> =>
   poll(
     `the chain of ${rootExecutionId} to settle`,
@@ -142,7 +145,7 @@ export const followChain = async ({
         : trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
       return settled ? trace : undefined;
     },
-    { timeoutMs, intervalMs }
+    { timeoutMs, intervalMs, onPoll }
   );
 
 /**

@@ -220,7 +220,7 @@ describe('followChain', () => {
           return { statusCode: 200, body: [] };
         }
         if (url.includes('/steps')) {
-          return { statusCode: 200, body: { results: [] } };
+          return { statusCode: 200, body: { results: [], total: 0 } };
         }
         return { statusCode: 200, body: { id: 'root-1', status: 'completed' } };
       },

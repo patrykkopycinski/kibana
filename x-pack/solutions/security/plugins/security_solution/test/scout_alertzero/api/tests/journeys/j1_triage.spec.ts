@@ -343,7 +343,7 @@ apiTest.describe(
               {
                 executionId: revokeExecutionId,
                 workflowId: J1_WORKFLOWS.revoke,
-                status: 'completed',
+                status: revoked.status,
                 parentExecutionId: finalTrace.rootExecutionId,
               } satisfies ChainNode,
             ],

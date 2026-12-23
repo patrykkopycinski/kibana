@@ -5,7 +5,14 @@
  * 2.0.
  */
 
-export { seedIncident, proposalsFor, incidentTag, type SeededIncident } from './src/incident';
+export {
+  seedIncident,
+  proposalsFor,
+  incidentTag,
+  type SeededAlert,
+  type SeededIncident,
+  type IncidentProposal,
+} from './src/incident';
 export {
   startWorker,
   withWorker,

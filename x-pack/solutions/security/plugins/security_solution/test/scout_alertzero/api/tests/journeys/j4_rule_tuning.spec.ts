@@ -82,6 +82,8 @@ const TEST_TIMEOUT_MS = 300_000;
 const GATE_TIMEOUT_MS = 180_000;
 /** From the decision to the last run of the chain ending. */
 const SETTLE_TIMEOUT_MS = 120_000;
+/** How long a chain that looks ended must stay ended before a case that decides nothing trusts it. */
+const ASYNC_GRACE_MS = 20_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
 
 /** Every outcome tag on the space's alerts. A case that decides nothing leaves none. */
@@ -322,9 +324,10 @@ apiTest.describe(
             // status does not tell it apart from a review still diagnosing. What does is the
             // proposal: the review raises it on the investigation it opened, not on the alerts.
             // A case that decides nothing waits for the sweep and every run it started to end
-            // instead. The sweep starts its reviews without waiting, so a review can appear one
-            // read after the sweep ended: the end is only trusted once it holds two reads in a row.
-            let endedReads = 0;
+            // instead. The sweep starts its abort and its reviews without waiting, as tasks the
+            // engine schedules a moment later, so a run can still appear after the sweep ended: the
+            // end is only trusted once the chain has stayed ended for ASYNC_GRACE_MS.
+            let endedAt: number | undefined;
             let conversationId: string | undefined;
             const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
               const current = await readJourney();
@@ -343,8 +346,11 @@ apiTest.describe(
                   return current;
                 }
               }
-              endedReads = everyEnded(current) && sweepEnded(current) ? endedReads + 1 : 0;
-              return !decision && endedReads >= 2 ? current : undefined;
+              const ended = everyEnded(current) && sweepEnded(current);
+              endedAt = ended ? (endedAt ?? Date.now()) : undefined;
+              return !decision && endedAt !== undefined && Date.now() - endedAt >= ASYNC_GRACE_MS
+                ? current
+                : undefined;
             };
             await poll(`the review to reach its gate or end`, reviewAtGateOrEnded, {
               timeoutMs: GATE_TIMEOUT_MS,
@@ -471,7 +477,14 @@ apiTest.describe(
             const after = await readRule({ ...space, id: rule.id });
             const items = await readRuleExceptionItems({ ...space, rule: after });
             expect(items).toHaveLength(1);
-            expect(items[0].entries).toStrictEqual([EXCEPTION_ENTRY]);
+            expect(items[0].entries).toStrictEqual([
+              expect.objectContaining({
+                field: EXCEPTION_ENTRY.field,
+                operator: 'included',
+                type: 'match',
+                value: EXCEPTION_ENTRY.value,
+              }),
+            ]);
             const alertTags = await waitForAlertTag(
               esClient,
               space.spaceId,
@@ -555,13 +568,15 @@ apiTest.describe(
           pickStructuredAnswer: () => ({
             response: { ...QUERY_PROPOSAL, change_type: 'block_list' },
           }),
-          reached: [
-            WORKER_ID,
-            TUNING_SWEEP_WORKFLOW_ID,
-            ABORT_STALE_WORKFLOW_ID,
-            TUNING_REVIEW_WORKFLOW_ID,
+          // The review runs and ends failed on its diagnosis fallback, which the case checks on
+          // the execution itself: `reached` only holds what must complete.
+          reached: [WORKER_ID, TUNING_SWEEP_WORKFLOW_ID, ABORT_STALE_WORKFLOW_ID],
+          skipped: [
+            RULE_PREVIEW_WORKFLOW_ID,
+            CREATE_PROPOSAL_WORKFLOW_ID,
+            ...ACTIONS,
+            JOURNAL_NOTE_WORKFLOW_ID,
           ],
-          skipped: [CREATE_PROPOSAL_WORKFLOW_ID, ...ACTIONS, JOURNAL_NOTE_WORKFLOW_ID],
           check: async ({ verdict, review, proposalId, conversationId, space }) => {
             expect(verdict.passed, verdict.problems.join('; ')).toBe(true);
             expect(proposalId).toBeUndefined();

@@ -16,12 +16,11 @@ export const J1_WORKFLOWS = {
   batch: 'system-security-floor-alert-triage-batch',
   analysis: 'system-security-floor-alert-analysis',
   review: 'system-security-floor-alert-triage-review',
-  revoke: 'system-security-floor-alert-triage-revoke-decision',
   proposal: 'system-create-alertzero-proposal',
+  resolve: 'system-resolve-proposal',
   closeFp: 'system-alertzero-action-close-alerts-fp',
 } as const;
 
-export const CLOSED_BY_DECISION_TAG_PREFIX = 'az:closed_by_decision:';
 export const ALERTS_INDEX_PATTERN = '.alerts-security.alerts-*';
 
 /**
@@ -95,12 +94,6 @@ export const readAlertStates = async ({
     };
   });
 };
-
-/** The decision id an alert was closed under, from its `az:closed_by_decision:<id>` tag. */
-export const closedByDecision = (tags: readonly string[]): string | undefined =>
-  tags
-    .find((tag) => tag.startsWith(CLOSED_BY_DECISION_TAG_PREFIX))
-    ?.slice(CLOSED_BY_DECISION_TAG_PREFIX.length);
 
 /** A string only the false-positive alerts carry, so the scripted model can tell them apart. */
 const FALSE_POSITIVE_MARKER = 'j1-backup';

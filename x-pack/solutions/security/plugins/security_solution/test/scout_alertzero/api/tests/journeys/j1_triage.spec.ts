@@ -26,7 +26,6 @@ import {
   startScriptedModel,
   withWorker,
   writeRunRecord,
-  type ChainNode,
   type ChainTrace,
   type ForcedToolArgsPicker,
   type ScriptedModel,
@@ -43,15 +42,12 @@ import {
   getPlaywrightTagsFor,
   pinModelToProxy,
   runCleanupSteps,
-  runWorkflow,
   setDefaultIndexInSpace,
-  waitForExecution,
   withHuntHeaders,
 } from '../../fixtures';
 import {
   ALERTS_INDEX_PATTERN,
   classificationReply,
-  closedByDecision,
   j1AlertDocuments,
   J1_ALERT_COUNT,
   J1_WORKFLOWS,
@@ -285,7 +281,7 @@ apiTest.describe(
       };
 
     apiTest(
-      'closes the false positives on approval, reopens them on revoke, and leaves the true positives open',
+      'closes the false positives on approval and leaves the true positives open',
       async ({ apiClient, apiServices, esClient, log }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-close')({ apiClient, apiServices, log }, esClient);
@@ -331,82 +327,49 @@ apiTest.describe(
               J1_WORKFLOWS.analysis,
               J1_WORKFLOWS.review,
               J1_WORKFLOWS.proposal,
+              J1_WORKFLOWS.resolve,
               J1_WORKFLOWS.closeFp,
             ],
           });
           expect(journey.problems, JSON.stringify(statusesOf(finalTrace))).toStrictEqual([]);
           expect(descendantsOfRoot(finalTrace).length).toBeGreaterThan(1);
+          // The approval runs the close action from the resolve run, and both complete.
+          const closeRuns = runsOf(finalTrace, J1_WORKFLOWS.closeFp);
+          expect(closeRuns).toHaveLength(1);
+          expect(closeRuns[0].status).toBe('completed');
+          const closeParent = finalTrace.nodes.find(
+            ({ executionId }) => executionId === closeRuns[0].parentExecutionId
+          );
+          expect(closeParent?.workflowId).toBe(J1_WORKFLOWS.resolve);
+          for (const { status } of runsOf(finalTrace, J1_WORKFLOWS.resolve)) {
+            expect(status).toBe('completed');
+          }
 
           const states = await readAlertStates({
             esClient,
             spaceId: space.spaceId,
             ids: alertIds,
           });
-          const decisionIds = new Set<string>();
-          for (const { status, reason, tags } of states.slice(0, 2)) {
+          for (const { status, reason } of states.slice(0, 2)) {
             expect(status).toBe('closed');
             expect(reason).toBe('false_positive');
-            const decisionId = closedByDecision(tags);
-            expect(decisionId).toMatch(/^fp-decision-[0-9a-f]{16}$/);
-            decisionIds.add(decisionId as string);
           }
           assertOpenTagged(states.slice(2), 'az:true_positive');
-          expect(decisionIds.size).toBe(1);
-          const decisionId = [...decisionIds][0];
-
-          // Revoke has no caller in the chain, so the spec runs it by id, as the design says.
-          const revokeExecutionId = await runWorkflow(
-            space.apiClient,
-            space.headers,
-            J1_WORKFLOWS.revoke,
-            { decision_id: decisionId },
-            space.spaceId
-          );
-          const revoked = await waitForExecution(
-            space.apiClient,
-            space.headers,
-            revokeExecutionId,
-            60_000,
-            space.spaceId
-          );
-          expect(revoked.status).toBe('completed');
-          milestones.revoked = new Date().toISOString();
-
-          const reopened = await readAlertStates({
-            esClient,
-            spaceId: space.spaceId,
-            ids: alertIds,
-          });
-          for (const { status, tags } of reopened.slice(0, 2)) {
-            expect(status).toBe('open');
-            expect(tags.some((tag) => tag.startsWith('az:closed_by_decision:'))).toBe(false);
-          }
-          assertOpenTagged(reopened.slice(2), 'az:true_positive');
           expect(tpIds).toHaveLength(2);
+          expect(
+            await proposalsFor({ esClient, spaceId: space.spaceId, incidentId: seeded.incidentId })
+          ).toHaveLength(1);
 
-          const traceWithRevoke: ChainTrace = {
-            rootExecutionId: finalTrace.rootExecutionId,
-            nodes: [
-              ...finalTrace.nodes,
-              {
-                executionId: revokeExecutionId,
-                workflowId: J1_WORKFLOWS.revoke,
-                status: revoked.status,
-                parentExecutionId: finalTrace.rootExecutionId,
-              } satisfies ChainNode,
-            ],
-          };
-          const { record, file } = await writeRunRecord(traceWithRevoke, journey, {
+          const { record, file } = await writeRunRecord(finalTrace, journey, {
             dir: RUN_RECORD_DIR,
             journey: 'j1_triage',
-            scenarioId: 'fp_approved_closed_then_revoked',
+            scenarioId: 'fp_approved_closed',
             incidentId: seeded.incidentId,
             gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
             modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
             milestones,
             quality: {
-              workflow_statuses: statusesOf(traceWithRevoke),
-              revoke_decision_id: decisionId,
+              workflow_statuses: statusesOf(finalTrace),
               fp_alerts_closed: fpIds.length,
               tp_alerts_open: tpIds.length,
             },

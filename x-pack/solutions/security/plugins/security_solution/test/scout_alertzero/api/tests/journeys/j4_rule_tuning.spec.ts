@@ -88,7 +88,9 @@ const SETTLE_TIMEOUT_MS = 120_000;
 const TEARDOWN_SETTLE_TIMEOUT_MS = 30_000;
 /** Between two reads of a chain while the review may be parking on its gate. */
 const GATE_POLL_INTERVAL_MS = 1_000;
-const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
+/** Where the run records go: `AZ_JOURNEY_RUN_RECORD_DIR`, or the tmp dir. */
+const RUN_RECORD_DIR =
+  process.env.AZ_JOURNEY_RUN_RECORD_DIR ?? path.join(os.tmpdir(), 'az-journey-j4');
 
 /** Every outcome tag on the space's alerts. A case that decides nothing leaves none. */
 const readAlertTags = async (esClient: EsClient, spaceId: string): Promise<string[]> => {

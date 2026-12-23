@@ -177,10 +177,14 @@ apiTest.describe(
         {
           name: 'attack discovery alerts',
           run: async () => {
-            await esClient.indices.delete({
-              index: `.alerts-security.attack.discovery.alerts-${space.spaceId}`,
-              ignore_unavailable: true,
-            });
+            // Resolved by name: an index cannot be deleted through its alias.
+            const index = `.alerts-security.attack.discovery.alerts-${space.spaceId}`;
+            const backing = Object.keys(
+              await esClient.indices.get({ index, ignore_unavailable: true })
+            );
+            if (backing.length > 0) {
+              await esClient.indices.delete({ index: backing });
+            }
           },
         },
         { name: 'alerts index', run: () => deleteSpaceAlertsIndex(esClient, space.spaceId) },

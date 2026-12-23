@@ -129,6 +129,36 @@ const createInvestigation = async (space: SpaceArgs): Promise<string> => {
 };
 
 /**
+ * Creates a space's security alerts index as the alerting framework does on its first alert: a
+ * backing index behind the space alias, mapped from the template Kibana installs at start. Writing
+ * to the bare alias name would auto-create an index that maps `host.name` as text, which the
+ * worker's host aggregation is refused on.
+ */
+const createAlertsIndex = async (
+  esClient: EsClient,
+  aliasOfSpace: (spaceId: string) => string,
+  spaceId: string
+): Promise<void> => {
+  const internalName = (id: string) => `.internal${aliasOfSpace(id)}-000001`;
+  const template = await waitFor(
+    `the index template of ${aliasOfSpace(spaceId)}`,
+    async () => {
+      const simulated = await esClient.indices.simulateIndexTemplate({
+        name: internalName('default'),
+      });
+      return simulated.template.mappings?.properties?.kibana ? simulated.template : undefined;
+    },
+    { timeoutMs: SEED_REQUEST_TIMEOUT_MS }
+  );
+  await esClient.indices.create({
+    index: internalName(spaceId),
+    aliases: { [aliasOfSpace(spaceId)]: { is_write_index: true, is_hidden: true } },
+    settings: { hidden: true, mapping: template.settings?.index?.mapping },
+    mappings: template.mappings,
+  });
+};
+
+/**
  * Seeds the state `action_handoff_to_forensics` leaves: an open Investigation, an Attack
  * Discovery alert on one host with two cited detection alerts, Defend telemetry for that host
  * and for a second host, and the pending `security.analyze_endpoint` knowledge indicator.
@@ -167,6 +197,9 @@ export const seedHandoff = async (
     }
   );
   expectStatus('Hand off the Investigation', handedOff);
+
+  await createAlertsIndex(esClient, detectionAlertsIndex, spaceId);
+  await createAlertsIndex(esClient, attackDiscoveryAlertsIndex, spaceId);
 
   // The detection alerts the Attack Discovery cites: all on the investigated host, so the run
   // resolves that host and the incident window from them.

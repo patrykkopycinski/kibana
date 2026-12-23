@@ -59,9 +59,11 @@ const structuredAnswerSchemaProperties = (tools: Tools): string[] => {
 
 /** The forced call and its arguments. The arguments are undefined when the model has no reply. */
 const forcedCall = (
-  { tool_choice: toolChoice, tools }: ProxyRequestBody,
-  pickStructuredAnswer: StructuredAnswerPicker
+  body: ProxyRequestBody,
+  pickStructuredAnswer: StructuredAnswerPicker,
+  pickForcedToolArgs: ForcedToolArgsPicker = () => undefined
 ): { toolName: string; args: Readonly<Record<string, unknown>> | undefined } | undefined => {
+  const { tool_choice: toolChoice, tools } = body;
   const toolName = forcedToolName(toolChoice);
   if (!toolName) {
     return undefined;
@@ -71,14 +73,24 @@ const forcedCall = (
     args:
       toolName === STRUCTURED_ANSWER_TOOL
         ? pickStructuredAnswer(structuredAnswerSchemaProperties(tools))
-        : FIXED_TOOL_ARGS[toolName],
+        : (pickForcedToolArgs(toolName, body) ?? FIXED_TOOL_ARGS[toolName]),
   };
 };
 
 /**
+ * Returns the arguments of a forced tool call the test scripts itself, e.g. the
+ * `extract_structured_response` call an `ai.prompt` step with a schema makes, or undefined when
+ * the test has no reply for it.
+ */
+export type ForcedToolArgsPicker = (
+  toolName: string,
+  body: ProxyRequestBody
+) => Record<string, unknown> | undefined;
+
+/**
  * Returns the text reply to a request that forces no tool call, or undefined for the default
- * text. An `ai.prompt` step with a schema sends plain messages, so a journey scripts the model's
- * answer here.
+ * text. An `ai.prompt` step without a schema sends plain messages, so a journey scripts the
+ * model's answer here.
  */
 export type TextReplyPicker = (body: ProxyRequestBody) => string | undefined;
 
@@ -89,9 +101,10 @@ export type TextReplyPicker = (body: ProxyRequestBody) => string | undefined;
 const reply = (
   body: ProxyRequestBody,
   pickStructuredAnswer: StructuredAnswerPicker,
-  pickTextReply: TextReplyPicker = () => undefined
+  pickTextReply: TextReplyPicker = () => undefined,
+  pickForcedToolArgs: ForcedToolArgsPicker = () => undefined
 ): LLMMessage => {
-  const forced = forcedCall(body, pickStructuredAnswer);
+  const forced = forcedCall(body, pickStructuredAnswer, pickForcedToolArgs);
   if (forced) {
     return forced.args ? createToolCallMessage(forced.toolName, forced.args) : DEFAULT_TEXT;
   }
@@ -119,12 +132,15 @@ export const startScriptedModel = ({
   log,
   pickStructuredAnswer,
   pickTextReply,
+  pickForcedToolArgs,
 }: {
   proxy: LlmProxy;
   log: ToolingLog;
   pickStructuredAnswer: StructuredAnswerPicker;
   /** Answers the requests that force no tool call, e.g. an `ai.prompt` step. */
   pickTextReply?: TextReplyPicker;
+  /** Answers the forced tool calls outside `structured_answer` and `FIXED_TOOL_ARGS`. */
+  pickForcedToolArgs?: ForcedToolArgsPicker;
 }): ScriptedModel => {
   let stopped = false;
   const answeredToolCalls: string[] = [];
@@ -146,13 +162,14 @@ export const startScriptedModel = ({
             if (!waiting || stopped) {
               return false;
             }
-            const forced = forcedCall(body, pickStructuredAnswer);
+            const forced = forcedCall(body, pickStructuredAnswer, pickForcedToolArgs);
             if (forced) {
               (forced.args ? answeredToolCalls : unansweredToolCalls).push(forced.toolName);
             }
             return true;
           },
-          responseMock: (body) => reply(body, pickStructuredAnswer, pickTextReply),
+          responseMock: (body) =>
+            reply(body, pickStructuredAnswer, pickTextReply, pickForcedToolArgs),
         })
         .completeAfterIntercept();
     } catch (err) {

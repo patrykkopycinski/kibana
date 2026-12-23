@@ -47,6 +47,82 @@ afterEach(() => {
 });
 
 describe('scripted model text replies', () => {
+  const force = (name: string, parameters?: Record<string, unknown>): Record<string, unknown> => ({
+    messages: [{ role: 'user', content: 'Classify.' }],
+    tool_choice: { type: 'function', function: { name } },
+    tools: [{ type: 'function', function: { name, parameters: parameters ?? {} } }],
+  });
+
+  it('answers a forced tool call with the arguments the test picked', async () => {
+    const model = startScriptedModel({
+      proxy,
+      log,
+      pickStructuredAnswer: () => undefined,
+      pickForcedToolArgs: (toolName, body) =>
+        toolName === 'extract_structured_response'
+          ? { response: { requestTools: body.tools?.length } }
+          : undefined,
+    });
+    const content = await ask(force('extract_structured_response'));
+    expect(content).toMatchObject([
+      {
+        function: {
+          name: 'extract_structured_response',
+          arguments: '{"response":{"requestTools":1}}',
+        },
+      },
+    ]);
+    expect(model.answeredToolCalls).toStrictEqual(['extract_structured_response']);
+    expect(model.unansweredToolCalls).toStrictEqual([]);
+    model.stop();
+  });
+
+  it('keeps the default text for an unknown forced tool call when no picker is given', async () => {
+    const model = startScriptedModel({
+      proxy,
+      log,
+      pickStructuredAnswer: () => undefined,
+    });
+    expect(await ask(force('extract_structured_response'))).toBe('The investigation is complete.');
+    expect(model.answeredToolCalls).toStrictEqual([]);
+    expect(model.unansweredToolCalls).toStrictEqual(['extract_structured_response']);
+    model.stop();
+  });
+
+  it('gives a picker without a reply the fixed arguments, or text', async () => {
+    const model = startScriptedModel({
+      proxy,
+      log,
+      pickStructuredAnswer: () => undefined,
+      pickForcedToolArgs: () => undefined,
+    });
+    expect(await ask(force('set_title'))).toMatchObject([
+      { function: { name: 'set_title', arguments: expect.stringContaining('Scripted review') } },
+    ]);
+    expect(await ask(force('extract_structured_response'))).toBe('The investigation is complete.');
+    model.stop();
+  });
+
+  it('routes structured_answer through the structured answer picker', async () => {
+    const model = startScriptedModel({
+      proxy,
+      log,
+      pickStructuredAnswer: (properties) => ({ verdict: properties.join(',') }),
+      pickForcedToolArgs: () => ({ response: 'must not be sent' }),
+    });
+    expect(
+      await ask(
+        force('structured_answer', {
+          type: 'object',
+          properties: { passed: { type: 'boolean' }, notes: { type: 'string' } },
+        })
+      )
+    ).toMatchObject([
+      { function: { name: 'structured_answer', arguments: '{"verdict":"passed,notes"}' } },
+    ]);
+    expect(model.unansweredToolCalls).toStrictEqual([]);
+    model.stop();
+  });
   it('answers a request that forces no tool call with the text the test picked', async () => {
     const model = startScriptedModel({
       proxy,

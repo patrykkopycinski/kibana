@@ -108,6 +108,24 @@ interface JourneyOutcome {
 }
 
 /**
+ * A `followChain` predicate that logs every change of the chain's run statuses, so a wait that
+ * times out shows in the log which run never ended.
+ */
+const logChain = (log: ToolingLog, done: (trace: ChainTrace) => boolean) => {
+  let last = '';
+  return (trace: ChainTrace): boolean => {
+    const state = trace.nodes
+      .map(({ workflowId, status, executionId }) => `${workflowId}=${status} (${executionId})`)
+      .join(', ');
+    if (state !== last) {
+      last = state;
+      log.info(`[chain] ${state}`);
+    }
+    return done(trace);
+  };
+};
+
+/**
  * Seeds an incident, starts the floor worker on the scripted model, and follows its chain. While
  * the review is parked on the handoff gate, decides the proposal as asked; then waits for the
  * chain to settle.
@@ -142,8 +160,10 @@ const runJourney = async (
           ...space,
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
-          until: (current) =>
-            runsOf(current, REVIEW_WORKFLOW_ID).length > 0 || isChainSettled(current),
+          until: logChain(
+            space.log,
+            (current) => runsOf(current, REVIEW_WORKFLOW_ID).length > 0 || isChainSettled(current)
+          ),
         });
         const started = await readChain({ ...space, rootExecutionId: worker.executionId });
         if (!started) {
@@ -177,6 +197,7 @@ const runJourney = async (
           ...space,
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
+          until: logChain(space.log, isChainSettled),
         });
         const failed = trace.nodes.filter(
           ({ workflowId, status }) => status === 'failed' && !expectedFailed.includes(workflowId)

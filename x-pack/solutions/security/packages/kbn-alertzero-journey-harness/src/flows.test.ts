@@ -241,7 +241,21 @@ describe('decide', () => {
     });
   });
 
-  it('fails at once on a status other than 409', async () => {
+  it('retries a 404, the proposal index not yet refreshed after its create', async () => {
+    const posted: unknown[] = [];
+    const pending = decide({
+      apiClient: decideClient([404, 404, 200], posted),
+      ...SPACE,
+      proposalId: 'p-1',
+      action: 'approve',
+    });
+    await jest.advanceTimersByTimeAsync(4_000);
+    await pending;
+
+    expect(posted).toHaveLength(3);
+  });
+
+  it('fails at once on a status other than 404 and 409', async () => {
     const posted: unknown[] = [];
     await expect(
       decide({

@@ -13,8 +13,9 @@ import {
 import { expectStatus, INTERNAL_V1_HEADERS, poll, spaceUrl, type SpaceArgs } from './api';
 
 /**
- * Approves or dismisses a proposal. The route answers 409 until the review has parked at its
- * gate, so the call retries on it until `timeoutMs`.
+ * Approves or dismisses a proposal. The route answers 404 until the proposal index refreshes
+ * after the create, and 409 until the review has parked at its gate, so the call retries on both
+ * until `timeoutMs`.
  */
 export const decide = async ({
   apiClient,
@@ -37,7 +38,8 @@ export const decide = async ({
         spaceUrl(`${PROPOSALS_INTERNAL_URL}/${encodeURIComponent(proposalId)}/${action}`, spaceId),
         { headers: { ...headers, ...INTERNAL_V1_HEADERS }, responseType: 'json', body }
       );
-      if (decided.statusCode === 409) {
+      // The proposal is read through a search, so it is not found until its index refreshes.
+      if (decided.statusCode === 404 || decided.statusCode === 409) {
         return undefined;
       }
       expectStatus(`${action} proposal ${proposalId}`, decided);

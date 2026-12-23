@@ -65,13 +65,14 @@ const MODEL_FEATURES = [ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID] as const;
 /** The first sweep of a freshly enabled worker; its schedule is 24h, so it never runs twice. */
 const FIRST_EXECUTION_LIMIT_MS = 90_000;
 /** The sweep starts its batches without waiting, so this is the wait for the batches to settle. */
-const CHAIN_TIMEOUT_MS = 300_000;
+const CHAIN_TIMEOUT_MS = 90_000;
 /** The review parks at its gate until the spec decides; after that its remaining steps run. */
-const DECISION_TIMEOUT_MS = 240_000;
+const DECISION_TIMEOUT_MS = 90_000;
+/** The chain settles before teardown (`CHAIN_SETTLE_TIMEOUT_MS`), inside the test timeout. */
+const SETTLE_TIMEOUT_MS = 60_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j1');
-const CLOSE_TEST_TIMEOUT_MS = 600_000;
-const BENIGN_TEST_TIMEOUT_MS = 420_000;
-const NEGATIVE_TEST_TIMEOUT_MS = 480_000;
+/** First run + chain + settle, with room for the space setup and the alerts index. */
+const TEST_TIMEOUT_MS = 300_000;
 
 type Space = SpaceArgs & { apiClient: ApiClientFixture };
 
@@ -121,6 +122,9 @@ const requestText = (body: { messages?: Array<{ content?: unknown }> }): string 
     .map(({ content }) => (typeof content === 'string' ? content : JSON.stringify(content)))
     .join('\n');
 
+/** The forced `extract_structured_response` call of an `ai.prompt` step with a schema. */
+const STRUCTURED_OUTPUT_TOOL = 'extract_structured_response';
+
 /** The chain of the worker's first sweep, and the scripted model that answered it. */
 interface TriageRun {
   trace: ChainTrace;
@@ -135,7 +139,7 @@ interface TriageRun {
  */
 const runTriage = async (
   setup: Setup,
-  reply: (request: string) => string,
+  reply: (request: string) => Record<string, unknown>,
   decideAt: ((proposals: IncidentProposal[]) => Promise<void>) | undefined,
   incidentId: string
 ): Promise<TriageRun> => {
@@ -144,10 +148,17 @@ const runTriage = async (
     proxy,
     log,
     pickStructuredAnswer: () => undefined,
-    pickTextReply: (body) => reply(requestText(body)),
+    // The classification is an `ai.prompt` step with a schema: a forced tool call, not text.
+    pickForcedToolArgs: (toolName, body) =>
+      toolName === STRUCTURED_OUTPUT_TOOL ? { response: reply(requestText(body)) } : undefined,
   });
   const trace = await withWorker(
-    { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_LIMIT_MS },
+    {
+      ...space,
+      workerId: WORKER_ID,
+      timeoutMs: FIRST_EXECUTION_LIMIT_MS,
+      settleTimeoutMs: SETTLE_TIMEOUT_MS,
+    },
     async (worker) => {
       const chain = { ...space, rootExecutionId: worker.executionId };
       if (!decideAt) {
@@ -239,7 +250,7 @@ apiTest.describe(
     apiTest(
       'closes the false positives on approval, reopens them on revoke, and leaves the true positives open',
       async ({ apiClient, apiServices, esClient, log }) => {
-        apiTest.setTimeout(CLOSE_TEST_TIMEOUT_MS);
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-close')({ apiClient, apiServices, log }, esClient);
         const { space } = setup;
         const milestones: Record<string, string> = {};
@@ -374,7 +385,7 @@ apiTest.describe(
     apiTest(
       'negative - a benign rule with only true positives raises no proposal and runs no review',
       async ({ apiClient, apiServices, esClient, log }) => {
-        apiTest.setTimeout(BENIGN_TEST_TIMEOUT_MS);
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-benign')({ apiClient, apiServices, log }, esClient);
         const { space } = setup;
 
@@ -431,7 +442,7 @@ apiTest.describe(
     apiTest(
       'negative - a dismissed proposal runs no close action and leaves the alerts open',
       async ({ apiClient, apiServices, esClient, log }) => {
-        apiTest.setTimeout(NEGATIVE_TEST_TIMEOUT_MS);
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-dismiss')({ apiClient, apiServices, log }, esClient);
         const { space } = setup;
 
@@ -499,7 +510,7 @@ apiTest.describe(
     apiTest(
       'negative - invalid model output fails the classification closed and marks the alerts failed',
       async ({ apiClient, apiServices, esClient, log }) => {
-        apiTest.setTimeout(NEGATIVE_TEST_TIMEOUT_MS);
+        apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-invalid')({ apiClient, apiServices, log }, esClient);
         const { space } = setup;
 
@@ -513,10 +524,10 @@ apiTest.describe(
           });
           const alertIds = seeded.alertIds;
 
-          // Not JSON: the structured-output parse rejects it on every retry.
+          // A verdict no schema accepts: the structured-output parse rejects it on every retry.
           const { trace, model } = await runTriage(
             setup,
-            () => 'I cannot classify these alerts.',
+            () => ({ not_verdicts: 'I cannot classify these alerts.' }),
             undefined,
             seeded.incidentId
           );

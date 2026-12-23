@@ -106,13 +106,14 @@ export const closedByDecision = (tags: readonly string[]): string | undefined =>
 const FALSE_POSITIVE_MARKER = 'j1-backup';
 
 /**
- * The scripted classification answer: the alert blocks whose prompt says they are false
- * positives get a high-confidence false-positive verdict, every other alert a true-positive
- * one. The analysis wraps each alert in `<alert id="...">` and renders `user.name` inside
- * the block, so the answer keys on the request text. `ai.prompt` reads the structured
- * result from the `response` property of the JSON it asked the model for.
+ * The scripted classification answer. The batch classification is an `ai.prompt` step with a
+ * schema, so it forces an `extract_structured_response` tool call whose arguments are
+ * `{ response: <schema> }`. The analysis wraps each alert in `<alert id="...">` and renders
+ * `user.name` inside the block, so the answer keys on the request text: the blocks whose prompt
+ * says they are false positives get a high-confidence false-positive verdict, every other alert
+ * a true-positive one.
  */
-export const classificationReply = (requestText: string): string => {
+export const classificationReply = (requestText: string): Record<string, unknown> => {
   const blocks = requestText.split('<alert id="').slice(1);
   const verdicts = blocks.map((block) => {
     const id = block.slice(0, block.indexOf('"'));
@@ -127,7 +128,5 @@ export const classificationReply = (requestText: string): string => {
       contributing_factors: falsePositive ? ['known backup tool'] : ['unsigned binary'],
     };
   });
-  return JSON.stringify({
-    response: { verdicts, batch_summary: 'Scripted J1 classification.' },
-  });
+  return { verdicts, batch_summary: 'Scripted J1 classification.' };
 };

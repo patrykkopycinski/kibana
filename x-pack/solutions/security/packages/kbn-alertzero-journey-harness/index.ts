@@ -49,6 +49,7 @@ export {
   type ScriptedModel,
   type ScriptedReview,
   type StructuredAnswerPicker,
+  type TextReplyPicker,
 } from './src/scripted_model';
 export {
   poll,

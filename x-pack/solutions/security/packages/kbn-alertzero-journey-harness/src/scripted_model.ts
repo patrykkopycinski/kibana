@@ -76,18 +76,29 @@ const forcedCall = (
 };
 
 /**
+ * Returns the text reply to a request that forces no tool call, or undefined for the default
+ * text. An `ai.prompt` step with a schema sends plain messages, so a journey scripts the model's
+ * answer here.
+ */
+export type TextReplyPicker = (body: ProxyRequestBody) => string | undefined;
+
+/**
  * A plain text reply ends the agent's research phase, so the agent goes straight to its
  * structured answer. A forced call the model has no reply for also gets text.
  */
 const reply = (
   body: ProxyRequestBody,
-  pickStructuredAnswer: StructuredAnswerPicker
+  pickStructuredAnswer: StructuredAnswerPicker,
+  pickTextReply: TextReplyPicker = () => undefined
 ): LLMMessage => {
   const forced = forcedCall(body, pickStructuredAnswer);
-  return forced?.args
-    ? createToolCallMessage(forced.toolName, forced.args)
-    : 'The investigation is complete.';
+  if (forced) {
+    return forced.args ? createToolCallMessage(forced.toolName, forced.args) : DEFAULT_TEXT;
+  }
+  return pickTextReply(body) ?? DEFAULT_TEXT;
 };
+
+const DEFAULT_TEXT = 'The investigation is complete.';
 
 export interface ScriptedModel {
   /** Tool names of the forced calls the model answered with a tool call, in order. */
@@ -107,10 +118,13 @@ export const startScriptedModel = ({
   proxy,
   log,
   pickStructuredAnswer,
+  pickTextReply,
 }: {
   proxy: LlmProxy;
   log: ToolingLog;
   pickStructuredAnswer: StructuredAnswerPicker;
+  /** Answers the requests that force no tool call, e.g. an `ai.prompt` step. */
+  pickTextReply?: TextReplyPicker;
 }): ScriptedModel => {
   let stopped = false;
   const answeredToolCalls: string[] = [];
@@ -138,7 +152,7 @@ export const startScriptedModel = ({
             }
             return true;
           },
-          responseMock: (body) => reply(body, pickStructuredAnswer),
+          responseMock: (body) => reply(body, pickStructuredAnswer, pickTextReply),
         })
         .completeAfterIntercept();
     } catch (err) {

@@ -195,7 +195,10 @@ const runTriage = async (
         async () => {
           const current = await readChain(chain);
           const proposals = current ? await readIncidentProposals(setup, incidentId) : [];
-          return current && proposals.length > 0 ? { current, proposals } : undefined;
+          // The batch starts the review after it tagged every alert of the proposal; before that,
+          // a search can see some of the tags only.
+          const tagged = current !== undefined && runsOf(current, J1_WORKFLOWS.review).length > 0;
+          return tagged && proposals.length > 0 ? { current, proposals } : undefined;
         },
         { timeoutMs: CHAIN_TIMEOUT_MS }
       );

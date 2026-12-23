@@ -8,7 +8,7 @@
 import type { SpaceArgs } from './api';
 import { poll } from './api';
 import { findRunStartedAfter, followChain } from './chain';
-import { decide } from './decide';
+import { decide, proposalsOfInvestigation } from './decide';
 import { proposalsFor } from './incident';
 import { startWorker, withWorker } from './worker';
 
@@ -275,6 +275,52 @@ describe('followChain', () => {
       since: Date.parse('2026-01-01T00:00:01.000Z'),
     });
     expect(run).toBeUndefined();
+  });
+});
+
+describe('proposalsOfInvestigation', () => {
+  const listingClient = (statuses: number[], got: string[]) =>
+    ({
+      get: async (url: string) => {
+        got.push(url);
+        const statusCode = statuses.shift() ?? 200;
+        return { statusCode, body: statusCode === 200 ? { proposals: [{ id: 'p-1' }] } : {} };
+      },
+    }) as unknown as ApiClient;
+
+  it('filters by the conversation, and lists the whole space without one', async () => {
+    const got: string[] = [];
+    const client = listingClient([200, 200], got);
+    await expect(
+      proposalsOfInvestigation({ ...SPACE, apiClient: client, conversationId: 'c 1' })
+    ).resolves.toHaveLength(1);
+    await expect(proposalsOfInvestigation({ ...SPACE, apiClient: client })).resolves.toHaveLength(
+      1
+    );
+    expect(got).toEqual([
+      '/s/space-a/internal/proposals?conversationId=c%201',
+      '/s/space-a/internal/proposals',
+    ]);
+  });
+
+  it('reads as undefined on a transient status, so a wait polls on', async () => {
+    await expect(
+      proposalsOfInvestigation({
+        ...SPACE,
+        apiClient: listingClient([503], []),
+        conversationId: 'c-1',
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('fails on a status that is neither transient nor 200', async () => {
+    await expect(
+      proposalsOfInvestigation({
+        ...SPACE,
+        apiClient: listingClient([403], []),
+        conversationId: 'c-1',
+      })
+    ).rejects.toThrow(/List the proposals: status 403/);
   });
 });
 

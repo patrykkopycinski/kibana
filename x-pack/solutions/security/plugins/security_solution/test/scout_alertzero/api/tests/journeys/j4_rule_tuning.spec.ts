@@ -17,7 +17,7 @@ import {
   findRunStartedAfter,
   incidentTag,
   poll,
-  proposalsFor,
+  proposalsOfInvestigation,
   PUBLIC_API_HEADERS,
   readChain,
   runsOf,
@@ -44,6 +44,7 @@ import {
   OVERBROAD_QUERY,
   pinModelToProxy,
   QUERY_PROPOSAL,
+  readInvestigationId,
   readRule,
   readRuleExceptionItems,
   runCleanupSteps,
@@ -83,6 +84,18 @@ const GATE_TIMEOUT_MS = 180_000;
 const SETTLE_TIMEOUT_MS = 120_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
 
+/** Every outcome tag on the space's alerts. A case that decides nothing leaves none. */
+const readAlertTags = async (esClient: EsClient, spaceId: string): Promise<string[]> => {
+  const tagged = await esClient.search<{ 'kibana.alert.workflow_tags'?: string[] }>({
+    index: `.alerts-security.alerts-${spaceId}`,
+    size: 500,
+    query: { prefix: { 'kibana.alert.workflow_tags': 'detection-watch:tuning-' } },
+  });
+  return tagged.hits.hits
+    .flatMap(({ _source }) => _source?.['kibana.alert.workflow_tags'] ?? [])
+    .filter((tag) => tag.startsWith('detection-watch:tuning-'));
+};
+
 /** The status text of every run of one workflow, for failure messages. */
 const statusesOf = (trace: ChainTrace, workflowId: string): string =>
   runsOf(trace, workflowId)
@@ -96,9 +109,9 @@ const statusesOf = (trace: ChainTrace, workflowId: string): string =>
  * decision settles it. An approved action is started by the gate the review is parked on, so it
  * is part of the chain the worker's first execution started.
  *
- * Each case has its own space with one rule, so the sweep opens exactly one review. The false
- * positives carry the journey's incident tag, and the proposal tags them back, so the proposal is
- * found through the incident rather than through the review.
+ * Each case has its own space with one rule, so the sweep opens exactly one review. The proposal
+ * is found the way an analyst meets it: on the investigation the review opens. A case that
+ * raises no proposal proves it by listing the investigation's (or the space's) proposals.
  */
 apiTest.describe(
   'J4 rule tuning - edit rule journey',
@@ -147,6 +160,8 @@ apiTest.describe(
       rule: SeededRule;
       space: SpaceArgs;
       proposalId: string | undefined;
+      /** The investigation the review opened, or undefined when no review ran. */
+      conversationId: string | undefined;
       /** The review's execution with its step outcomes, or undefined when the review never ran. */
       review: WorkflowExecutionDto | undefined;
     }
@@ -305,23 +320,31 @@ apiTest.describe(
 
             // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
             // status does not tell it apart from a review still diagnosing. What does is the
-            // proposal: the gate is reached once a review's proposal tags the incident. A case
-            // that decides nothing waits for the sweep and every run it started to end instead.
-            // The sweep starts its reviews without waiting, so a review can appear one read
-            // after the sweep ended: the end is only trusted once it holds two reads in a row.
+            // proposal: the review raises it on the investigation it opened, not on the alerts.
+            // A case that decides nothing waits for the sweep and every run it started to end
+            // instead. The sweep starts its reviews without waiting, so a review can appear one
+            // read after the sweep ended: the end is only trusted once it holds two reads in a row.
             let endedReads = 0;
+            let conversationId: string | undefined;
             const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
               const current = await readJourney();
               if (!current) {
                 return undefined;
               }
-              endedReads = everyEnded(current) && sweepEnded(current) ? endedReads + 1 : 0;
-              if (!decision && endedReads >= 2) {
-                return current;
+              // The review raises its proposal on the investigation it opened, not on the alerts.
+              const review = runsOf(current, TUNING_REVIEW_WORKFLOW_ID)[0];
+              if (review) {
+                const execution = await readReview(space, current);
+                conversationId = (execution && readInvestigationId(execution)) ?? conversationId;
               }
-              return (await proposalsFor({ esClient, spaceId, incidentId })).length > 0
-                ? current
-                : undefined;
+              if (decision && conversationId) {
+                const proposals = await proposalsOfInvestigation({ ...space, conversationId });
+                if (proposals?.some(({ status }) => status === 'pending')) {
+                  return current;
+                }
+              }
+              endedReads = everyEnded(current) && sweepEnded(current) ? endedReads + 1 : 0;
+              return !decision && endedReads >= 2 ? current : undefined;
             };
             await poll(`the review to reach its gate or end`, reviewAtGateOrEnded, {
               timeoutMs: GATE_TIMEOUT_MS,
@@ -331,9 +354,16 @@ apiTest.describe(
 
             let proposalId: string | undefined;
             if (decision) {
-              const proposals = await proposalsFor({ esClient, spaceId, incidentId });
-              expect(proposals, 'the proposal is found through the incident').toHaveLength(1);
-              proposalId = proposals[0].proposalId;
+              expect(conversationId, 'the review opened its investigation').toBeDefined();
+              const proposals = await proposalsOfInvestigation({
+                ...space,
+                conversationId: conversationId ?? '',
+              });
+              const pending = proposals?.filter(({ status }) => status === 'pending') ?? [];
+              expect(pending, "the proposal is found on the review's investigation").toHaveLength(
+                1
+              );
+              proposalId = pending[0].id;
               await decide({ ...space, proposalId, action: decision });
               milestone('decided');
             }
@@ -370,7 +400,7 @@ apiTest.describe(
                 ),
               },
             });
-            return { trace, verdict, proposalId };
+            return { trace, verdict, proposalId, conversationId };
           }
         );
 
@@ -383,6 +413,7 @@ apiTest.describe(
           rule,
           space,
           proposalId: outcome.proposalId,
+          conversationId: outcome.conversationId,
           review: await readReview(space, outcome.trace),
         });
       } finally {
@@ -498,16 +529,16 @@ apiTest.describe(
             CREATE_PROPOSAL_WORKFLOW_ID,
             ...ACTIONS,
           ],
-          check: async ({ verdict, proposalId, space }) => {
+          check: async ({ verdict, proposalId, conversationId, space }) => {
             expect(verdict.passed, verdict.problems.join('; ')).toBe(true);
             expect(proposalId).toBeUndefined();
-            // No proposal was raised, so no alert of the incident carries a proposal tag.
-            const tagged = await esClient.search({
-              index: `.alerts-security.alerts-${space.spaceId}`,
-              size: 100,
-              query: { prefix: { 'kibana.alert.workflow_tags': 'az:proposal:' } },
-            });
-            expect(tagged.hits.hits).toHaveLength(0);
+            // The sweep found no candidate: no review ran, so there is no investigation and no
+            // proposal anywhere in the space.
+            expect(conversationId).toBeUndefined();
+            const listed = await proposalsOfInvestigation(space);
+            expect(listed).toHaveLength(0);
+            // Nothing decided, so no alert of the rule carries an outcome tag.
+            expect(await readAlertTags(esClient, space.spaceId)).toStrictEqual([]);
           },
         });
       }
@@ -531,23 +562,26 @@ apiTest.describe(
             TUNING_REVIEW_WORKFLOW_ID,
           ],
           skipped: [CREATE_PROPOSAL_WORKFLOW_ID, ...ACTIONS, JOURNAL_NOTE_WORKFLOW_ID],
-          check: async ({ verdict, review, proposalId, space }) => {
+          check: async ({ verdict, review, proposalId, conversationId, space }) => {
             expect(verdict.passed, verdict.problems.join('; ')).toBe(true);
             expect(proposalId).toBeUndefined();
-            // No proposal was raised, so no alert of the incident carries a proposal tag.
-            const tagged = await esClient.search({
-              index: `.alerts-security.alerts-${space.spaceId}`,
-              size: 100,
-              query: { prefix: { 'kibana.alert.workflow_tags': 'az:proposal:' } },
+            // The review opened its investigation, and the rejected answer raised no proposal on
+            // it: listing the investigation's proposals finds none.
+            expect(conversationId).toBeDefined();
+            const listed = await proposalsOfInvestigation({
+              ...space,
+              conversationId: conversationId ?? '',
             });
-            expect(tagged.hits.hits).toHaveLength(0);
-            // The review fails closed: the diagnosis step is failed and no proposal is raised;
-            // the review itself ends on its fallback so the analyst is told why.
+            expect(listed).toHaveLength(0);
+            // Nothing decided, so no alert of the rule carries an outcome tag.
+            expect(await readAlertTags(esClient, space.spaceId)).toStrictEqual([]);
+            // The review fails closed: the diagnosis step fails on the invalid answer, the review
+            // posts why on its investigation and ends failed, and no proposal is raised.
             const diagnosis = review?.stepExecutions.find(
               ({ stepId }) => stepId === 'diagnose_rule'
             );
             expect(diagnosis?.status, 'the diagnosis step failed').toBe(ExecutionStatus.FAILED);
-            expect(review?.status).toBe(ExecutionStatus.COMPLETED);
+            expect(review?.status, 'the review ended failed').toBe(ExecutionStatus.FAILED);
           },
         });
       }

@@ -51,6 +51,7 @@ export {
   INTERNAL_V1_HEADERS,
   pinModelToEndpoint,
   pinModelToProxy,
+  readInvestigationId,
   setWorker,
   startReviewHarness,
   startScriptedModel,

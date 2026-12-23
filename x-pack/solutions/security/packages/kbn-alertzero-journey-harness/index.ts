@@ -34,7 +34,7 @@ export {
   type ChainNode,
   type ChainTrace,
 } from './src/chain';
-export { decide } from './src/decide';
+export { decide, proposalsOfInvestigation } from './src/decide';
 export { assertJourney, type ExpectedJourney, type JourneyVerdict } from './src/verdict';
 export {
   buildRunRecord,

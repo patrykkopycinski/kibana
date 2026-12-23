@@ -106,12 +106,11 @@ export const closedByDecision = (tags: readonly string[]): string | undefined =>
 const FALSE_POSITIVE_MARKER = 'j1-backup';
 
 /**
- * The scripted classification answer. The batch classification is an `ai.prompt` step with a
- * schema, so it forces an `extract_structured_response` tool call whose arguments are
- * `{ response: <schema> }`. The analysis wraps each alert in `<alert id="...">` and renders
- * `user.name` inside the block, so the answer keys on the request text: the blocks whose prompt
- * says they are false positives get a high-confidence false-positive verdict, every other alert
- * a true-positive one.
+ * The scripted classification output, in the shape the batch classification's output schema
+ * defines. The analysis wraps each alert in `<alert id="...">` and renders `user.name` inside
+ * the block, so the answer keys on the request text: the blocks whose prompt says they are
+ * false positives get a high-confidence false-positive verdict, every other alert a
+ * true-positive one. The forced call that carries it is the spec's to build.
  */
 export const classificationReply = (requestText: string): Record<string, unknown> => {
   const blocks = requestText.split('<alert id="').slice(1);

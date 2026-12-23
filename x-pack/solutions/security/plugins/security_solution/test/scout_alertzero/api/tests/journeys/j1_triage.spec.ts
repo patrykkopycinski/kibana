@@ -28,6 +28,7 @@ import {
   writeRunRecord,
   type ChainNode,
   type ChainTrace,
+  type ForcedToolArgsPicker,
   type ScriptedModel,
   type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
@@ -68,10 +69,8 @@ const FIRST_EXECUTION_LIMIT_MS = 90_000;
 const CHAIN_TIMEOUT_MS = 90_000;
 /** The review parks at its gate until the spec decides; after that its remaining steps run. */
 const DECISION_TIMEOUT_MS = 90_000;
-/** The chain settles before teardown (`CHAIN_SETTLE_TIMEOUT_MS`), inside the test timeout. */
-const SETTLE_TIMEOUT_MS = 60_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j1');
-/** First run + chain + settle, with room for the space setup and the alerts index. */
+/** First run + chain + the bounded teardown wait, with room for the space setup and the alerts index. */
 const TEST_TIMEOUT_MS = 300_000;
 
 type Space = SpaceArgs & { apiClient: ApiClientFixture };
@@ -125,6 +124,37 @@ const requestText = (body: { messages?: Array<{ content?: unknown }> }): string 
 /** The forced `extract_structured_response` call of an `ai.prompt` step with a schema. */
 const STRUCTURED_OUTPUT_TOOL = 'extract_structured_response';
 
+interface ToolParameters {
+  function: { name: string; parameters?: unknown };
+}
+
+/** The top-level properties of a tool's schema, read from the request that forces the call. */
+const toolSchemaProperties = (body: { tools?: ToolParameters[] }, toolName: string): string[] => {
+  const parameters = body.tools?.find(({ function: { name } }) => name === toolName)?.function
+    .parameters;
+  const properties =
+    typeof parameters === 'object' && parameters !== null && 'properties' in parameters
+      ? parameters.properties
+      : undefined;
+  return typeof properties === 'object' && properties !== null
+    ? Object.keys(properties as Record<string, unknown>)
+    : [];
+};
+
+/** The arguments of the classification call: the output under the one key the tool's schema has. */
+const classificationArgs = (
+  body: Parameters<ForcedToolArgsPicker>[1],
+  reply: (request: string) => Record<string, unknown>
+): Record<string, unknown> => {
+  const keys = toolSchemaProperties(body, STRUCTURED_OUTPUT_TOOL);
+  if (keys.length !== 1) {
+    throw new Error(
+      `Expected ${STRUCTURED_OUTPUT_TOOL} to take one top-level property, got ${JSON.stringify(keys)}`
+    );
+  }
+  return { [keys[0]]: reply(requestText(body)) };
+};
+
 /** The chain of the worker's first sweep, and the scripted model that answered it. */
 interface TriageRun {
   trace: ChainTrace;
@@ -150,14 +180,13 @@ const runTriage = async (
     pickStructuredAnswer: () => undefined,
     // The classification is an `ai.prompt` step with a schema: a forced tool call, not text.
     pickForcedToolArgs: (toolName, body) =>
-      toolName === STRUCTURED_OUTPUT_TOOL ? { response: reply(requestText(body)) } : undefined,
+      toolName === STRUCTURED_OUTPUT_TOOL ? classificationArgs(body, reply) : undefined,
   });
   const trace = await withWorker(
     {
       ...space,
       workerId: WORKER_ID,
       timeoutMs: FIRST_EXECUTION_LIMIT_MS,
-      settleTimeoutMs: SETTLE_TIMEOUT_MS,
     },
     async (worker) => {
       const chain = { ...space, rootExecutionId: worker.executionId };

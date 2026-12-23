@@ -278,6 +278,15 @@ apiTest.describe(
               gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
               modelPins: { model: 'scripted' },
               milestones,
+              // The status of every run per workflow, for the journey's workflow table.
+              quality: {
+                statuses: Object.fromEntries(
+                  [...new Set(trace.nodes.map(({ workflowId }) => workflowId))].map((id) => [
+                    id,
+                    statusesOf(trace, id),
+                  ])
+                ),
+              },
             });
             return { trace, verdict, proposalId };
           }

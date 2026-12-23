@@ -182,7 +182,7 @@ const runTriage = async (
     pickForcedToolArgs: (toolName, body) =>
       toolName === STRUCTURED_OUTPUT_TOOL ? classificationArgs(body, reply) : undefined,
   });
-  const trace = await withWorker(
+  const followed = await withWorker(
     {
       ...space,
       workerId: WORKER_ID,
@@ -207,6 +207,14 @@ const runTriage = async (
       return followChain({ ...chain, timeoutMs: DECISION_TIMEOUT_MS });
     }
   );
+  // The worker installs its workflow per space, so the root run is named `<worker>-<space>`;
+  // the journey expects the worker's own id.
+  const trace = {
+    ...followed,
+    nodes: followed.nodes.map((node) =>
+      node.executionId === followed.rootExecutionId ? { ...node, workflowId: WORKER_ID } : node
+    ),
+  };
   return { trace, model };
 };
 
@@ -537,7 +545,7 @@ apiTest.describe(
     );
 
     apiTest(
-      'negative - invalid model output fails the classification closed and marks the alerts failed',
+      'negative - invalid model output is closed out with no proposal and marks the alerts failed',
       async ({ apiClient, apiServices, esClient, log }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const setup = await newSetup('scout-j1-invalid')({ apiClient, apiServices, log }, esClient);
@@ -553,7 +561,11 @@ apiTest.describe(
           });
           const alertIds = seeded.alertIds;
 
-          // A verdict no schema accepts: the structured-output parse rejects it on every retry.
+          // A verdict no schema accepts: the analysis retries its prompt, then returns no verdicts.
+          // The shipped batch does not fail on that: it marks every alert `az:triage_failed` to
+          // keep it out of later sweeps, and completes (floor_alert_triage_batch.yaml, step
+          // `release_unverdicted_claims`). A failed batch run is reserved for a load error or a
+          // missing analysis workflow, which a scripted reply cannot cause.
           const { trace, model } = await runTriage(
             setup,
             () => ({ not_verdicts: 'I cannot classify these alerts.' }),
@@ -562,11 +574,11 @@ apiTest.describe(
           );
           model.stop();
           const journey = assertJourney(trace, {
-            reached: [J1_WORKFLOWS.triage],
-            failedClosed: [J1_WORKFLOWS.batch],
+            reached: [J1_WORKFLOWS.triage, J1_WORKFLOWS.batch],
             skipped: [J1_WORKFLOWS.review, J1_WORKFLOWS.proposal, J1_WORKFLOWS.closeFp],
           });
           expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);
+          // Fail-closed: no alert is left claimed or verdict-less, nothing is proposed.
           assertOpenTagged(
             await readAlertStates({ esClient, spaceId: space.spaceId, ids: alertIds }),
             'az:triage_failed'

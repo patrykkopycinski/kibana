@@ -116,12 +116,12 @@ export const seedHandoff = async (
 
   // The Investigation, as the review that handed off left it.
   const handedOff = await space.apiClient.patch(
-    spaceUrl(`api/agent_builder/conversations/${investigationId}`, space.spaceId),
+    spaceUrl(`internal/agent_builder/conversations/${investigationId}/metadata`, space.spaceId),
     {
       headers: {
         ...space.headers,
         'kbn-xsrf': 'true',
-        'elastic-api-version': AGENT_BUILDER_API_VERSION,
+        'x-elastic-internal-origin': 'kibana',
       },
       responseType: 'json',
       body: {

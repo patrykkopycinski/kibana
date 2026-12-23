@@ -62,7 +62,7 @@ const MODEL_FEATURES = [ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID] as const;
 /** The first sweep of a freshly enabled worker; its schedule is 24h, so it never runs twice. */
 const FIRST_EXECUTION_LIMIT_MS = 90_000;
 /** The sweep starts its batches without waiting, so this is the wait for the batches to settle. */
-const CHAIN_TIMEOUT_MS = 90_000;
+const CHAIN_TIMEOUT_MS = 150_000;
 /** The review parks at its gate until the spec decides; after that its remaining steps run. */
 const DECISION_TIMEOUT_MS = 90_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j1');

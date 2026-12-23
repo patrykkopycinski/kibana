@@ -214,12 +214,12 @@ describe('decide', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  const decideClient = (statuses: number[], posted: unknown[]) =>
+  const decideClient = (statuses: number[], posted: unknown[], errorBody: unknown = {}) =>
     ({
       post: async (url: string, { body }: { body: unknown }) => {
         posted.push({ url, body });
         const statusCode = statuses.shift() ?? 200;
-        return { statusCode, body: {} };
+        return { statusCode, body: errorBody };
       },
     }) as unknown as ApiClient;
 
@@ -255,7 +255,23 @@ describe('decide', () => {
     expect(posted).toHaveLength(3);
   });
 
-  it('fails at once on a status other than 404 and 409', async () => {
+  it('retries the 500 of a proposal index whose primary is not assigned yet', async () => {
+    const posted: unknown[] = [];
+    const pending = decide({
+      apiClient: decideClient([500, 200], posted, {
+        message: 'search_phase_execution_exception: no_shard_available_action_exception: null',
+      }),
+      ...SPACE,
+      proposalId: 'p-1',
+      action: 'approve',
+    });
+    await jest.advanceTimersByTimeAsync(2_000);
+    await pending;
+
+    expect(posted).toHaveLength(2);
+  });
+
+  it('fails at once on any other error status', async () => {
     const posted: unknown[] = [];
     await expect(
       decide({

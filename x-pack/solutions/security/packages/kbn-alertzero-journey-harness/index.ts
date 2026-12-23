@@ -30,6 +30,7 @@ export {
   runsOf,
   descendsFromRoot,
   descendantsOfRoot,
+  findRunStartedAfter,
   type ChainNode,
   type ChainTrace,
 } from './src/chain';

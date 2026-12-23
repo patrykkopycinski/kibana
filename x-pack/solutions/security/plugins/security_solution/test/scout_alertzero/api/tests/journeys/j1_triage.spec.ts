@@ -53,7 +53,6 @@ import {
   J1_WORKFLOWS,
   newRuleId,
   readAlertStates,
-  waitForProposalsIndex,
   type AlertState,
 } from '../../fixtures/journeys/j1';
 
@@ -311,7 +310,6 @@ apiTest.describe(
             async (proposals) => {
               const [proposal] = proposals;
               expect(proposal.alertIds.sort()).toStrictEqual([...fpIds].sort());
-              await waitForProposalsIndex(setup.esClient);
               await decide({ ...space, proposalId: proposal.proposalId, action: 'approve' });
               approved = proposal;
               milestones.decided = new Date().toISOString();
@@ -464,7 +462,6 @@ apiTest.describe(
             setup,
             classificationReply,
             async ([proposal]) => {
-              await waitForProposalsIndex(setup.esClient);
               await decide({ ...space, proposalId: proposal.proposalId, action: 'dismiss' });
               dismissed = true;
             },

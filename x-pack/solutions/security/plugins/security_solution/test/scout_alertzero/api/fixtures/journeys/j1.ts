@@ -54,15 +54,6 @@ export const j1AlertDocuments = (spaceId: string, ruleId: string): SeededAlert[]
   }));
 };
 
-/** Waits for the proposals primary, which on a fresh cluster can lag the first proposal. */
-export const waitForProposalsIndex = async (esClient: EsClient): Promise<void> => {
-  await esClient.cluster.health({
-    index: '.kibana-proposals',
-    wait_for_status: 'yellow',
-    timeout: '60s',
-  });
-};
-
 export const newRuleId = (): string => `scout-j1-rule-${randomBytes(4).toString('hex')}`;
 
 /** The number of alerts `j1AlertDocuments` writes; the first half are the false positives. */

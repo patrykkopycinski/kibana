@@ -45,6 +45,7 @@ import {
   readStepRequestBody,
   seedHandoff,
   waitFor,
+  waitForSemanticInference,
   type ListedProposal,
   type SeededHandoff,
 } from '../../fixtures/journeys/j2b';
@@ -69,6 +70,7 @@ import {
 const TEST_TIMEOUT_MS = 230_000;
 const STEP_READ_TIMEOUT_MS = 90_000;
 const CHAIN_TIMEOUT_MS = 90_000;
+const INFERENCE_READY_TIMEOUT_MS = 600_000;
 const DEFEND_ENDPOINT_PATH = '/api/endpoint/action/';
 
 interface JourneySpace extends SpaceArgs {
@@ -109,7 +111,9 @@ apiTest.describe(
       return llmProxy;
     };
 
-    apiTest.beforeAll(async ({ samlAuth, log }) => {
+    apiTest.beforeAll(async ({ samlAuth, esClient, log }) => {
+      apiTest.setTimeout(INFERENCE_READY_TIMEOUT_MS + 60_000);
+      await waitForSemanticInference(esClient, { timeoutMs: INFERENCE_READY_TIMEOUT_MS });
       const { cookieHeader } = await samlAuth.asInteractiveUser('admin');
       adminHeaders = withHuntHeaders(cookieHeader);
       llmProxy = await createLlmProxy(log);
@@ -225,13 +229,19 @@ apiTest.describe(
               return current;
             };
             if (drive) {
-              await drive({ seeded, trace: readCurrent });
+              try {
+                await drive({ seeded, trace: readCurrent });
+              } catch (error) {
+                await logChain(space, await readCurrent());
+                throw error;
+              }
             }
             const settled = await followChain({
               ...space,
               rootExecutionId: worker.executionId,
               timeoutMs: CHAIN_TIMEOUT_MS,
             });
+            await logChain(space, settled);
             const failed = settled.nodes.filter(
               ({ workflowId, status }) =>
                 status === 'failed' && !expectedFailed.includes(workflowId)
@@ -254,6 +264,22 @@ apiTest.describe(
       }
     };
 
+    /** Writes each run of the chain and the error of each of its failed steps to the test log. */
+    const logChain = async (space: JourneySpace, trace: ChainTrace): Promise<void> => {
+      for (const { executionId, workflowId, status } of trace.nodes) {
+        space.log.info(`[j2b] ${workflowId} ${executionId} ${status}`);
+        const execution = await readExecutionWithOutput(space, executionId);
+        for (const step of execution?.stepExecutions ?? []) {
+          if (step.error) {
+            space.log.info(`[j2b]   ${step.stepId}: ${JSON.stringify(step.error).slice(0, 600)}`);
+          }
+        }
+      }
+    };
+
+    /** The id the worker's per-space workflow is installed under. */
+    const workerWorkflowId = ({ spaceId }: JourneySpace) => `${WORKER_ID}-${spaceId}`;
+
     /** Waits for a pending proposal on the Investigation and returns it. */
     const waitForPending = async (
       space: JourneySpace,
@@ -267,8 +293,15 @@ apiTest.describe(
         { timeoutMs: STEP_READ_TIMEOUT_MS }
       );
 
-    const recordRun = async (trace: ChainTrace, journey: string, scenarioId: string) => {
-      const verdict = assertJourney(trace, { reached: [WORKER_ID, RUN_ANALYSIS_WORKFLOW_ID] });
+    const recordRun = async (
+      space: JourneySpace,
+      trace: ChainTrace,
+      journey: string,
+      scenarioId: string
+    ) => {
+      const verdict = assertJourney(trace, {
+        reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID],
+      });
       return writeRunRecord(trace, verdict, {
         dir: path.join(os.tmpdir(), 'az-journey-j2b'),
         journey,
@@ -335,7 +368,7 @@ apiTest.describe(
             });
             seeded = outcome.seeded;
             await expectDefendOutcome({ space, outcome, action });
-            await recordRun(outcome.trace, 'j2b_forensics', `defend_${action.id}`);
+            await recordRun(space, outcome.trace, 'j2b_forensics', `defend_${action.id}`);
           } finally {
             await teardown(esClient, space, seeded);
           }
@@ -364,7 +397,7 @@ apiTest.describe(
 
       const verdict = assertJourney(trace, {
         reached: [
-          WORKER_ID,
+          workerWorkflowId(space),
           RUN_ANALYSIS_WORKFLOW_ID,
           PROPOSAL_GATE_WORKFLOW_ID,
           CLOSE_GATE_WORKFLOW_ID,
@@ -465,7 +498,7 @@ apiTest.describe(
             expect(runsOf(outcome.trace, workflowId), `${workflowId} ran`).toHaveLength(0);
           }
           expect(runsOf(outcome.trace, PROPOSAL_GATE_WORKFLOW_ID)).toHaveLength(0);
-          await recordRun(outcome.trace, 'j2b_forensics', 'benign_no_proposal');
+          await recordRun(space, outcome.trace, 'j2b_forensics', 'benign_no_proposal');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -519,7 +552,7 @@ apiTest.describe(
           expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(
             'open'
           );
-          await recordRun(outcome.trace, 'j2b_forensics', 'dismissed_no_action');
+          await recordRun(space, outcome.trace, 'j2b_forensics', 'dismissed_no_action');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -545,13 +578,13 @@ apiTest.describe(
             expect(runsOf(outcome.trace, workflowId), `${workflowId} ran`).toHaveLength(0);
           }
           const verdict = assertJourney(outcome.trace, {
-            reached: [WORKER_ID, RUN_ANALYSIS_WORKFLOW_ID],
+            reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID],
             skipped: DEFEND_ACTIONS.map(({ workflowId }) => workflowId),
             failedClosed: [PROPOSAL_GATE_WORKFLOW_ID],
           });
           expect(verdict.problems).toStrictEqual([]);
           expect(await listProposals(space, outcome.seeded.investigationId)).toStrictEqual([]);
-          await recordRun(outcome.trace, 'j2b_forensics', 'invalid_failed_closed');
+          await recordRun(space, outcome.trace, 'j2b_forensics', 'invalid_failed_closed');
         } finally {
           await teardown(esClient, space, seeded);
         }

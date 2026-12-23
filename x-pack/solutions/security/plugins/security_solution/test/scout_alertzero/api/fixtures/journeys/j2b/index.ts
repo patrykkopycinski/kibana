@@ -28,6 +28,8 @@ export const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
 
 const ATTACK_DISCOVERY_WORKFLOWS_SETTING = 'securitySolution:enableAttackDiscoveryWorkflows';
 const AGENT_BUILDER_API_VERSION = '2023-10-31';
+const ELSER_INFERENCE_ID = '.elser-2-elasticsearch';
+const SEED_REQUEST_TIMEOUT_MS = 90_000;
 
 export const PROXY_FEATURE_IDS: readonly string[] = [
   ALERTZERO_BALANCED_INFERENCE_FEATURE_ID,
@@ -62,15 +64,44 @@ const indexDocuments = async (
   if (documents.length === 0) {
     return;
   }
-  const bulk = await esClient.bulk({
-    refresh: 'wait_for',
-    operations: documents.flatMap(({ id, source }) => [
-      { create: { _index: index, _id: id } },
-      source,
-    ]),
-  });
-  const failed = bulk.items.filter((item) => item.create?.error);
+  const bulk = await esClient.bulk(
+    {
+      refresh: 'wait_for',
+      operations: documents.flatMap(({ id, source }) => [
+        { create: { _index: index, _id: id } },
+        source,
+      ]),
+    },
+    { requestTimeout: SEED_REQUEST_TIMEOUT_MS }
+  );
+  // A conflict is the transport's own retry of a create that already landed: ids are per run.
+  const failed = bulk.items.filter((item) => item.create?.error && item.create.status !== 409);
   expect(failed, `seeding ${index}`).toStrictEqual([]);
+};
+
+/**
+ * Waits until the inference endpoint behind the indicator index's `semantic_text` fields answers:
+ * on a fresh cluster the model is still downloading, and seeding the indicator fails.
+ */
+export const waitForSemanticInference = async (
+  esClient: EsClient,
+  { timeoutMs }: { timeoutMs: number }
+): Promise<void> => {
+  await waitFor(
+    'the ELSER inference endpoint to answer',
+    async () => {
+      try {
+        await esClient.inference.inference(
+          { inference_id: ELSER_INFERENCE_ID, input: 'warm up' },
+          { requestTimeout: SEED_REQUEST_TIMEOUT_MS }
+        );
+        return true;
+      } catch {
+        return undefined;
+      }
+    },
+    { timeoutMs, intervalMs: 5_000 }
+  );
 };
 
 const createInvestigation = async (space: SpaceArgs): Promise<string> => {

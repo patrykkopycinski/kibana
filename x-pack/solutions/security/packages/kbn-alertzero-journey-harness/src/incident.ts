@@ -38,7 +38,7 @@ export interface IncidentArgs {
 const alertsIndex = ({ spaceId, index }: IncidentArgs): string =>
   index ?? `.alerts-security.alerts-${spaceId}`;
 
-const TEMPLATE_READY_TIMEOUT_MS = 60_000;
+const TEMPLATE_READY_TIMEOUT_MS = 180_000;
 
 type AlertsTemplate = Awaited<ReturnType<EsClient['indices']['simulateIndexTemplate']>>['template'];
 

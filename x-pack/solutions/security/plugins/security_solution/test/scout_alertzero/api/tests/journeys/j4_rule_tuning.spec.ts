@@ -24,6 +24,7 @@ import {
   scriptedReview,
   withWorker,
   writeRunRecord,
+  type ChainNode,
   type ChainTrace,
   type JourneyVerdict,
   type SpaceArgs,
@@ -205,6 +206,11 @@ apiTest.describe(
       const space: SpaceArgs = { apiClient, headers: adminHeaders, spaceId };
       const ruleName = `${spaceId}-rule`;
       const milestones: Record<string, string> = {};
+      // Set through a helper: the closures below read `milestones` across awaits, and a direct
+      // `milestones.x = ...` after an await reads as a stale-state update.
+      const milestone = (key: string): void => {
+        milestones[key] = new Date().toISOString();
+      };
       // The journey's incident is the rule's closed false positives, found by the tag they carry.
       const incidentId = spaceId;
       // The proxy is started once for the suite; the scripted model is per case, so each case
@@ -218,7 +224,7 @@ apiTest.describe(
         await enableAlertZeroInSpace(space);
         await pinModelToProxy({ ...space, proxyPort: proxy.getPort() });
         stopModel = journey.start(pickStructuredAnswer);
-        milestones.model_started = new Date().toISOString();
+        milestone('model_started');
 
         const rule = await seedRuleWithFalsePositives({
           ...space,
@@ -228,57 +234,89 @@ apiTest.describe(
           alertTags: [incidentTag(incidentId)],
           falsePositiveCount: falsePositives,
         });
-        milestones.seeded = new Date().toISOString();
+        milestone('seeded');
 
         const outcome = await withWorker(
           { ...space, workerId: WORKER_ID, autonomy: 'assisted' },
           async (worker) => {
-            milestones.worker_started = new Date().toISOString();
+            milestone('worker_started');
 
-            // The worker starts its sweep with `workflow.executeAsync`, so the sweep is a run of
-            // its own with no parent link: the chain the journey follows is rooted at the sweep,
-            // and the worker's run is recorded as what started it.
-            const sweep = await poll(
-              `the worker to start a ${TUNING_SWEEP_WORKFLOW_ID} sweep`,
-              () =>
-                findRunStartedAfter({
-                  ...space,
-                  workflowId: TUNING_SWEEP_WORKFLOW_ID,
-                  since: Date.parse(milestones.worker_started) - 1_000,
-                }),
-              { timeoutMs: GATE_TIMEOUT_MS, onPoll: journey.onPoll }
-            );
-            milestones.sweep_started = new Date().toISOString();
+            // The worker, its sweep, the sweep's abort of stale proposals and each review are
+            // started with `workflow.executeAsync`, so each is a run of its own with no parent
+            // link to the run that started it. The journey's trace is therefore assembled from
+            // the runs each of them started after the worker was enabled, read as chain roots:
+            // below each of those, children are linked as usual.
+            const sinceWorker = Date.parse(milestones.worker_started) - 1_000;
+            const asyncRoots: readonly string[] = [
+              TUNING_SWEEP_WORKFLOW_ID,
+              ABORT_STALE_WORKFLOW_ID,
+              TUNING_REVIEW_WORKFLOW_ID,
+            ];
+            /** The runs started asynchronously per workflow, once at least one is found. */
+            const asyncRuns = new Map<string, ChainNode[]>();
             const readJourney = async (): Promise<ChainTrace | undefined> => {
-              // The worker's run, then the sweep's chain: the worker started the sweep, and the
-              // API has no parent link for it, so the trace records it that way.
-              const workerChain = await readChain({
-                ...space,
-                rootExecutionId: worker.executionId,
-              });
-              const chain = await readChain({ ...space, rootExecutionId: sweep.executionId });
-              return workerChain && chain
-                ? {
-                    rootExecutionId: sweep.executionId,
-                    nodes: [...workerChain.nodes, ...chain.nodes],
+              const roots: ChainNode[] = [
+                {
+                  executionId: worker.executionId,
+                  workflowId: WORKER_ID,
+                  status: ExecutionStatus.PENDING,
+                },
+              ];
+              for (const workflowId of asyncRoots) {
+                if (!asyncRuns.has(workflowId)) {
+                  const first = await findRunStartedAfter({
+                    ...space,
+                    workflowId,
+                    since: sinceWorker,
+                  });
+                  // The sweep always runs; a review and the abort only run when the sweep finds
+                  // a rule, so they are looked up again until the sweep has ended.
+                  if (first) {
+                    asyncRuns.set(workflowId, [first]);
                   }
-                : undefined;
+                }
+                roots.push(...(asyncRuns.get(workflowId) ?? []));
+              }
+              const nodes: ChainNode[] = [];
+              for (const root of roots) {
+                const chain = await readChain({ ...space, rootExecutionId: root.executionId });
+                if (!chain) {
+                  return undefined;
+                }
+                // A root's run is recorded under the workflow it was looked up by: the worker
+                // run's own id is per space (`<worker id>-<space>`).
+                nodes.push(
+                  ...chain.nodes.map((node) =>
+                    node.executionId === root.executionId
+                      ? { ...node, workflowId: root.workflowId }
+                      : node
+                  )
+                );
+              }
+              return { rootExecutionId: worker.executionId, nodes };
             };
+
+            const everyEnded = (trace: ChainTrace): boolean =>
+              trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
+            const sweepEnded = (trace: ChainTrace): boolean =>
+              runsOf(trace, TUNING_SWEEP_WORKFLOW_ID).every(({ status }) =>
+                isTerminalStatus(status)
+              );
 
             // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
             // status does not tell it apart from a review still diagnosing. What does is the
-            // proposal: the gate is reached once the review's proposal tags the incident. A
-            // review that ended without one (too few false positives, a rejected model answer)
-            // leaves the chain settled instead.
+            // proposal: the gate is reached once a review's proposal tags the incident. A case
+            // that decides nothing waits for the sweep and every run it started to end instead.
+            // The sweep starts its reviews without waiting, so a review can appear one read
+            // after the sweep ended: the end is only trusted once it holds two reads in a row.
+            let endedReads = 0;
             const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
               const current = await readJourney();
               if (!current) {
                 return undefined;
               }
-              const settled =
-                current.nodes.length > 0 &&
-                current.nodes.every(({ status }) => isTerminalStatus(status));
-              if (settled) {
+              endedReads = everyEnded(current) && sweepEnded(current) ? endedReads + 1 : 0;
+              if (!decision && endedReads >= 2) {
                 return current;
               }
               return (await proposalsFor({ esClient, spaceId, incidentId })).length > 0
@@ -289,7 +327,7 @@ apiTest.describe(
               timeoutMs: GATE_TIMEOUT_MS,
               onPoll: journey.onPoll,
             });
-            milestones.review_parked_or_ended = new Date().toISOString();
+            milestone('review_parked_or_ended');
 
             let proposalId: string | undefined;
             if (decision) {
@@ -297,16 +335,14 @@ apiTest.describe(
               expect(proposals, 'the proposal is found through the incident').toHaveLength(1);
               proposalId = proposals[0].proposalId;
               await decide({ ...space, proposalId, action: decision });
-              milestones.decided = new Date().toISOString();
+              milestone('decided');
             }
 
             const trace = await poll(
               `the journey's chain to settle`,
               async () => {
                 const current = await readJourney();
-                return current?.nodes.every(({ status }) => isTerminalStatus(status))
-                  ? current
-                  : undefined;
+                return current && everyEnded(current) ? current : undefined;
               },
               {
                 timeoutMs: SETTLE_TIMEOUT_MS,
@@ -314,7 +350,7 @@ apiTest.describe(
               }
             );
 
-            milestones.chain_settled = new Date().toISOString();
+            milestone('chain_settled');
             const verdict = assertJourney(trace, { reached, skipped });
             await writeRunRecord(trace, verdict, {
               dir: RUN_RECORD_DIR,

@@ -13,7 +13,6 @@ import {
   INTERNAL_V1_HEADERS,
   pinModelToEndpoint,
   PUBLIC_API_HEADERS,
-  
   type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
 import {
@@ -243,7 +242,7 @@ export const pinModelToProxy = async ({
   proxyPort,
 }: SpaceArgs & { proxyPort: number }): Promise<string> => {
   const connector = await apiClient.post<{ id: string }>(
-    spaceUrl('api/actions/connector', space.spaceId),
+    spaceUrl('api/actions/connector', spaceId),
     {
       headers: { ...headers, 'kbn-xsrf': 'true' },
       responseType: 'json',

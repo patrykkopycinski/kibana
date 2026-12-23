@@ -11,7 +11,6 @@ import {
   type ChildWorkflowExecutionItem,
   type EsWorkflowStepExecution,
   type WorkflowExecutionDto,
-  type WorkflowExecutionListDto,
   type WorkflowStepExecutionListDto,
 } from '@kbn/workflows';
 import {
@@ -206,40 +205,6 @@ export const isChainSettled = (trace: ChainTrace): boolean =>
 /** The runs of the trace that have not ended yet. */
 export const runningNodes = (trace: ChainTrace): ChainNode[] =>
   trace.nodes.filter(({ status }) => !isTerminalStatus(status));
-
-/**
- * The earliest run of `workflowId` started at or after `since`, or undefined while there is none.
- * A step of type `workflow.executeAsync` starts its workflow as a run of its own with no parent
- * link, so this is how a chain is rooted at the run such a step started.
- */
-export const findRunStartedAfter = async ({
-  apiClient,
-  headers,
-  spaceId,
-  workflowId,
-  since,
-}: SpaceArgs & { workflowId: string; since: number }): Promise<ChainNode | undefined> => {
-  const response = await apiClient.get<WorkflowExecutionListDto>(
-    spaceUrl(`api/workflows/workflow/${workflowId}/executions`, spaceId),
-    { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
-  );
-  if (isTransientStatus(response.statusCode)) {
-    return undefined;
-  }
-  expectStatus(`List the executions of ${workflowId}`, response);
-  const first = response.body.results
-    .filter(({ startedAt }) => Date.parse(startedAt) >= since)
-    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0];
-  return first
-    ? {
-        executionId: first.id,
-        workflowId,
-        status: first.status,
-        startedAt: first.startedAt,
-        usage: first.usage,
-      }
-    : undefined;
-};
 
 /**
  * Follows the chain from the root until `until` holds for the trace, or every run in it ended.

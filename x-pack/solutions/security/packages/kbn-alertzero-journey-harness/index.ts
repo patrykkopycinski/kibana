@@ -33,7 +33,6 @@ export {
   runsOf,
   descendsFromRoot,
   descendantsOfRoot,
-  findRunStartedAfter,
   isChainSettled,
   isTerminalRunStatus,
   runningNodes,

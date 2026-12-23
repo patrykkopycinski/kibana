@@ -10,12 +10,12 @@ import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import type { EsClient } from '@kbn/scout-security';
 import type { LlmProxy } from '@kbn/ftr-llm-proxy';
-import { ExecutionStatus, isTerminalStatus, type WorkflowExecutionDto } from '@kbn/workflows';
+import { ExecutionStatus, type WorkflowExecutionDto } from '@kbn/workflows';
 import {
   assertJourney,
   decide,
-  findRunStartedAfter,
   incidentTag,
+  isChainSettled,
   poll,
   proposalsOfInvestigation,
   PUBLIC_API_HEADERS,
@@ -24,7 +24,6 @@ import {
   scriptedReview,
   withWorker,
   writeRunRecord,
-  type ChainNode,
   type ChainTrace,
   type JourneyVerdict,
   type SpaceArgs,
@@ -82,8 +81,14 @@ const TEST_TIMEOUT_MS = 300_000;
 const GATE_TIMEOUT_MS = 180_000;
 /** From the decision to the last run of the chain ending. */
 const SETTLE_TIMEOUT_MS = 120_000;
-/** How long a chain that looks ended must stay ended before a case that decides nothing trusts it. */
-const ASYNC_GRACE_MS = 20_000;
+/**
+ * What `withWorker` may wait for the chain to settle before it tears down, inside the test's
+ * timeout with room for the teardown and the cleanup. The chain is settled by then unless the
+ * case already timed out waiting for it.
+ */
+const TEARDOWN_SETTLE_TIMEOUT_MS = 30_000;
+/** Between two reads of a chain while the review may be parking on its gate. */
+const GATE_POLL_INTERVAL_MS = 1_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j4');
 
 /** Every outcome tag on the space's alerts. A case that decides nothing leaves none. */
@@ -158,6 +163,8 @@ apiTest.describe(
 
     interface CaseResult {
       trace: ChainTrace;
+      /** The worker's first execution, the root of `trace`. */
+      executionId: string;
       verdict: JourneyVerdict;
       rule: SeededRule;
       space: SpaceArgs;
@@ -183,6 +190,8 @@ apiTest.describe(
       reached: readonly string[];
       /** What the chain must not have run. */
       skipped?: readonly string[];
+      /** Workflows that must end failed: the review on an invalid model answer. */
+      failedClosed?: readonly string[];
       /** What the case checks once the chain ended. */
       check: (result: CaseResult) => Promise<void>;
     }
@@ -216,6 +225,7 @@ apiTest.describe(
       decision,
       reached,
       skipped = [],
+      failedClosed = [],
       check,
     }: CaseInput): Promise<void> => {
       const { apiClient, apiServices, esClient, log } = fixtures;
@@ -254,87 +264,31 @@ apiTest.describe(
         milestone('seeded');
 
         const outcome = await withWorker(
-          { ...space, workerId: WORKER_ID, autonomy: 'assisted' },
+          {
+            ...space,
+            workerId: WORKER_ID,
+            autonomy: 'assisted',
+            settleTimeoutMs: TEARDOWN_SETTLE_TIMEOUT_MS,
+          },
           async (worker) => {
             milestone('worker_started');
 
-            // The worker, its sweep, the sweep's abort of stale proposals and each review are
-            // started with `workflow.executeAsync`, so each is a run of its own with no parent
-            // link to the run that started it. The journey's trace is therefore assembled from
-            // the runs each of them started after the worker was enabled, read as chain roots:
-            // below each of those, children are linked as usual.
-            const sinceWorker = Date.parse(milestones.worker_started) - 1_000;
-            const asyncRoots: readonly string[] = [
-              TUNING_SWEEP_WORKFLOW_ID,
-              ABORT_STALE_WORKFLOW_ID,
-              TUNING_REVIEW_WORKFLOW_ID,
-            ];
-            /** The runs started asynchronously per workflow, once at least one is found. */
-            const asyncRuns = new Map<string, ChainNode[]>();
-            const readJourney = async (): Promise<ChainTrace | undefined> => {
-              const roots: ChainNode[] = [
-                {
-                  executionId: worker.executionId,
-                  workflowId: WORKER_ID,
-                  status: ExecutionStatus.PENDING,
-                },
-              ];
-              for (const workflowId of asyncRoots) {
-                if (!asyncRuns.has(workflowId)) {
-                  const first = await findRunStartedAfter({
-                    ...space,
-                    workflowId,
-                    since: sinceWorker,
-                  });
-                  // The sweep always runs; a review and the abort only run when the sweep finds
-                  // a rule, so they are looked up again until the sweep has ended.
-                  if (first) {
-                    asyncRuns.set(workflowId, [first]);
-                  }
-                }
-                roots.push(...(asyncRuns.get(workflowId) ?? []));
-              }
-              const nodes: ChainNode[] = [];
-              for (const root of roots) {
-                const chain = await readChain({ ...space, rootExecutionId: root.executionId });
-                if (!chain) {
-                  return undefined;
-                }
-                // A root's run is recorded under the workflow it was looked up by: the worker
-                // run's own id is per space (`<worker id>-<space>`).
-                nodes.push(
-                  ...chain.nodes.map((node) =>
-                    node.executionId === root.executionId
-                      ? { ...node, workflowId: root.workflowId }
-                      : node
-                  )
-                );
-              }
-              return { rootExecutionId: worker.executionId, nodes };
-            };
-
-            const everyEnded = (trace: ChainTrace): boolean =>
-              trace.nodes.length > 0 && trace.nodes.every(({ status }) => isTerminalStatus(status));
-            const sweepEnded = (trace: ChainTrace): boolean =>
-              runsOf(trace, TUNING_SWEEP_WORKFLOW_ID).every(({ status }) =>
-                isTerminalStatus(status)
-              );
+            // The worker starts its sweep, the sweep its abort of stale proposals and each review
+            // with `workflow.executeAsync`: readChain follows those children, so the journey's
+            // trace is the chain of the worker's first execution.
+            const readJourney = async (): Promise<ChainTrace | undefined> =>
+              readChain({ ...space, rootExecutionId: worker.executionId });
 
             // A review parked at its gate is `waiting_for_child` on its gate's run, so an open
             // status does not tell it apart from a review still diagnosing. What does is the
             // proposal: the review raises it on the investigation it opened, not on the alerts.
-            // A case that decides nothing waits for the sweep and every run it started to end
-            // instead. The sweep starts its abort and its reviews without waiting, as tasks the
-            // engine schedules a moment later, so a run can still appear after the sweep ended: the
-            // end is only trusted once the chain has stayed ended for ASYNC_GRACE_MS.
-            let endedAt: number | undefined;
+            // A case that decides nothing waits for every run of the chain to end instead.
             let conversationId: string | undefined;
             const reviewAtGateOrEnded = async (): Promise<ChainTrace | undefined> => {
               const current = await readJourney();
               if (!current) {
                 return undefined;
               }
-              // The review raises its proposal on the investigation it opened, not on the alerts.
               const review = runsOf(current, TUNING_REVIEW_WORKFLOW_ID)[0];
               if (review) {
                 const execution = await readReview(space, current);
@@ -346,14 +300,11 @@ apiTest.describe(
                   return current;
                 }
               }
-              const ended = everyEnded(current) && sweepEnded(current);
-              endedAt = ended ? (endedAt ?? Date.now()) : undefined;
-              return !decision && endedAt !== undefined && Date.now() - endedAt >= ASYNC_GRACE_MS
-                ? current
-                : undefined;
+              return !decision && isChainSettled(current) ? current : undefined;
             };
             await poll(`the review to reach its gate or end`, reviewAtGateOrEnded, {
               timeoutMs: GATE_TIMEOUT_MS,
+              intervalMs: GATE_POLL_INTERVAL_MS,
               onPoll: journey.onPoll,
             });
             milestone('review_parked_or_ended');
@@ -378,7 +329,7 @@ apiTest.describe(
               `the journey's chain to settle`,
               async () => {
                 const current = await readJourney();
-                return current && everyEnded(current) ? current : undefined;
+                return current && isChainSettled(current) ? current : undefined;
               },
               {
                 timeoutMs: SETTLE_TIMEOUT_MS,
@@ -387,7 +338,7 @@ apiTest.describe(
             );
 
             milestone('chain_settled');
-            const verdict = assertJourney(trace, { reached, skipped });
+            const verdict = assertJourney(trace, { reached, skipped, failedClosed });
             await writeRunRecord(trace, verdict, {
               dir: RUN_RECORD_DIR,
               journey: 'j4_rule_tuning',
@@ -406,16 +357,17 @@ apiTest.describe(
                 ),
               },
             });
-            return { trace, verdict, proposalId, conversationId };
+            return { trace, verdict, proposalId, conversationId, executionId: worker.executionId };
           }
         );
 
         journey.verifyModelCalls();
-        // The worker's run is kept as the first node, with the sweep's chain below it.
-        expect(outcome.trace.nodes[0]?.workflowId).toBe(WORKER_ID);
+        // The chain is read from the worker's first execution, so it is the trace's root.
+        expect(outcome.trace.rootExecutionId).toBe(outcome.executionId);
         await check({
           trace: outcome.trace,
           verdict: outcome.verdict,
+          executionId: outcome.executionId,
           rule,
           space,
           proposalId: outcome.proposalId,
@@ -568,9 +520,10 @@ apiTest.describe(
           pickStructuredAnswer: () => ({
             response: { ...QUERY_PROPOSAL, change_type: 'block_list' },
           }),
-          // The review runs and ends failed on its diagnosis fallback, which the case checks on
-          // the execution itself: `reached` only holds what must complete.
+          // The review runs and ends failed on its diagnosis fallback: failed closed. `reached`
+          // only holds what must complete.
           reached: [WORKER_ID, TUNING_SWEEP_WORKFLOW_ID, ABORT_STALE_WORKFLOW_ID],
+          failedClosed: [TUNING_REVIEW_WORKFLOW_ID],
           skipped: [
             RULE_PREVIEW_WORKFLOW_ID,
             CREATE_PROPOSAL_WORKFLOW_ID,

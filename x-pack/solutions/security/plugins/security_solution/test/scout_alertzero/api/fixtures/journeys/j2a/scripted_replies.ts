@@ -63,7 +63,14 @@ const buildAnalysisReply = (verdict: AnalysisVerdict): Record<string, unknown> =
       details: 'Scripted check.',
     },
   ],
-  claims: { alert_link: [], world: [] },
+  // `alert_link` is one object (the strongest pivot), present when alert_linkage supports.
+  claims:
+    verdict === 'true_positive'
+      ? {
+          alert_link: { field: 'host.name', value: 'lab-host-1', alert_ids: ['A1', 'A2'] },
+          world: [],
+        }
+      : { world: [] },
 });
 
 /**

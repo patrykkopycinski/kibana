@@ -58,6 +58,7 @@ import {
   describeFailedRuns,
   listProposals,
   pinModelToProxy,
+  prepareGeneration,
   readExecutionWithOutput,
   readIncidentAlerts,
   readInvestigation,
@@ -281,6 +282,7 @@ apiTest.describe(
         log: fixtures.log,
       };
       await enableAlertZeroInSpace(space);
+      await prepareGeneration(space);
       await pinModelToProxy({ ...space, proxyPort: startedProxy().getPort() });
       return space;
     };

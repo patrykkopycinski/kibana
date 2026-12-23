@@ -70,6 +70,41 @@ export const seededAlerts = (now = new Date()): SeededAlert[] => {
   }));
 };
 
+/** The per-space setting that turns Attack Discovery workflows on for one space. */
+const ATTACK_DISCOVERY_WORKFLOWS_SETTING = 'securitySolution:enableAttackDiscoveryWorkflows';
+/** Where the AI Assistant keeps a space's anonymization fields. */
+const anonymizationFieldsIndex = (spaceId: string): string =>
+  `.kibana-elastic-ai-assistant-anonymization-fields-${spaceId}`;
+
+/**
+ * Prepares a fresh space for generation: Attack Discovery workflows on, then the AI Assistant
+ * resources that a first read of the anonymization fields installs. The kbn-evals worker suite
+ * readies its space the same way (`prepareWorkerSpace` in kbn-evals-suite-attack-discovery-worker).
+ */
+export const prepareGeneration = async (
+  space: SpaceArgs & { esClient: EsClient }
+): Promise<void> => {
+  const settings = await space.apiClient.post(spaceUrl('internal/kibana/settings', space.spaceId), {
+    headers: { ...space.headers, 'kbn-xsrf': 'true' },
+    responseType: 'json',
+    body: { changes: { [ATTACK_DISCOVERY_WORKFLOWS_SETTING]: true } },
+  });
+  expectStatus('Enable Attack Discovery workflows in the space', settings);
+  const fields = await space.apiClient.get(
+    spaceUrl('api/security_ai_assistant/anonymization_fields/_find?per_page=1', space.spaceId),
+    { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+  );
+  expectStatus('Read the anonymization fields', fields);
+  await waitFor(
+    'the anonymization fields index',
+    async () =>
+      (await space.esClient.indices.exists({ index: anonymizationFieldsIndex(space.spaceId) }))
+        ? space.spaceId
+        : undefined,
+    { timeoutMs: 30_000, intervalMs: 1_000 }
+  );
+};
+
 /** Creates a space-scoped `.gen-ai` connector on the LLM proxy and pins the journey's features to it. */
 export const pinModelToProxy = async ({
   apiClient,
@@ -209,12 +244,31 @@ export const describeFailedRuns = async (space: SpaceArgs, trace: ChainTrace): P
     failed.map(async ({ workflowId, executionId }) => {
       const execution = await readExecutionWithOutput(space, executionId);
       const step = execution?.stepExecutions.find(({ status }) => status === 'failed');
+      // A run failed by a failed child records the cause at the execution level; a failed
+      // generation batch leaves its causes in the verdict step's output.
+      const batchErrors = step?.output?.batch_errors;
       const reason =
-        step?.error?.message ?? JSON.stringify(step?.output ?? 'no step error recorded');
-      return `${workflowId} ${executionId} failed at step ${step?.stepId ?? '?'}: ${reason.slice(0, 500)}`;
+        step?.error?.message ??
+        execution?.error?.message ??
+        (Array.isArray(batchErrors) && batchErrors.length > 0
+          ? JSON.stringify(batchErrors)
+          : 'no step error recorded');
+      return `${workflowId} ${executionId} failed at step ${step?.stepId ?? '?'}: ${JSON.stringify(reason).slice(0, 1500)}`;
     })
   );
-  return described.join('\n');
+  // A failed generation batch fails the worker through its child, while the batched
+  // generation run itself ends `completed` with the per-batch causes in its output.
+  const generation = trace.nodes.find(({ workflowId }) => workflowId === GENERATION_WORKFLOW_ID);
+  const generationRun =
+    generation && (await readExecutionWithOutput(space, generation.executionId));
+  const batchErrors = generationRun?.stepExecutions.flatMap(({ output }) =>
+    Array.isArray(output?.batch_errors) ? [output.batch_errors] : []
+  );
+  const batches =
+    batchErrors && batchErrors.length > 0
+      ? `\n${GENERATION_WORKFLOW_ID} ${generation?.executionId} batch_errors: ${JSON.stringify(batchErrors).slice(0, 2000)}`
+      : '';
+  return [...described, batches.trim()].filter((line) => line !== '').join('\n');
 };
 
 /** Waits for the review to write its Investigation id, and returns it. */

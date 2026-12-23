@@ -189,7 +189,8 @@ const runJourney = async (
               const listed = await listProposals(space, investigationId);
               return listed.length > 0 ? listed : undefined;
             },
-            { timeoutMs: STEP_READ_TIMEOUT_MS }
+            // The review journals each step before its gate, which takes it past 90 s.
+            { timeoutMs: CHAIN_TIMEOUT_MS }
           );
           expect(proposals).toHaveLength(1);
           await decide({ ...space, proposalId: proposals[0].id, action: decision });
@@ -563,12 +564,18 @@ apiTest.describe(
             failedClosed: [ANALYSIS_WORKFLOW_ID],
           });
           expect(verdict.problems).toStrictEqual([]);
-          // It failed at the verdict contract, not on an unrelated error.
-          const analysis = await readExecutionWithOutput(
+          // It failed at the verdict contract, not on an unrelated error. The `workflow.fail`
+          // message does not survive the workflow's declared outputs, so the steps are read.
+          const analysis = (await readExecutionWithOutput(
             space,
             singleRun(outcome.trace, ANALYSIS_WORKFLOW_ID).executionId
-          );
-          expect(analysis?.error?.message).toContain('FP/TP analysis produced no usable payload');
+          )) as WorkflowExecutionDto;
+          expect(readStepOutput(analysis, 'check_payload')).toMatchObject({ payload_valid: false });
+          expect(
+            analysis.stepExecutions.some(
+              ({ stepId, status }) => stepId === 'require_supported_verdict' && status === 'failed'
+            )
+          ).toBe(true);
 
           expect(await listProposals(space, outcome.investigationId)).toStrictEqual([]);
           const metadata = (await readInvestigation(space, outcome.investigationId)).metadata as

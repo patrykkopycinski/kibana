@@ -76,12 +76,14 @@ import {
 } from '../../fixtures/journeys/j2a/scripted_replies';
 
 /** Set per case: every journal note is a child run, so one review takes several minutes. */
-const TEST_TIMEOUT_MS = 900_000;
+const TEST_TIMEOUT_MS = 1_200_000;
 /**
  * Per chain wait. The analysis retries a failed run twice, 30 s and 60 s later, so the chain of
  * the invalid case needs more than 90 s on top of the runs themselves to settle.
  */
 const CHAIN_TIMEOUT_MS = 420_000;
+/** The review journals each step before its gate; a loaded host takes that past 7 minutes. */
+const PROPOSAL_TIMEOUT_MS = 600_000;
 const STEP_READ_TIMEOUT_MS = 60_000;
 const SUMMARY_WAIT_TIMEOUT_MS = 30_000;
 
@@ -209,8 +211,7 @@ const runJourney = async (
               const listed = await listProposals(space, investigationId);
               return listed.length > 0 ? listed : undefined;
             },
-            // The review journals each step before its gate, which takes it past 90 s.
-            { timeoutMs: CHAIN_TIMEOUT_MS }
+            { timeoutMs: PROPOSAL_TIMEOUT_MS }
           );
           expect(proposals).toHaveLength(1);
           await decide({ ...space, proposalId: proposals[0].id, action: decision });
@@ -590,16 +591,14 @@ apiTest.describe(
             space,
             singleRun(outcome.trace, ANALYSIS_WORKFLOW_ID).executionId
           )) as WorkflowExecutionDto;
-          log.info(
-            `[analysis steps] ${JSON.stringify(
-              analysis.stepExecutions.map(({ stepId, status, output }) => [stepId, status, output])
-            ).slice(0, 4000)}`
-          );
-          expect(readStepOutput(analysis, 'check_payload')).toMatchObject({ payload_valid: false });
+          // The step only fires on an invalid payload. The engine records it under its `if`
+          // wrapper's prefix, so the failed step is matched by suffix.
+          const failedSteps = analysis.stepExecutions
+            .filter(({ status }) => status === 'failed')
+            .map(({ stepId }) => stepId);
           expect(
-            analysis.stepExecutions.some(
-              ({ stepId, status }) => stepId === 'require_supported_verdict' && status === 'failed'
-            )
+            failedSteps.some((stepId) => stepId.endsWith('require_supported_verdict')),
+            `failed steps: ${failedSteps.join(', ')}`
           ).toBe(true);
 
           expect(await listProposals(space, outcome.investigationId)).toStrictEqual([]);

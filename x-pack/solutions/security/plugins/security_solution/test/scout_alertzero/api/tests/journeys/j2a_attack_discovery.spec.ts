@@ -75,13 +75,13 @@ import {
   pickInvalidAnalysisAnswer,
 } from '../../fixtures/journeys/j2a/scripted_replies';
 
-/** Set per case: the first case on a cold stack is still in its review after 230 s. */
-const TEST_TIMEOUT_MS = 420_000;
+/** Set per case: every journal note is a child run, so one review takes several minutes. */
+const TEST_TIMEOUT_MS = 900_000;
 /**
  * Per chain wait. The analysis retries a failed run twice, 30 s and 60 s later, so the chain of
  * the invalid case needs more than 90 s on top of the runs themselves to settle.
  */
-const CHAIN_TIMEOUT_MS = 240_000;
+const CHAIN_TIMEOUT_MS = 420_000;
 const STEP_READ_TIMEOUT_MS = 60_000;
 const SUMMARY_WAIT_TIMEOUT_MS = 30_000;
 
@@ -129,6 +129,26 @@ const logChain = (log: ToolingLog, done: (trace: ChainTrace) => boolean) => {
 };
 
 /**
+ * `followChain`, restarted when the harness's step walk reads a run that is still being written:
+ * the steps route then counts more steps than its pages hold.
+ */
+const followSettlingChain = async (
+  args: Parameters<typeof followChain>[0]
+): ReturnType<typeof followChain> => {
+  const deadline = Date.now() + CHAIN_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return await followChain(args);
+    } catch (error) {
+      if (!String(error).includes('holds no step with') || Date.now() > deadline) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+};
+
+/**
  * Seeds an incident, starts the floor worker on the scripted model, and follows its chain. While
  * the review is parked on the handoff gate, decides the proposal as asked; then waits for the
  * chain to settle.
@@ -159,7 +179,7 @@ const runJourney = async (
         const milestones: Record<string, string> = {};
         // The first wait ends once the review has started, or the chain settled without one: a
         // failed worker or generation would otherwise burn the whole wait.
-        await followChain({
+        await followSettlingChain({
           ...space,
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
@@ -197,7 +217,7 @@ const runJourney = async (
           milestones.decided = new Date().toISOString();
         }
 
-        const trace = await followChain({
+        const trace = await followSettlingChain({
           ...space,
           rootExecutionId: worker.executionId,
           timeoutMs: CHAIN_TIMEOUT_MS,
@@ -570,6 +590,11 @@ apiTest.describe(
             space,
             singleRun(outcome.trace, ANALYSIS_WORKFLOW_ID).executionId
           )) as WorkflowExecutionDto;
+          log.info(
+            `[analysis steps] ${JSON.stringify(
+              analysis.stepExecutions.map(({ stepId, status, output }) => [stepId, status, output])
+            ).slice(0, 4000)}`
+          );
           expect(readStepOutput(analysis, 'check_payload')).toMatchObject({ payload_valid: false });
           expect(
             analysis.stepExecutions.some(

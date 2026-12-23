@@ -72,6 +72,8 @@ export const seededAlerts = (now = new Date()): SeededAlert[] => {
 
 /** The per-space setting that turns Attack Discovery workflows on for one space. */
 const ATTACK_DISCOVERY_WORKFLOWS_SETTING = 'securitySolution:enableAttackDiscoveryWorkflows';
+/** The handoff action writes a knowledge indicator, which needs the Context Engine. */
+const CONTEXT_ENGINE_SETTING = 'contextEngine:enabled';
 /** Where the AI Assistant keeps a space's anonymization fields. */
 const anonymizationFieldsIndex = (spaceId: string): string =>
   `.kibana-elastic-ai-assistant-anonymization-fields-${spaceId}`;
@@ -87,7 +89,9 @@ export const prepareGeneration = async (
   const settings = await space.apiClient.post(spaceUrl('internal/kibana/settings', space.spaceId), {
     headers: { ...space.headers, 'kbn-xsrf': 'true' },
     responseType: 'json',
-    body: { changes: { [ATTACK_DISCOVERY_WORKFLOWS_SETTING]: true } },
+    body: {
+      changes: { [ATTACK_DISCOVERY_WORKFLOWS_SETTING]: true, [CONTEXT_ENGINE_SETTING]: true },
+    },
   });
   expectStatus('Enable Attack Discovery workflows in the space', settings);
   const fields = await space.apiClient.get(

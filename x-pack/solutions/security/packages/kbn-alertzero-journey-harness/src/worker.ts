@@ -22,6 +22,8 @@ import {
 } from '@kbn/alertzero-common';
 import type { WorkflowExecutionListDto } from '@kbn/workflows';
 import {
+  CHILD_NOT_FOUND_POLLS,
+  ChildNotFoundError,
   isChainSettled,
   isExecutionMissing,
   readChain,
@@ -32,6 +34,7 @@ import {
   expectStatus,
   INTERNAL_V1_HEADERS,
   isTransientStatus,
+  PollTimeoutError,
   poll,
   PUBLIC_API_HEADERS,
   spaceUrl,
@@ -360,10 +363,17 @@ export interface WorkerPrerequisites {
 
 /**
  * The wait for the chain to settle before `withWorker` tears down: an async child outlives the
- * run that started it, and it fails once the worker's service account is gone. Forensics and
- * attack discovery run minutes.
+ * run that started it, and it fails once the worker's service account is gone. Ninety seconds,
+ * which with the first-run wait (up to two minutes) fits the journey specs' 240s test timeout;
+ * a longer wait would be cut by Playwright before the teardown ran. A spec whose children run
+ * longer passes `settleTimeoutMs`, and raises its own timeout with it.
  */
-export const CHAIN_SETTLE_TIMEOUT_MS = 15 * 60_000;
+export const CHAIN_SETTLE_TIMEOUT_MS = 90_000;
+/**
+ * The same wait once `run` threw: the test has already failed, and its Playwright timeout keeps
+ * running, so the worker and the account must still go before it.
+ */
+export const FAILED_RUN_SETTLE_TIMEOUT_MS = 20_000;
 
 /** Receives what the teardown has to say: which runs were still open when the wait ran out. */
 export type TeardownLog = (message: string) => void;
@@ -387,6 +397,7 @@ export const waitForChainToSettle = async ({
   log?: TeardownLog;
 }): Promise<void> => {
   let last: ChainTrace | undefined;
+  const notFoundCounts = new Map<string, number>();
   try {
     // The run itself is gone (its space deleted, its history purged): nothing below it is readable.
     if (await isExecutionMissing({ ...args, executionId: args.started.executionId })) {
@@ -395,13 +406,24 @@ export const waitForChainToSettle = async ({
     await poll(
       `the chain of ${args.started.executionId} to settle before teardown`,
       async () => {
-        last = await readChain({ ...args, rootExecutionId: args.started.executionId });
+        last = await readChain({
+          ...args,
+          rootExecutionId: args.started.executionId,
+          notFoundCounts,
+        });
         return last && isChainSettled(last) ? last : undefined;
       },
       { timeoutMs, intervalMs }
     );
   } catch (error) {
-    if (!(error instanceof Error) || !error.message.startsWith('Timed out')) {
+    if (error instanceof ChildNotFoundError) {
+      // A child was purged while the chain was open: it never settles, so wait for nothing more.
+      log(
+        `[alertzero-journey-harness] the chain of ${args.started.executionId} lost the run ${error.executionId}, which reads 404 on ${CHILD_NOT_FOUND_POLLS} consecutive polls; tearing down`
+      );
+      return;
+    }
+    if (!(error instanceof PollTimeoutError)) {
       throw error;
     }
     const open = last ? runningNodes(last) : [];
@@ -450,6 +472,7 @@ export const withWorker = async <T>(
   let serviceAccountId = prepared?.serviceAccountId;
   let enableSent = false;
   let started: StartedWorker | undefined;
+  let runFailed = false;
   try {
     serviceAccountId ??= await createWorkerServiceAccount({
       apiClient,
@@ -460,6 +483,9 @@ export const withWorker = async <T>(
     enableSent = true;
     started = await startWorker({ ...args, serviceAccountId });
     return await run(started);
+  } catch (error) {
+    runFailed = true;
+    throw error;
   } finally {
     try {
       if (started && settleTimeoutMs !== 0) {
@@ -468,7 +494,10 @@ export const withWorker = async <T>(
           headers,
           spaceId,
           started,
-          ...(settleTimeoutMs !== undefined ? { timeoutMs: settleTimeoutMs } : {}),
+          // After a failed run the test's own deadline is close: wait briefly, not 15 minutes.
+          timeoutMs: runFailed
+            ? Math.min(settleTimeoutMs ?? Infinity, FAILED_RUN_SETTLE_TIMEOUT_MS)
+            : settleTimeoutMs,
           ...(settleIntervalMs !== undefined ? { intervalMs: settleIntervalMs } : {}),
           ...(log ? { log } : {}),
         });

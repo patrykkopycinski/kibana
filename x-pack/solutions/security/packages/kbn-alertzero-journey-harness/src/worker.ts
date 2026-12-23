@@ -22,6 +22,13 @@ import {
 } from '@kbn/alertzero-common';
 import type { WorkflowExecutionListDto } from '@kbn/workflows';
 import {
+  isChainSettled,
+  isExecutionMissing,
+  readChain,
+  runningNodes,
+  type ChainTrace,
+} from './chain';
+import {
   expectStatus,
   INTERNAL_V1_HEADERS,
   isTransientStatus,
@@ -352,20 +359,89 @@ export interface WorkerPrerequisites {
 }
 
 /**
- * Starts the worker, runs `run` with its first execution, and tears down in `finally`: the
- * worker is disabled, then the service account is deleted. Hunt passes `prerequisites`
+ * The wait for the chain to settle before `withWorker` tears down: an async child outlives the
+ * run that started it, and it fails once the worker's service account is gone. Forensics and
+ * attack discovery run minutes.
+ */
+export const CHAIN_SETTLE_TIMEOUT_MS = 15 * 60_000;
+
+/** Receives what the teardown has to say: which runs were still open when the wait ran out. */
+export type TeardownLog = (message: string) => void;
+
+const logToStderr: TeardownLog = (message) => process.stderr.write(`${message}\n`);
+
+/**
+ * Waits until every run below `started.executionId` ended, for at most `timeoutMs`. On a timeout
+ * it reports the runs still open through `log` and returns: the caller's teardown goes on, and
+ * the test that needed those runs has already failed.
+ */
+export const waitForChainToSettle = async ({
+  timeoutMs = CHAIN_SETTLE_TIMEOUT_MS,
+  intervalMs = 5_000,
+  log = logToStderr,
+  ...args
+}: SpaceArgs & {
+  started: StartedWorker;
+  timeoutMs?: number;
+  intervalMs?: number;
+  log?: TeardownLog;
+}): Promise<void> => {
+  let last: ChainTrace | undefined;
+  try {
+    // The run itself is gone (its space deleted, its history purged): nothing below it is readable.
+    if (await isExecutionMissing({ ...args, executionId: args.started.executionId })) {
+      return;
+    }
+    await poll(
+      `the chain of ${args.started.executionId} to settle before teardown`,
+      async () => {
+        last = await readChain({ ...args, rootExecutionId: args.started.executionId });
+        return last && isChainSettled(last) ? last : undefined;
+      },
+      { timeoutMs, intervalMs }
+    );
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith('Timed out')) {
+      throw error;
+    }
+    const open = last ? runningNodes(last) : [];
+    const stillOpen =
+      open.length > 0
+        ? open
+            .map(
+              ({ executionId, workflowId, status }) => `${executionId} (${workflowId}, ${status})`
+            )
+            .join(', ')
+        : 'unknown, the last read was transient';
+    log(
+      `[alertzero-journey-harness] the chain of ${args.started.executionId} did not settle in ${timeoutMs}ms; tearing down with runs still open: ${stillOpen}`
+    );
+  }
+};
+
+/**
+ * Starts the worker, runs `run` with its first execution, and tears down in `finally`: first it
+ * waits for the chain below the first execution to settle (`settleTimeoutMs`, see
+ * `CHAIN_SETTLE_TIMEOUT_MS`; pass 0 to skip the wait), then the worker is disabled and the
+ * service account is deleted, so no async child is cut short. Hunt passes `prerequisites`
  * (`setupHuntPrerequisites`), whose account is reused and cleaned up; every other worker gets its
  * own account.
  */
 export const withWorker = async <T>(
   {
     prerequisites,
+    settleTimeoutMs,
+    settleIntervalMs,
+    log,
     ...args
   }: SpaceArgs & {
     workerId: WorkerId;
     autonomy?: WorkerAutonomy;
     timeoutMs?: number;
     prerequisites?: () => Promise<WorkerPrerequisites>;
+    settleTimeoutMs?: number;
+    settleIntervalMs?: number;
+    log?: TeardownLog;
   },
   run: (started: StartedWorker) => Promise<T>
 ): Promise<T> => {
@@ -373,6 +449,7 @@ export const withWorker = async <T>(
   const prepared = await prerequisites?.();
   let serviceAccountId = prepared?.serviceAccountId;
   let enableSent = false;
+  let started: StartedWorker | undefined;
   try {
     serviceAccountId ??= await createWorkerServiceAccount({
       apiClient,
@@ -381,17 +458,32 @@ export const withWorker = async <T>(
       workerId,
     });
     enableSent = true;
-    return await run(await startWorker({ ...args, serviceAccountId }));
+    started = await startWorker({ ...args, serviceAccountId });
+    return await run(started);
   } finally {
     try {
-      if (enableSent) {
-        await disableWorker({ apiClient, headers, spaceId, workerId });
+      if (started && settleTimeoutMs !== 0) {
+        await waitForChainToSettle({
+          apiClient,
+          headers,
+          spaceId,
+          started,
+          ...(settleTimeoutMs !== undefined ? { timeoutMs: settleTimeoutMs } : {}),
+          ...(settleIntervalMs !== undefined ? { intervalMs: settleIntervalMs } : {}),
+          ...(log ? { log } : {}),
+        });
       }
     } finally {
-      if (prepared) {
-        await prepared.cleanup();
-      } else if (serviceAccountId) {
-        await deleteServiceAccount({ apiClient, headers, serviceAccountId });
+      try {
+        if (enableSent) {
+          await disableWorker({ apiClient, headers, spaceId, workerId });
+        }
+      } finally {
+        if (prepared) {
+          await prepared.cleanup();
+        } else if (serviceAccountId) {
+          await deleteServiceAccount({ apiClient, headers, serviceAccountId });
+        }
       }
     }
   }

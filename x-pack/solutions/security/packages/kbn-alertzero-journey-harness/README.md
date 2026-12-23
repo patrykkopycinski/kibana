@@ -10,8 +10,39 @@ through the LLM proxy (`scriptedReview`).
 - `withWorker` creates the worker's service account, enables the worker and returns its first
   execution, then disables the worker and deletes the account in `finally`. `startWorker` does the
   same without the account or the teardown.
-- `followChain` walks the runs below the first execution until they end.
+- `followChain` walks the runs below the first execution until they end, through `workflow.execute`
+  and `workflow.executeAsync` alike (see "Async children" below).
 - `assertJourney` checks which workflows ran; `writeRunRecord` stores the trace and the verdict.
+
+## Async children
+
+`GET /api/workflows/executions/{id}/children` lists only the children a run started with
+`workflow.execute` (`get_child_workflow_executions.ts` keeps `isExecuteSyncStepType` steps), so
+alone it misses what every journey root fans out with: `workflow.executeAsync` (`start_batch` in
+`floor_alert_triage.yaml`, and the attack-discovery, forensics and batch dispatchers).
+
+`readChain` therefore reads each run's children from two routes:
+
+| Route | Gives | Why this one |
+|---|---|---|
+| `GET /api/workflows/executions/{id}/children` | the `workflow.execute` children, with their status | the only route that names them |
+| `GET /api/workflows/executions/{id}/steps` | the run's step metadata, input and output excluded | one read per run; filters `stepType: workflow.executeAsync` |
+| `GET /api/workflows/executions/{id}/step/{stepExecutionId}` | that async step with its output, whose `executionId` is the child | the child id is written to the step's **output** by the async strategy, not to its `state`, and the list route strips output |
+
+Not chosen: `GET /api/workflows/executions/{id}?includeOutput=true` hydrates the output of every
+step of the run (it also fetches the whole run's output) to find a handful of small objects; a
+lineage search of executions (`/api/workflows/workflow/executions` with KQL on
+`context.executionChain`) is unverified against the field mapping and depends on how the chain
+was recorded for older runs.
+
+Each `ChainNode` below the root carries `invocation: 'sync' | 'async'` and `parentExecutionId`.
+
+`withWorker` waits before it tears down: once `run` returns, `waitForChainToSettle` polls the
+chain of the first execution (`CHAIN_SETTLE_TIMEOUT_MS`, 15 minutes; `settleTimeoutMs` overrides,
+`0` skips) until every run is terminal, and only then disables the worker and deletes the service
+account, so an async child is never cut short. On a timeout it reports the runs still open through
+`log` (stderr by default) and tears down anyway. When the first execution itself reads 404 (its
+space is gone), there is nothing to wait for.
 
 ## Worker start probe
 
@@ -46,4 +77,5 @@ The columns are filled by `test/scout_alertzero/api/tests/journeys/worker_schedu
 against a local stateful cluster; it writes one JSON file per worker to `$TMPDIR/az-journey-probe/`.
 `test/scout_alertzero/api/tests/journeys/harness_smoke.spec.ts` asserts the teardown of `withWorker`
 from outside it: the worker is disabled, the service account it was enabled with reads 404, and
-every run in the trace descends from the root.
+every run in the trace descends from the root; when the first run started async children, each is
+in the trace and terminal before the teardown.

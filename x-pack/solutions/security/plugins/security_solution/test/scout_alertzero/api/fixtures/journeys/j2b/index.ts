@@ -396,6 +396,7 @@ export const readExecutionWithOutput = async (
 export interface ListedProposal {
   id: string;
   status?: string;
+  decision?: string;
   actionWorkflowId?: string;
   actionExecutionId?: string;
   targetId?: string;

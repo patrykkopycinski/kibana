@@ -85,11 +85,9 @@ interface JourneyFixtures {
   log: ToolingLog;
 }
 
-/** The ids of the three states a proposal can settle in the table of the result. */
-const SETTLED_STATUSES: readonly string[] = ['succeeded', 'failed', 'dismissed', 'rejected'];
-
+/** A proposal that no longer waits for an answer or an execution. */
 const isDecided = ({ status }: ListedProposal): boolean =>
-  status !== undefined && SETTLED_STATUSES.includes(status);
+  status !== undefined && status !== 'pending' && status !== 'executing';
 
 /** Proposals on the Investigation that are not yet decided, oldest first. */
 const pendingOf = (proposals: readonly ListedProposal[]): ListedProposal[] =>
@@ -332,6 +330,8 @@ apiTest.describe(
                   { kind: 'defend', action } satisfies AnalysisOutcome,
                   handoff.endpoints
                 ),
+              // The seeded host has no live agent, so the approved action fails by design.
+              expectedFailed: [action.workflowId],
               drive: async ({ seeded: handoff }) => {
                 seeded = handoff;
                 const proposal = await waitForPending(
@@ -451,7 +451,7 @@ apiTest.describe(
         proposals
           .filter(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)
           .map(({ status }) => status)
-      ).toStrictEqual(expect.arrayContaining(['failed', 'dismissed']));
+      ).toStrictEqual(expect.arrayContaining(['failed', 'no_action']));
       // The action gets `actionInput` only, so the proposal's execution id is what ties them.
       expect(proposals.map(({ actionExecutionId }) => actionExecutionId)).toContain(
         actionRun.executionId
@@ -549,8 +549,8 @@ apiTest.describe(
           const proposals = await listProposals(space, outcome.seeded.investigationId);
           expect(proposals.every(isDecided)).toBe(true);
           expect(
-            proposals.find(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)?.status
-          ).toBe('dismissed');
+            proposals.find(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)
+          ).toMatchObject({ decision: 'dismissed', status: 'no_action' });
           // Dismissing the close question keeps the Investigation open.
           const investigation = await readInvestigation(space, outcome.seeded.investigationId);
           expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(

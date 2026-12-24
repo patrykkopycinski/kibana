@@ -195,6 +195,46 @@ export const readAttackStatuses = async ({
   return response.hits.hits.map(({ _source: source }) => source?.['kibana.alert.workflow_status']);
 };
 
+/** The fields of a knowledge indicator the journey asserts. */
+export interface Indicator {
+  type?: string;
+  tags?: string[];
+  attributes?: Record<string, unknown>;
+}
+
+/**
+ * The space's pending handoff indicators, with the index and filters of the
+ * `search_pending_indicators` step of the Forensics sweep (`forensics_endpoint_analysis.yaml`).
+ */
+export const readPendingIndicators = async ({
+  esClient,
+  spaceId,
+}: {
+  esClient: EsClient;
+  spaceId: string;
+}): Promise<Array<{ id: string; indicator: Indicator }>> => {
+  const response = await esClient.search<Indicator & { id?: string }>({
+    index: `ai-index-idx-${FORENSICS_AI_INDEX_ID}`,
+    ignore_unavailable: true,
+    allow_no_indices: true,
+    size: 100,
+    query: {
+      bool: {
+        filter: [
+          { term: { type: 'security.analyze_endpoint' } },
+          { term: { 'attributes.status': 'pending' } },
+          { term: { 'attributes.space_id': spaceId } },
+          { range: { '@timestamp': { gte: 'now-7d' } } },
+        ],
+      },
+    },
+  });
+  return response.hits.hits.map(({ _id, _source: source }) => ({
+    id: source?.id ?? _id ?? '',
+    indicator: source ?? {},
+  }));
+};
+
 /** Polls `read` until it returns a value, or fails naming what it waited for. */
 export const waitFor = async <T>(
   what: string,

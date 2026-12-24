@@ -16,6 +16,7 @@ import {
   assertJourney,
   decide,
   descendantsOfRoot,
+  descendsFromRoot,
   expectStatus,
   followChain,
   incidentTag,
@@ -63,6 +64,7 @@ import {
   readExecutionWithOutput,
   readIncidentAlerts,
   readInvestigation,
+  readPendingIndicators,
   readRunInputs,
   readStepOutput,
   seededAlerts,
@@ -161,7 +163,9 @@ const runJourney = async (
   proxy: LlmProxy,
   space: JourneySpace,
   analysis: StructuredAnswerPicker,
-  decision?: 'approve' | 'dismiss',
+  decision: 'approve' | 'dismiss' | undefined,
+  /** Checks that need the model still answering: runs outside the chain may still call it. */
+  verify: (outcome: JourneyOutcome) => Promise<void>,
   /** Workflows the case expects to end failed: any other failed run fails the case at once. */
   expectedFailed: readonly string[] = []
 ): Promise<JourneyOutcome> => {
@@ -173,7 +177,7 @@ const runJourney = async (
   });
   try {
     const incident = await seedIncident({ ...space, alerts: seededAlerts() });
-    return await withWorker(
+    const outcome = await withWorker(
       {
         ...space,
         workerId: WORKER_ID,
@@ -256,6 +260,11 @@ const runJourney = async (
         };
       }
     );
+    await verify(outcome);
+    // `stop` clears the proxy's requests, so the model calls are checked while it runs.
+    expect(model.unansweredToolCalls).toStrictEqual([]);
+    expect(model.unmatchedRequestCount()).toBe(0);
+    return outcome;
   } finally {
     model.stop();
   }
@@ -280,6 +289,7 @@ const expectCommonChain = (outcome: JourneyOutcome, expected: { handoff: boolean
   expect(floor, 'the root of the chain was read').toBeDefined();
   const verdict = assertJourney(trace, {
     reached: [
+      ...(expected.handoff ? [PROPOSAL_GATE_WORKFLOW_ID, HANDOFF_ACTION_WORKFLOW_ID] : []),
       String(floor?.workflowId),
       RUNNER_WORKFLOW_ID,
       GENERATION_WORKFLOW_ID,
@@ -299,6 +309,7 @@ const expectCommonChain = (outcome: JourneyOutcome, expected: { handoff: boolean
       `${workflowId} is a child of the review`
     ).toBe(true);
   }
+  return verdict;
 };
 
 apiTest.describe(
@@ -369,6 +380,28 @@ apiTest.describe(
       const proposalId = gate?.proposalId;
       expect(typeof proposalId).toBe('string');
 
+      // The action's inputs hold no proposal id: the run is tied to the proposal through the
+      // gate run that returned it.
+      const gateRuns = await Promise.all(
+        runsOf(outcome.trace, PROPOSAL_GATE_WORKFLOW_ID).map(async ({ executionId }) => {
+          const run = await readExecutionWithOutput(space, executionId);
+          const output =
+            run &&
+            (readStepOutput(run, 'create_proposal_as_caller') ??
+              readStepOutput(run, 'create_proposal_as_worker'));
+          return { executionId, proposalId: output?.proposalId };
+        })
+      );
+      const gateRunId = gateRuns.find((run) => run.proposalId === proposalId)?.executionId;
+      expect(gateRunId, 'a gate run returned the proposal').toBeDefined();
+      expect(
+        descendsFromRoot(
+          { rootExecutionId: gateRunId ?? '', nodes: outcome.trace.nodes },
+          handoffAction as ChainNode
+        ),
+        'the handoff action descends from the gate run of the proposal'
+      ).toBe(true);
+
       const actionExecution = await readExecutionWithOutput(space, actionId ?? '');
       if (!actionExecution) {
         throw new Error(`Handoff action ${actionId} was not readable`);
@@ -389,6 +422,26 @@ apiTest.describe(
       expect(readStepOutput(actionExecution, 'emit_result')).toMatchObject({
         kiId: `analyze-endpoint-${String(attackDiscoveryId)}`,
         aiIndexId: FORENSICS_AI_INDEX_ID,
+      });
+
+      // The knowledge indicator is what the Forensics sweep picks up, so J2b seeds from it.
+      const kiId = `analyze-endpoint-${String(attackDiscoveryId)}`;
+      const indicator = await waitFor(
+        `the pending knowledge indicator ${kiId}`,
+        async () => (await readPendingIndicators(space)).find(({ id }) => id === kiId)?.indicator,
+        { timeoutMs: STEP_READ_TIMEOUT_MS }
+      );
+      expect(indicator.type).toBe('security.analyze_endpoint');
+      expect(indicator.tags).toStrictEqual(['consumer:forensics', 'watch:floor']);
+      expect(indicator.attributes).toMatchObject({
+        status: 'pending',
+        producer: 'alertzero.ad_review.handoff_to_forensics.v1',
+        watch_id: 'floor',
+        attack_discovery_alert_id: attackDiscoveryId,
+        investigation_id: investigationId,
+        space_id: space.spaceId,
+        classification: 'true_positive',
+        workflow_execution_id: review.executionId,
       });
 
       // The proposal the gate created records the approval that ran the action.
@@ -448,20 +501,18 @@ apiTest.describe(
       expect(notCancelled.map(({ status }) => status)).toStrictEqual(
         notCancelled.map(() => 'completed')
       );
+      // A run whose model call failed still ends `completed`, so the written summary is read.
+      const { metadata } = await readInvestigation(outcome.space, outcome.investigationId);
+      expect(metadata).toMatchObject({ summary: 'The review made a proposal.' });
     };
 
     /** Writes the run record of a journey under the OS temp dir and returns its file. */
-    const recordRun = async (outcome: JourneyOutcome, scenarioId: string) => {
-      const verdict = assertJourney(outcome.trace, {
-        reached: [
-          RUNNER_WORKFLOW_ID,
-          GENERATION_WORKFLOW_ID,
-          ATTACH_WORKFLOW_ID,
-          REVIEW_WORKFLOW_ID,
-        ],
-        skipped: outcome.handoffAction ? [] : [HANDOFF_ACTION_WORKFLOW_ID],
-      });
-      return writeRunRecord(outcome.trace, verdict, {
+    const recordRun = async (
+      outcome: JourneyOutcome,
+      verdict: ReturnType<typeof assertJourney>,
+      scenarioId: string
+    ) =>
+      writeRunRecord(outcome.trace, verdict, {
         dir: path.join(os.tmpdir(), 'az-journey-j2a'),
         journey: 'j2a_attack_discovery',
         scenarioId,
@@ -470,7 +521,6 @@ apiTest.describe(
         modelPins: { model: 'scripted' },
         milestones: outcome.milestones,
       });
-    };
 
     apiTest(
       'TP: the approved handoff proposal runs action_handoff_to_forensics',
@@ -483,12 +533,12 @@ apiTest.describe(
             startedProxy(),
             space,
             pickAnalysisAnswer('true_positive'),
-            'approve'
+            'approve',
+            expectSummaryReached
           );
-          expectCommonChain(outcome, { handoff: true });
+          const verdict = expectCommonChain(outcome, { handoff: true });
           await expectHandoffState(outcome);
-          await expectSummaryReached(outcome);
-          const { file } = await recordRun(outcome, 'tp_handoff_approved');
+          const { file } = await recordRun(outcome, verdict, 'tp_handoff_approved');
           expect(file.endsWith('.json')).toBe(true);
         } finally {
           await teardown(esClient, space);
@@ -506,9 +556,11 @@ apiTest.describe(
           const outcome = await runJourney(
             startedProxy(),
             space,
-            pickAnalysisAnswer('false_positive')
+            pickAnalysisAnswer('false_positive'),
+            undefined,
+            expectSummaryReached
           );
-          expectCommonChain(outcome, { handoff: false });
+          const verdict = expectCommonChain(outcome, { handoff: false });
 
           // No proposal: the review's FP branch closes on its own.
           expect(await listProposals(space, outcome.investigationId)).toStrictEqual([]);
@@ -552,7 +604,7 @@ apiTest.describe(
             { timeoutMs: STEP_READ_TIMEOUT_MS }
           );
           expect(alerts).toHaveLength(3);
-          await recordRun(outcome, 'fp_closed');
+          await recordRun(outcome, verdict, 'fp_closed');
         } finally {
           await teardown(esClient, space);
         }
@@ -570,9 +622,10 @@ apiTest.describe(
             startedProxy(),
             space,
             pickAnalysisAnswer('true_positive'),
-            'dismiss'
+            'dismiss',
+            expectSummaryReached
           );
-          expectCommonChain(outcome, { handoff: false });
+          const verdict = expectCommonChain(outcome, { handoff: false });
           expect(outcome.handoffAction).toBeUndefined();
 
           const reviewExecution = await readExecutionWithOutput(space, outcome.review.executionId);
@@ -582,8 +635,7 @@ apiTest.describe(
             | Record<string, unknown>
             | undefined;
           expect(metadata).toMatchObject({ status: 'closed', close_reason: 'other' });
-          await expectSummaryReached(outcome);
-          await recordRun(outcome, 'handoff_dismissed');
+          await recordRun(outcome, verdict, 'handoff_dismissed');
         } finally {
           await teardown(esClient, space);
         }
@@ -602,11 +654,17 @@ apiTest.describe(
             space,
             pickInvalidAnalysisAnswer,
             undefined,
+            expectSummaryReached,
             [ANALYSIS_WORKFLOW_ID]
           );
           // Fail closed: the analysis run failed, and nothing behind it ran.
           const verdict = assertJourney(outcome.trace, {
-            reached: [RUNNER_WORKFLOW_ID, GENERATION_WORKFLOW_ID, REVIEW_WORKFLOW_ID],
+            reached: [
+              RUNNER_WORKFLOW_ID,
+              GENERATION_WORKFLOW_ID,
+              ATTACH_WORKFLOW_ID,
+              REVIEW_WORKFLOW_ID,
+            ],
             skipped: [HANDOFF_ACTION_WORKFLOW_ID, PROPOSAL_GATE_WORKFLOW_ID],
             failedClosed: [ANALYSIS_WORKFLOW_ID],
           });
@@ -643,8 +701,10 @@ apiTest.describe(
             spaceId: space.spaceId,
             tag: incidentTag(outcome.incidentId),
           });
-          expect(alerts.every(({ tags }) => !tags.includes(FP_CHAIN_TAG))).toBe(true);
-          await recordRun(outcome, 'invalid_analysis');
+          expect(
+            alerts.map(({ status, tags }) => ({ status, fpChain: tags.includes(FP_CHAIN_TAG) }))
+          ).toStrictEqual(Array(3).fill({ status: 'open', fpChain: false }));
+          await recordRun(outcome, verdict, 'invalid_analysis');
         } finally {
           await teardown(esClient, space);
         }

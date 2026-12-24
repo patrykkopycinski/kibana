@@ -63,6 +63,7 @@ import {
 } from '../../fixtures/journeys/j2b/constants';
 import {
   pickAnalysisAnswer,
+  ACTIONS_LIST_TOOL_NAME,
   pickCatalogToolCall,
   type AnalysisOutcome,
 } from '../../fixtures/journeys/j2b/scripted_replies';
@@ -410,7 +411,7 @@ apiTest.describe(
     }) => {
       const { trace, seeded, toolCalls, unanswered } = outcome;
       // The model consulted the catalog, and answered everything it was asked.
-      expect(toolCalls).toContain('security.alertzero.actions.list');
+      expect(toolCalls).toContain(ACTIONS_LIST_TOOL_NAME);
       expect(unanswered).toStrictEqual([]);
 
       const verdict = assertJourney(trace, {

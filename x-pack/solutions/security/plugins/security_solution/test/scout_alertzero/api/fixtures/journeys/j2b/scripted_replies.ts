@@ -7,7 +7,7 @@
 
 import type { StructuredAnswerPicker, ToolCallPicker } from '@kbn/alertzero-journey-harness';
 import type { LLMMessage } from '@kbn/ftr-llm-proxy';
-import { ACTIONS_LIST_TOOL_ID, DEFEND_ISOLATE_WORKFLOW_ID, type DefendAction } from './constants';
+import { ACTIONS_LIST_TOOL_NAME, DEFEND_ISOLATE_WORKFLOW_ID, type DefendAction } from './constants';
 
 /** The top-level properties of the forensic agent's `structured_answer` schema. */
 export const ANALYSIS_SCHEMA_PROPERTIES = [
@@ -110,8 +110,11 @@ export const pickAnalysisAnswer =
       ? buildAnalysisReply(outcome, endpoints)
       : undefined;
 
-const hasToolResult = (messages: Array<Record<string, unknown>> | undefined): boolean =>
-  (messages ?? []).some(({ role }) => role === 'tool');
+const CATALOG_CALL_ID = 'call_actions_list';
+
+/** Whether this turn already carries the result of the catalog call. */
+const hasCatalogResult = (messages: Array<Record<string, unknown>> | undefined): boolean =>
+  (messages ?? []).some(({ tool_call_id: toolCallId }) => toolCallId === CATALOG_CALL_ID);
 
 /**
  * Calls the action catalog once per agent turn, before the agent answers. The request that
@@ -120,9 +123,9 @@ const hasToolResult = (messages: Array<Record<string, unknown>> | undefined): bo
  */
 export const pickCatalogToolCall: ToolCallPicker = (body) => {
   const tools = body.tools ?? [];
-  const offered = tools.some(({ function: { name } }) => name === ACTIONS_LIST_TOOL_ID);
+  const offered = tools.some(({ function: { name } }) => name === ACTIONS_LIST_TOOL_NAME);
   const messages = body.messages as Array<Record<string, unknown>> | undefined;
-  if (!offered || hasToolResult(messages)) {
+  if (!offered || hasCatalogResult(messages)) {
     return undefined;
   }
   return {
@@ -130,10 +133,10 @@ export const pickCatalogToolCall: ToolCallPicker = (body) => {
     content: null,
     tool_calls: [
       {
-        id: 'call_actions_list',
+        id: CATALOG_CALL_ID,
         type: 'function',
         function: {
-          name: ACTIONS_LIST_TOOL_ID,
+          name: ACTIONS_LIST_TOOL_NAME,
           arguments: JSON.stringify({ categories: ['respond'] }),
         },
       },

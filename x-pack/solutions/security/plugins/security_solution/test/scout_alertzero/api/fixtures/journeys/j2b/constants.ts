@@ -22,7 +22,7 @@ export const FORENSICS_AI_INDEX_ID = 'security-investigations';
 export const KI_TYPE = 'security.analyze_endpoint';
 
 /** The tool the forensic agent must call before it proposes any containment. */
-export const ACTIONS_LIST_TOOL_ID = 'security.alertzero.actions.list';
+export const ACTIONS_LIST_TOOL_NAME = 'security_alertzero_actions_list';
 
 export const DEFEND_ISOLATE_WORKFLOW_ID = 'system-alertzero-action-isolate-host';
 export const DEFEND_KILL_WORKFLOW_ID = 'system-alertzero-action-kill-process';

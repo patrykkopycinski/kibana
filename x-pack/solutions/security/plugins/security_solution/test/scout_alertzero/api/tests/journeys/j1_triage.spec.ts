@@ -66,7 +66,11 @@ const CHAIN_TIMEOUT_MS = 150_000;
 /** The review parks at its gate until the spec decides; after that its remaining steps run. */
 const DECISION_TIMEOUT_MS = 90_000;
 const RUN_RECORD_DIR = path.join(os.tmpdir(), 'az-journey-j1');
-/** First run + chain + the bounded teardown wait, with room for the space setup and the alerts index. */
+/**
+ * The five-minute limit of one test. It is below the sum of the inner waits (template 180s, first
+ * run 90s, chain 150s, then decision and teardown), so on a host that is slow in several of them the
+ * test ends in Playwright's generic timeout instead of the named poll error.
+ */
 const TEST_TIMEOUT_MS = 300_000;
 
 type Space = SpaceArgs & { apiClient: ApiClientFixture };
@@ -539,8 +543,11 @@ apiTest.describe(
             seeded.incidentId
           );
           model.stop();
+          // Any failed prompt ends in the same tags, so prove the invalid reply was delivered.
+          expect(model.answeredToolCalls).toContain(STRUCTURED_OUTPUT_TOOL);
+          expect(model.unansweredToolCalls).toStrictEqual([]);
           const journey = assertJourney(trace, {
-            reached: [J1_WORKFLOWS.triage, J1_WORKFLOWS.batch],
+            reached: [J1_WORKFLOWS.triage, J1_WORKFLOWS.batch, J1_WORKFLOWS.analysis],
             skipped: [J1_WORKFLOWS.review, J1_WORKFLOWS.proposal, J1_WORKFLOWS.closeFp],
           });
           expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);

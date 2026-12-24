@@ -242,6 +242,10 @@ apiTest.describe(
               ...space,
               rootExecutionId: worker.executionId,
               timeoutMs: CHAIN_TIMEOUT_MS,
+            }).catch(async (error) => {
+              // Names the run that did not settle.
+              await logChain(space, await readCurrent());
+              throw error;
             });
             await logChain(space, settled);
             const failed = settled.nodes.filter(

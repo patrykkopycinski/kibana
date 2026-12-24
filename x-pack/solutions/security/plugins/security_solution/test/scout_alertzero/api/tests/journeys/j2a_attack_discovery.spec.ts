@@ -11,7 +11,7 @@ import type { ApiClientFixture, ApiServicesFixture, EsClient } from '@kbn/scout-
 import type { ToolingLog } from '@kbn/tooling-log';
 import { expect } from '@kbn/scout-security/api';
 import { createLlmProxy, type LlmProxy } from '@kbn/ftr-llm-proxy';
-import type { WorkflowExecutionDto } from '@kbn/workflows';
+import { isTerminalStatus, type ExecutionStatus, type WorkflowExecutionDto } from '@kbn/workflows';
 import {
   assertJourney,
   decide,
@@ -85,7 +85,8 @@ const CHAIN_TIMEOUT_MS = 420_000;
 /** The review journals each step before its gate; a loaded host takes that past 7 minutes. */
 const PROPOSAL_TIMEOUT_MS = 600_000;
 const STEP_READ_TIMEOUT_MS = 60_000;
-const SUMMARY_WAIT_TIMEOUT_MS = 30_000;
+/** Every journal note cancels the summary run in progress, which then settles for 10 s again. */
+const SUMMARY_WAIT_TIMEOUT_MS = 120_000;
 
 interface JourneySpace extends SpaceArgs {
   esClient: EsClient;
@@ -404,14 +405,16 @@ apiTest.describe(
     /**
      * `investigation_summary` runs from `ai.conversation.updated` once the conversation has been
      * quiet for 10 s; it is not in the review's chain. Assert it reached, by listing its runs
-     * started after the review opened the Investigation.
+     * started after the review opened the Investigation. A newer conversation event cancels the
+     * run in progress, so the runs are read until all ended and one of them was not cancelled.
      */
     const expectSummaryReached = async (outcome: JourneyOutcome) => {
+      let lastStatuses = '';
       const listed = await waitFor(
         `${SUMMARY_WORKFLOW_ID} to run after the review`,
         async () => {
           const response = await outcome.space.apiClient.get<{
-            results?: Array<{ startedAt?: string; status: string }>;
+            results?: Array<{ startedAt?: string; status: ExecutionStatus }>;
           }>(
             spaceUrl(
               `api/workflows/workflow/${SUMMARY_WORKFLOW_ID}/executions`,
@@ -430,11 +433,20 @@ apiTest.describe(
           const runs = (response.body.results ?? []).filter(
             ({ startedAt }) => typeof startedAt === 'string' && Date.parse(startedAt) >= since
           );
-          return runs.length > 0 ? runs : undefined;
+          const statuses = runs.map(({ status }) => status).join(', ');
+          if (statuses !== lastStatuses) {
+            lastStatuses = statuses;
+            outcome.space.log.info(`[summary] ${statuses}`);
+          }
+          const ended = runs.every(({ status }) => isTerminalStatus(status));
+          return ended && runs.some(({ status }) => status !== 'cancelled') ? runs : undefined;
         },
         { timeoutMs: SUMMARY_WAIT_TIMEOUT_MS }
       );
-      expect(listed.some(({ status }) => status === 'completed')).toBe(true);
+      const notCancelled = listed.filter(({ status }) => status !== 'cancelled');
+      expect(notCancelled.map(({ status }) => status)).toStrictEqual(
+        notCancelled.map(() => 'completed')
+      );
     };
 
     /** Writes the run record of a journey under the OS temp dir and returns its file. */

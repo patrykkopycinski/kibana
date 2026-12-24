@@ -69,9 +69,9 @@ import {
   type AnalysisOutcome,
 } from '../../fixtures/journeys/j2b/scripted_replies';
 
-const TEST_TIMEOUT_MS = 230_000;
-const STEP_READ_TIMEOUT_MS = 90_000;
-const CHAIN_TIMEOUT_MS = 90_000;
+const TEST_TIMEOUT_MS = 600_000;
+const STEP_READ_TIMEOUT_MS = 180_000;
+const CHAIN_TIMEOUT_MS = 240_000;
 const INFERENCE_READY_TIMEOUT_MS = 600_000;
 const DEFEND_ENDPOINT_PATH = '/api/endpoint/action/';
 

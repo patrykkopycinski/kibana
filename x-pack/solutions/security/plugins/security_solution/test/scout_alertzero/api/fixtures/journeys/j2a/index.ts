@@ -179,6 +179,22 @@ export const readIncidentAlerts = async ({
   }));
 };
 
+/** The workflow status of every Attack Discovery the space's generation persisted. */
+export const readAttackStatuses = async ({
+  esClient,
+  spaceId,
+}: {
+  esClient: EsClient;
+  spaceId: string;
+}): Promise<Array<string | undefined>> => {
+  const response = await esClient.search<{ 'kibana.alert.workflow_status'?: string }>({
+    index: `.adhoc.alerts-security.attack.discovery.alerts-${spaceId}`,
+    size: 100,
+    _source: ['kibana.alert.workflow_status'],
+  });
+  return response.hits.hits.map(({ _source: source }) => source?.['kibana.alert.workflow_status']);
+};
+
 /** Polls `read` until it returns a value, or fails naming what it waited for. */
 export const waitFor = async <T>(
   what: string,

@@ -59,6 +59,7 @@ import {
   listProposals,
   pinModelToProxy,
   prepareGeneration,
+  readAttackStatuses,
   readExecutionWithOutput,
   readIncidentAlerts,
   readInvestigation,
@@ -526,6 +527,11 @@ apiTest.describe(
             | Record<string, unknown>
             | undefined;
           expect(metadata).toMatchObject({ status: 'closed', close_reason: 'false_positive' });
+          // The reviewed discovery and its attached sibling.
+          expect(await readAttackStatuses({ esClient, spaceId: space.spaceId })).toStrictEqual([
+            'closed',
+            'closed',
+          ]);
 
           // The alerts are retired under the FP-chain tag and acknowledged.
           const alerts = await waitFor(
@@ -628,6 +634,10 @@ apiTest.describe(
           // Left open for manual review; no classification, no closure.
           expect(metadata).toMatchObject({ status: 'open' });
           expect(String(metadata?.verdict)).toContain('NO CLASSIFICATION');
+          expect(await readAttackStatuses({ esClient, spaceId: space.spaceId })).toStrictEqual([
+            'open',
+            'open',
+          ]);
           const alerts = await readIncidentAlerts({
             esClient,
             spaceId: space.spaceId,

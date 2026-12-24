@@ -22,6 +22,7 @@ import {
   writeRunRecord,
   type ChainNode,
   type ChainTrace,
+  type JourneyVerdict,
   type SpaceArgs,
   type StructuredAnswerPicker,
 } from '@kbn/alertzero-journey-harness';
@@ -35,7 +36,6 @@ import {
 } from '../../fixtures';
 import {
   WORKER_ID,
-  OTHER_HOST,
   listProposals,
   pinModelToProxy,
   prepareSpace,
@@ -50,6 +50,7 @@ import {
   type SeededHandoff,
 } from '../../fixtures/journeys/j2b';
 import {
+  ACTIONS_LIST_TOOL_NAME,
   CLOSE_ACTION_WORKFLOW_ID,
   CLOSE_ATTACK_WORKFLOW_ID,
   CLOSE_GATE_WORKFLOW_ID,
@@ -63,7 +64,6 @@ import {
 } from '../../fixtures/journeys/j2b/constants';
 import {
   pickAnalysisAnswer,
-  ACTIONS_LIST_TOOL_NAME,
   pickCatalogToolCall,
   type AnalysisOutcome,
 } from '../../fixtures/journeys/j2b/scripted_replies';
@@ -211,7 +211,6 @@ apiTest.describe(
       trace: ChainTrace;
       seeded: SeededHandoff;
       toolCalls: string[];
-      unanswered: string[];
     }> => {
       const seeded = await seedHandoff(space);
       const model = startScriptedModel({
@@ -260,12 +259,10 @@ apiTest.describe(
             return settled;
           }
         );
-        return {
-          trace,
-          seeded,
-          toolCalls: model.toolCalls,
-          unanswered: model.unansweredToolCalls,
-        };
+        // Read before `stop()`, which clears the proxy's request list.
+        expect(model.unansweredToolCalls).toStrictEqual([]);
+        expect(model.unmatchedRequestCount()).toBe(0);
+        return { trace, seeded, toolCalls: model.toolCalls };
       } finally {
         model.stop();
       }
@@ -310,25 +307,17 @@ apiTest.describe(
         { timeoutMs: STEP_READ_TIMEOUT_MS }
       );
 
-    const recordRun = async (
-      space: JourneySpace,
-      trace: ChainTrace,
-      journey: string,
-      scenarioId: string
-    ) => {
-      const verdict = assertJourney(trace, {
-        reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID],
-      });
-      return writeRunRecord(trace, verdict, {
+    /** Writes the record with the verdict the case asserted, `failed_closed` runs included. */
+    const recordRun = async (trace: ChainTrace, verdict: JourneyVerdict, scenarioId: string) =>
+      writeRunRecord(trace, verdict, {
         dir: path.join(os.tmpdir(), 'az-journey-j2b'),
-        journey,
+        journey: 'j2b_forensics',
         scenarioId,
         incidentId: scenarioId,
         gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
         modelPins: { model: 'scripted' },
         milestones: {},
       });
-    };
 
     for (const action of DEFEND_ACTIONS) {
       apiTest(
@@ -386,8 +375,8 @@ apiTest.describe(
               },
             });
             seeded = outcome.seeded;
-            await expectDefendOutcome({ space, outcome, action });
-            await recordRun(space, outcome.trace, 'j2b_forensics', `defend_${action.id}`);
+            const verdict = await expectDefendOutcome({ space, outcome, action });
+            await recordRun(outcome.trace, verdict, `defend_${action.id}`);
           } finally {
             await teardown(esClient, space, seeded);
           }
@@ -405,14 +394,12 @@ apiTest.describe(
         trace: ChainTrace;
         seeded: SeededHandoff;
         toolCalls: string[];
-        unanswered: string[];
       };
       action: DefendAction;
     }) => {
-      const { trace, seeded, toolCalls, unanswered } = outcome;
-      // The model consulted the catalog, and answered everything it was asked.
+      const { trace, seeded, toolCalls } = outcome;
+      // The model consulted the catalog.
       expect(toolCalls).toContain(ACTIONS_LIST_TOOL_NAME);
-      expect(unanswered).toStrictEqual([]);
 
       const verdict = assertJourney(trace, {
         reached: [
@@ -474,10 +461,9 @@ apiTest.describe(
       expect(proposals.map(({ actionExecutionId }) => actionExecutionId)).toContain(
         actionRun.executionId
       );
-      // Every proposal on the Investigation targeted the investigated host only.
-      expect(
-        proposals.every(({ targetId }) => targetId === undefined || targetId !== OTHER_HOST)
-      ).toBe(true);
+      // No proposal on the Investigation names the other host's endpoint. The list is not empty:
+      // the statuses asserted above come from it.
+      expect(JSON.stringify(proposals)).not.toContain(seeded.endpoints.other);
 
       // The Close Investigation proposal ran the close action and closed the Investigation.
       expect(closeGateRuns(trace)).not.toHaveLength(0);
@@ -485,6 +471,7 @@ apiTest.describe(
       expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(
         'closed'
       );
+      return verdict;
     };
 
     apiTest(
@@ -511,6 +498,10 @@ apiTest.describe(
           });
           seeded = outcome.seeded;
           const proposals = await listProposals(space, outcome.seeded.investigationId);
+          // The list is not empty, so the absence of containment proposals below means something.
+          expect(proposals.map(({ actionWorkflowId }) => actionWorkflowId)).toContain(
+            CLOSE_ACTION_WORKFLOW_ID
+          );
           expect(
             proposals.filter(({ actionWorkflowId }) =>
               DEFEND_ACTIONS.some(({ workflowId }) => workflowId === actionWorkflowId)
@@ -520,7 +511,12 @@ apiTest.describe(
             expect(runsOf(outcome.trace, workflowId), `${workflowId} ran`).toHaveLength(0);
           }
           expect(runsOf(outcome.trace, PROPOSAL_GATE_WORKFLOW_ID)).toHaveLength(0);
-          await recordRun(space, outcome.trace, 'j2b_forensics', 'benign_no_proposal');
+          const verdict = assertJourney(outcome.trace, {
+            reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID, CLOSE_GATE_WORKFLOW_ID],
+            skipped: DEFEND_ACTIONS.map(({ workflowId }) => workflowId),
+          });
+          expect(verdict.problems).toStrictEqual([]);
+          await recordRun(outcome.trace, verdict, 'benign_no_proposal');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -565,6 +561,7 @@ apiTest.describe(
             0
           );
           const proposals = await listProposals(space, outcome.seeded.investigationId);
+          expect(proposals.length).toBeGreaterThan(1);
           expect(proposals.every(isDecided)).toBe(true);
           expect(
             proposals.find(({ actionWorkflowId }) => actionWorkflowId === action.workflowId)
@@ -574,7 +571,12 @@ apiTest.describe(
           expect((investigation.metadata as Record<string, unknown> | undefined)?.status).toBe(
             'open'
           );
-          await recordRun(space, outcome.trace, 'j2b_forensics', 'dismissed_no_action');
+          const verdict = assertJourney(outcome.trace, {
+            reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID, CLOSE_GATE_WORKFLOW_ID],
+            skipped: [action.workflowId],
+          });
+          expect(verdict.problems).toStrictEqual([]);
+          await recordRun(outcome.trace, verdict, 'dismissed_no_action');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -607,7 +609,7 @@ apiTest.describe(
           });
           expect(verdict.problems).toStrictEqual([]);
           expect(await listProposals(space, outcome.seeded.investigationId)).toStrictEqual([]);
-          await recordRun(space, outcome.trace, 'j2b_forensics', 'invalid_failed_closed');
+          await recordRun(outcome.trace, verdict, 'invalid_failed_closed');
         } finally {
           await teardown(esClient, space, seeded);
         }

@@ -411,7 +411,7 @@ export const readExecutionWithOutput = async (
   executionId: string
 ): Promise<WorkflowExecutionDto | undefined> => {
   const response = await space.apiClient.get<WorkflowExecutionDto>(
-    spaceUrl(`api/workflows/executions/${executionId}?includeOutput=true`, space.spaceId),
+    spaceUrl(`api/workflows/executions/${executionId}?includeInput=true&includeOutput=true`, space.spaceId),
     { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
   );
   if (response.statusCode === 404 || response.statusCode >= 500) {

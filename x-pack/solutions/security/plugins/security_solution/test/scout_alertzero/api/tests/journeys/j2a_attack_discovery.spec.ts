@@ -90,6 +90,13 @@ const PROPOSAL_TIMEOUT_MS = 600_000;
 const STEP_READ_TIMEOUT_MS = 60_000;
 /** Every journal note cancels the summary run in progress, which then settles for 10 s again. */
 const SUMMARY_WAIT_TIMEOUT_MS = 120_000;
+/** The scripted `investigation_summary` reply of the journey harness. */
+const WRITTEN_SUMMARY = 'The review made a proposal.';
+/**
+ * The reviewed discovery's own summary. An Investigation without a proposal is not rewritten:
+ * the summary step skips it with `no_proposal`.
+ */
+const DISCOVERY_SUMMARY = 'Three alerts on one host in short succession.';
 
 interface JourneySpace extends SpaceArgs {
   esClient: EsClient;
@@ -461,8 +468,9 @@ apiTest.describe(
      * quiet for 10 s; it is not in the review's chain. Assert it reached, by listing its runs
      * started after the review opened the Investigation. A newer conversation event cancels the
      * run in progress, so the runs are read until all ended and one of them was not cancelled.
+     * `summary` is the text the Investigation must hold afterwards.
      */
-    const expectSummaryReached = async (outcome: JourneyOutcome) => {
+    const expectSummaryReached = async (outcome: JourneyOutcome, summary: string) => {
       let lastStatuses = '';
       const listed = await waitFor(
         `${SUMMARY_WORKFLOW_ID} to run after the review`,
@@ -503,7 +511,7 @@ apiTest.describe(
       );
       // A run whose model call failed still ends `completed`, so the written summary is read.
       const { metadata } = await readInvestigation(outcome.space, outcome.investigationId);
-      expect(metadata).toMatchObject({ summary: 'The review made a proposal.' });
+      expect(metadata).toMatchObject({ summary });
     };
 
     /** Writes the run record of a journey under the OS temp dir and returns its file. */
@@ -534,7 +542,7 @@ apiTest.describe(
             space,
             pickAnalysisAnswer('true_positive'),
             'approve',
-            expectSummaryReached
+            (current) => expectSummaryReached(current, WRITTEN_SUMMARY)
           );
           const verdict = expectCommonChain(outcome, { handoff: true });
           await expectHandoffState(outcome);
@@ -558,7 +566,7 @@ apiTest.describe(
             space,
             pickAnalysisAnswer('false_positive'),
             undefined,
-            expectSummaryReached
+            (current) => expectSummaryReached(current, DISCOVERY_SUMMARY)
           );
           const verdict = expectCommonChain(outcome, { handoff: false });
 
@@ -623,7 +631,7 @@ apiTest.describe(
             space,
             pickAnalysisAnswer('true_positive'),
             'dismiss',
-            expectSummaryReached
+            (current) => expectSummaryReached(current, WRITTEN_SUMMARY)
           );
           const verdict = expectCommonChain(outcome, { handoff: false });
           expect(outcome.handoffAction).toBeUndefined();
@@ -654,7 +662,7 @@ apiTest.describe(
             space,
             pickInvalidAnalysisAnswer,
             undefined,
-            expectSummaryReached,
+            (current) => expectSummaryReached(current, DISCOVERY_SUMMARY),
             [ANALYSIS_WORKFLOW_ID]
           );
           // Fail closed: the analysis run failed, and nothing behind it ran.

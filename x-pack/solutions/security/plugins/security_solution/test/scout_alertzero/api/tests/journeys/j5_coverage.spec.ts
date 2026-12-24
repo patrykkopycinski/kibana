@@ -16,6 +16,7 @@ import {
   decide,
   isChainSettled,
   poll,
+  PUBLIC_API_HEADERS,
   readChain,
   runsOf,
   scriptedReview,
@@ -59,6 +60,7 @@ import {
   seedCoverageGap,
   waitForSummaryRuns,
 } from '../../fixtures/journeys/j5';
+import { createSystemIndicesEsClient } from '../../../../scout/edr_response_actions/ui/fixtures/system_indices_es_client';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_DETECTION_RULE_COVERAGE_ID;
 // Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.
@@ -79,6 +81,9 @@ const SWEEP = [WORKER_ID, SWEEP_WORKFLOW_ID, ABORT_STALE_WORKFLOW_ID] as const;
 const TO_THE_GATE = [...SWEEP, REVIEW_WORKFLOW_ID, CREATE_PROPOSAL_WORKFLOW_ID] as const;
 const ACTIONS = [CREATE_RULE_ACTION_ID, ENABLE_RULE_ACTION_ID, INSTALL_RULE_ACTION_ID] as const;
 const DRAFTING = [RULE_CREATION_WORKFLOW_ID, RULE_PREVIEW_WORKFLOW_ID] as const;
+
+/** What the scripted model of the harness writes as an investigation summary. */
+const SCRIPTED_SUMMARY = 'The review made a proposal.';
 
 const TEST_TIMEOUT_MS = 600_000;
 /** From the worker's PATCH to the review parking on its gate, or ending without a proposal. */
@@ -145,6 +150,8 @@ apiTest.describe(
       space: SpaceArgs;
       /** The review's execution with its step outcomes, or undefined when no review ran. */
       review: WorkflowExecutionDto | undefined;
+      /** Tool names of the forced calls the scripted model answered. */
+      answeredToolCalls: string[];
     }
 
     interface Seeded {
@@ -258,6 +265,19 @@ apiTest.describe(
               );
               expect(pending, 'the review raised one proposal').toHaveLength(1);
               milestone('review_parked');
+              // Read before the decision: closing the Investigation overwrites the summary. A
+              // summary run ends `completed` when its model call failed, so the text is read.
+              await poll(
+                'the model-written summary on the Investigation',
+                async () => {
+                  const { body } = await apiClient.get<{ metadata?: { summary?: string } }>(
+                    `/s/${spaceId}/api/agent_builder/conversations/${pending[0].conversationId}`,
+                    { headers: { ...adminHeaders, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+                  );
+                  return body.metadata?.summary === SCRIPTED_SUMMARY ? true : undefined;
+                },
+                { timeoutMs: GATE_TIMEOUT_MS, onPoll: journey.onPoll }
+              );
               await decide({ ...space, proposalId: pending[0].id, action: decision });
               milestone('decided');
             }
@@ -303,7 +323,21 @@ apiTest.describe(
         const { trace, verdict } = outcome;
         expect(verdict.passed, verdict.problems.join('; ')).toBe(true);
         const [reviewRun] = runsOf(trace, REVIEW_WORKFLOW_ID);
+        if (decision === 'approve') {
+          // An action run carries no proposal id: the proposal names the run.
+          const [action] = trace.nodes.filter(({ workflowId }) =>
+            (ACTIONS as readonly string[]).includes(workflowId)
+          );
+          expect(await listSpaceProposals(space)).toStrictEqual([
+            expect.objectContaining({
+              decision: 'approved',
+              status: 'succeeded',
+              actionExecutionId: action?.executionId,
+            }),
+          ]);
+        }
         await check({
+          answeredToolCalls: journey.model().answeredToolCalls,
           trace,
           space,
           indicatorId,
@@ -420,8 +454,8 @@ apiTest.describe(
           skipped: [...ACTIONS, JOURNAL_NOTE_WORKFLOW_ID],
           check: async ({ space, indicatorId = '' }) => {
             expect(await listSpaceRules(space)).toHaveLength(0);
-            expect((await listSpaceProposals(space)).map(({ status }) => status)).toStrictEqual([
-              'dismissed',
+            expect(await listSpaceProposals(space)).toStrictEqual([
+              expect.objectContaining({ decision: 'dismissed', status: 'no_action' }),
             ]);
             expect(await readGapStatus(esClient, indicatorId)).toBe('processed');
           },
@@ -466,15 +500,17 @@ apiTest.describe(
 
     apiTest(
       'approving the install proposal installs and enables the prebuilt rule',
-      async ({ apiClient, apiServices, esClient, log }) => {
+      async ({ apiClient, apiServices, config, esClient, log }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const ruleId = `scout-journey-j5-prebuilt-${Date.now()}`;
+        // The asset lives in a restricted index that the `elastic` superuser cannot write.
+        const systemEsClient = await createSystemIndicesEsClient(esClient, config);
         try {
           await runJourneyCase({
             fixtures: { apiClient, apiServices, esClient, log },
             name: 'install-approve',
             seed: async (space) => {
-              await createPrebuiltRuleAsset(esClient, ruleId);
+              await createPrebuiltRuleAsset(systemEsClient, ruleId);
               return seedGap(esClient, space, {
                 ...NO_COVERAGE_VERDICT,
                 verdict: 'prebuilt_available',
@@ -499,7 +535,8 @@ apiTest.describe(
             },
           });
         } finally {
-          await deletePrebuiltRuleAsset(esClient, ruleId);
+          await deletePrebuiltRuleAsset(systemEsClient, ruleId);
+          await systemEsClient.close();
         }
       }
     );
@@ -517,10 +554,14 @@ apiTest.describe(
           reached: [...SWEEP, JOURNAL_NOTE_WORKFLOW_ID],
           failedClosed: [REVIEW_WORKFLOW_ID],
           skipped: [CREATE_PROPOSAL_WORKFLOW_ID, ...DRAFTING, ...ACTIONS],
-          check: async ({ review, space, indicatorId = '' }) => {
+          check: async ({ answeredToolCalls, review, space, indicatorId = '' }) => {
+            expect(answeredToolCalls, 'the invalid verdict was delivered').toContain(
+              'structured_answer'
+            );
             expect(review?.status, 'the review ended failed').toBe(ExecutionStatus.FAILED);
             const check = review?.stepExecutions.find(({ stepId }) => stepId === 'coverage_check');
             expect(check?.status, 'the coverage check failed').toBe(ExecutionStatus.FAILED);
+            log.info(`J5 invalid errors: ${JSON.stringify([review?.error, check?.error])}`);
             expect(await listSpaceProposals(space)).toHaveLength(0);
             expect(await listSpaceRules(space)).toHaveLength(0);
             expect(await readGapStatus(esClient, indicatorId)).toBe('pending');

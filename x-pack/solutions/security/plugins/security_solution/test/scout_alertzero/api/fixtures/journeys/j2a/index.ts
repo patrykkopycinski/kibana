@@ -250,7 +250,7 @@ export const describeFailedRuns = async (space: SpaceArgs, trace: ChainTrace): P
       const step = execution?.stepExecutions.find(({ status }) => status === 'failed');
       // A run failed by a failed child records the cause at the execution level; a failed
       // generation batch leaves its causes in the verdict step's output.
-      const batchErrors = step?.output?.batch_errors;
+      const batchErrors = asObject(step?.output)?.batch_errors;
       const reason =
         step?.error?.message ??
         execution?.error?.message ??
@@ -265,9 +265,10 @@ export const describeFailedRuns = async (space: SpaceArgs, trace: ChainTrace): P
   const generation = trace.nodes.find(({ workflowId }) => workflowId === GENERATION_WORKFLOW_ID);
   const generationRun =
     generation && (await readExecutionWithOutput(space, generation.executionId));
-  const batchErrors = generationRun?.stepExecutions.flatMap(({ output }) =>
-    Array.isArray(output?.batch_errors) ? [output.batch_errors] : []
-  );
+  const batchErrors = generationRun?.stepExecutions.flatMap(({ output }) => {
+    const errors = asObject(output)?.batch_errors;
+    return Array.isArray(errors) ? [errors] : [];
+  });
   const batches =
     batchErrors && batchErrors.length > 0
       ? `\n${GENERATION_WORKFLOW_ID} ${generation?.executionId} batch_errors: ${JSON.stringify(batchErrors).slice(0, 2000)}`

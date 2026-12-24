@@ -8,7 +8,7 @@
 import { randomUUID } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
 import path from 'path';
-import type { ChainTrace } from './chain';
+import type { ChainNode, ChainTrace } from './chain';
 import type { JourneyVerdict } from './verdict';
 
 export interface RunRecordInput {

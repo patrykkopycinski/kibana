@@ -133,7 +133,10 @@ apiTest.describe(
         `/s/${space.spaceId}${PROPOSALS_INTERNAL_URL}`,
         { headers: { ...space.headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
       );
-      if (listed.statusCode >= 500) {
+      if (
+        listed.statusCode === 500 &&
+        JSON.stringify(listed.body).includes('no_shard_available_action_exception')
+      ) {
         return undefined;
       }
       expect(listed.statusCode, 'List the proposals').toBe(200);

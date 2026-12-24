@@ -52,7 +52,7 @@ import {
   tuningCleanUpSteps,
   waitForAlertTag,
   type SeededRule,
-} from '../../fixtures';
+} from '../../../scout_alertzero/api/fixtures';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_DETECTION_RULE_TUNING_ID;
 // Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.

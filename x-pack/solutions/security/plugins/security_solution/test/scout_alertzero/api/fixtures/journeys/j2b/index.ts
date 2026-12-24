@@ -404,7 +404,7 @@ export const readStepRequestBody = (
   execution: WorkflowExecutionDto,
   stepId: string
 ): Record<string, unknown> | undefined =>
-  asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.input?.body);
+  asObject(asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.input)?.body);
 
 export const readExecutionWithOutput = async (
   space: SpaceArgs,

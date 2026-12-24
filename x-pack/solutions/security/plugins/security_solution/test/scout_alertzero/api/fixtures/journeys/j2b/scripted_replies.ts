@@ -124,7 +124,7 @@ const hasCatalogResult = (messages: Array<Record<string, unknown>> | undefined):
 export const pickCatalogToolCall: ToolCallPicker = (body) => {
   const tools = body.tools ?? [];
   const offered = tools.some(({ function: { name } }) => name === ACTIONS_LIST_TOOL_NAME);
-  const messages = body.messages as Array<Record<string, unknown>> | undefined;
+  const messages = body.messages as unknown as Array<Record<string, unknown>> | undefined;
   if (!offered || hasCatalogResult(messages)) {
     return undefined;
   }

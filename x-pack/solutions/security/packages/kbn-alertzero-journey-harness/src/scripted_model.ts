@@ -191,7 +191,11 @@ export const startScriptedModel = ({
               pickForcedToolArgs,
               pickToolCall
             );
-            if (typeof message === 'object' && message?.tool_calls !== undefined) {
+            if (
+              typeof message === 'object' &&
+              !Array.isArray(message) &&
+              message.tool_calls !== undefined
+            ) {
               toolCalls.push(...message.tool_calls.map(({ function: { name } }) => name));
             }
             return message;

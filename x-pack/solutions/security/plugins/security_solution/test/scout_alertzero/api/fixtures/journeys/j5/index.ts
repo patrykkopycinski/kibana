@@ -97,14 +97,32 @@ export const deletePrebuiltRuleAsset = async (esClient: EsClient, ruleId: string
   );
 };
 
-/** Every proposal of the space. */
-export const listSpaceProposals = async ({ apiClient, headers, spaceId }: SpaceArgs) => {
+/**
+ * Every proposal of the space, or undefined while the proposals index has no active shard yet: the
+ * route answers 500 until then. For polls only.
+ */
+export const readSpaceProposals = async ({ apiClient, headers, spaceId }: SpaceArgs) => {
   const response = await apiClient.get<ListProposalsResponse>(
     spaceUrl(PROPOSALS_INTERNAL_URL, spaceId),
     { headers: { ...headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
   );
+  if (
+    response.statusCode === 500 &&
+    JSON.stringify(response.body).includes('no_shard_available_action_exception')
+  ) {
+    return undefined;
+  }
   expectStatus('List the proposals of the space', response);
   return response.body.proposals;
+};
+
+/** Every proposal of the space. */
+export const listSpaceProposals = async (space: SpaceArgs) => {
+  const proposals = await readSpaceProposals(space);
+  if (!proposals) {
+    throw new Error('List the proposals of the space: no active shard');
+  }
+  return proposals;
 };
 
 export const readExecution = async ({

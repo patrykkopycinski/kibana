@@ -57,6 +57,7 @@ import {
   PREBUILT_RULE_VERSION,
   readExecution,
   readGapStatus,
+  readSpaceProposals,
   seedCoverageGap,
   waitForSummaryRuns,
 } from '../../fixtures/journeys/j5';
@@ -243,9 +244,11 @@ apiTest.describe(
               const pending = await poll(
                 `the proposal of the review`,
                 async () => {
-                  const found = (await listSpaceProposals(space)).filter(
-                    ({ status }) => status === 'pending'
-                  );
+                  const proposals = await readSpaceProposals(space);
+                  if (!proposals) {
+                    return undefined;
+                  }
+                  const found = proposals.filter(({ status }) => status === 'pending');
                   if (found.length > 0) {
                     return found;
                   }
@@ -561,7 +564,12 @@ apiTest.describe(
             expect(review?.status, 'the review ended failed').toBe(ExecutionStatus.FAILED);
             const check = review?.stepExecutions.find(({ stepId }) => stepId === 'coverage_check');
             expect(check?.status, 'the coverage check failed').toBe(ExecutionStatus.FAILED);
-            log.info(`J5 invalid errors: ${JSON.stringify([review?.error, check?.error])}`);
+            expect(check?.error?.message, 'why the coverage check failed').toContain(
+              'Tool call arguments for structured_answer'
+            );
+            expect(review?.error?.message, 'why the review failed').toContain(
+              'coverage_check produced no verdict'
+            );
             expect(await listSpaceProposals(space)).toHaveLength(0);
             expect(await listSpaceRules(space)).toHaveLength(0);
             expect(await readGapStatus(esClient, indicatorId)).toBe('pending');

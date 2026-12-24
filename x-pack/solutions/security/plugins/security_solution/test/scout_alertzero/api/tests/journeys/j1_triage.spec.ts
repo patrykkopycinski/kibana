@@ -244,6 +244,17 @@ const assertOpenTagged = (states: readonly AlertState[], tag: string): void => {
   }
 };
 
+/**
+ * Stops the model, then checks that every model call of the chain got a scripted answer. The
+ * unmatched count is read first: stopping clears the proxy's request list.
+ */
+const stopModel = (model: ScriptedModel): void => {
+  const unmatched = model.unmatchedRequestCount();
+  model.stop();
+  expect(model.unansweredToolCalls).toStrictEqual([]);
+  expect(unmatched).toBe(0);
+};
+
 apiTest.describe(
   'Journey J1 - Alert triage to close',
   { tag: [...getPlaywrightTagsFor('stateful', 'classic', 'local')] },
@@ -324,7 +335,7 @@ apiTest.describe(
             seeded.incidentId
           );
           milestones.chain_settled = new Date().toISOString();
-          model.stop();
+          stopModel(model);
           expect(approved).toBeDefined();
 
           const journey = assertJourney(finalTrace, {
@@ -417,7 +428,7 @@ apiTest.describe(
             undefined,
             seeded.incidentId
           );
-          model.stop();
+          stopModel(model);
           const journey = assertJourney(trace, {
             reached: [J1_WORKFLOWS.triage, J1_WORKFLOWS.batch, J1_WORKFLOWS.analysis],
             skipped: [J1_WORKFLOWS.review, J1_WORKFLOWS.proposal, J1_WORKFLOWS.closeFp],
@@ -474,7 +485,7 @@ apiTest.describe(
             },
             seeded.incidentId
           );
-          model.stop();
+          stopModel(model);
           expect(dismissed).toBe(true);
 
           const journey = assertJourney(finalTrace, {
@@ -542,10 +553,9 @@ apiTest.describe(
             undefined,
             seeded.incidentId
           );
-          model.stop();
+          stopModel(model);
           // Any failed prompt ends in the same tags, so prove the invalid reply was delivered.
           expect(model.answeredToolCalls).toContain(STRUCTURED_OUTPUT_TOOL);
-          expect(model.unansweredToolCalls).toStrictEqual([]);
           const journey = assertJourney(trace, {
             reached: [J1_WORKFLOWS.triage, J1_WORKFLOWS.batch, J1_WORKFLOWS.analysis],
             skipped: [J1_WORKFLOWS.review, J1_WORKFLOWS.proposal, J1_WORKFLOWS.closeFp],

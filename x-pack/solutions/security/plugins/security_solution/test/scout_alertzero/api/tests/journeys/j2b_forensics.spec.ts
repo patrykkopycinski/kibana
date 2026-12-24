@@ -345,7 +345,7 @@ apiTest.describe(
                   { kind: 'defend', action } satisfies AnalysisOutcome,
                   handoff.endpoints
                 ),
-              // The seeded host has no live agent, so the approved action fails by design.
+              // The seeded host has no enrolled agent, so the approved action fails by design.
               expectedFailed: [action.workflowId],
               drive: async ({ seeded: handoff }) => {
                 seeded = handoff;
@@ -356,7 +356,7 @@ apiTest.describe(
                   ({ actionWorkflowId }) => actionWorkflowId === action.workflowId
                 );
                 await decide({ ...space, proposalId: proposal.id, action: 'approve' });
-                // The seeded host runs no live Defend agent, so the route answers the action as
+                // The seeded host has no enrolled Defend agent, so the route answers the action as
                 // failed and the gate re-offers it as a new pending proposal: that clone is
                 // dismissed here, which is what lets the close gate ask.
                 const failed = await waitFor(
@@ -426,7 +426,7 @@ apiTest.describe(
           CLOSE_ACTION_WORKFLOW_ID,
           CLOSE_ATTACK_WORKFLOW_ID,
         ],
-        // The action fails: the route has no live agent to answer it.
+        // The action fails: the seeded host has no enrolled agent to answer it.
         failedClosed: [action.workflowId],
       });
       expect(verdict.problems).toStrictEqual([]);
@@ -458,9 +458,12 @@ apiTest.describe(
         `${DEFEND_ENDPOINT_PATH}${action.id}`
       );
 
-      // (c) The route's no-live-agent answer: the action did not complete, and the proposal
-      // records that as its settled outcome rather than a crash.
+      // (c) The seeded host has no enrolled Elastic Defend agent, so the route refuses it: the
+      // action did not complete, and the proposal records that as its settled outcome.
       expect(actionRun.status).toBe('failed');
+      expect(JSON.stringify(dispatched?.error ?? {})).toContain(
+        'does not have Elastic Defend integration installed'
+      );
       const proposals = await listProposals(space, seeded.investigationId);
       expect(
         proposals

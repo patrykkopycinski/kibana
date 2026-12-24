@@ -91,10 +91,11 @@ export const pickInvalidAnalysisAnswer: StructuredAnswerPicker = (schemaProperti
 /**
  * Generation's reply: two insights over three anonymized alerts. The second cites two of the
  * first's three alerts, so the runner groups them as one attack (two shared alerts is its
- * minimum, and two of two is above its overlap ratio): the first gets a review, the second
- * an attach to the first's Investigation.
+ * minimum, and two of two is above its overlap ratio): one gets a review, the other an attach
+ * to that Investigation. Which one is reviewed differs per run: the runner takes the earliest
+ * attack of the group and breaks a tie by attack id, a hash that changes with the run.
  */
-const GENERATION_INSIGHTS = {
+export const GENERATION_INSIGHTS = {
   insights: [
     {
       alertIds: ['A1', 'A2', 'A3'],

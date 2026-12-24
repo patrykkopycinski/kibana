@@ -76,6 +76,7 @@ import {
   pickAnalysisAnswer,
   pickGenerationReply,
   pickInvalidAnalysisAnswer,
+  GENERATION_INSIGHTS,
 } from '../../fixtures/journeys/j2a/scripted_replies';
 
 /** Set per case: every journal note is a child run, so one review takes several minutes. */
@@ -92,11 +93,6 @@ const STEP_READ_TIMEOUT_MS = 60_000;
 const SUMMARY_WAIT_TIMEOUT_MS = 120_000;
 /** The scripted `investigation_summary` reply of the journey harness. */
 const WRITTEN_SUMMARY = 'The review made a proposal.';
-/**
- * The reviewed discovery's own summary. An Investigation without a proposal is not rewritten:
- * the summary step skips it with `no_proposal`.
- */
-const DISCOVERY_SUMMARY = 'Three alerts on one host in short succession.';
 
 interface JourneySpace extends SpaceArgs {
   esClient: EsClient;
@@ -470,7 +466,7 @@ apiTest.describe(
      * run in progress, so the runs are read until all ended and one of them was not cancelled.
      * `summary` is the text the Investigation must hold afterwards.
      */
-    const expectSummaryReached = async (outcome: JourneyOutcome, summary: string) => {
+    const expectSummaryReached = async (outcome: JourneyOutcome, written?: string) => {
       let lastStatuses = '';
       const listed = await waitFor(
         `${SUMMARY_WORKFLOW_ID} to run after the review`,
@@ -510,8 +506,16 @@ apiTest.describe(
         notCancelled.map(() => 'completed')
       );
       // A run whose model call failed still ends `completed`, so the written summary is read.
-      const { metadata } = await readInvestigation(outcome.space, outcome.investigationId);
-      expect(metadata).toMatchObject({ summary });
+      const { title, metadata } = await readInvestigation(outcome.space, outcome.investigationId);
+      if (written !== undefined) {
+        expect(metadata).toMatchObject({ summary: written });
+        return;
+      }
+      // An Investigation without a proposal is not rewritten (the summary step skips it with
+      // `no_proposal`), so it keeps the summary of the discovery under review, named by its title.
+      const reviewed = GENERATION_INSIGHTS.insights.find((insight) => insight.title === title);
+      expect(reviewed, `a scripted discovery is titled ${String(title)}`).toBeDefined();
+      expect(metadata).toMatchObject({ summary: reviewed?.summaryMarkdown });
     };
 
     /** Writes the run record of a journey under the OS temp dir and returns its file. */
@@ -566,7 +570,7 @@ apiTest.describe(
             space,
             pickAnalysisAnswer('false_positive'),
             undefined,
-            (current) => expectSummaryReached(current, DISCOVERY_SUMMARY)
+            (current) => expectSummaryReached(current)
           );
           const verdict = expectCommonChain(outcome, { handoff: false });
 
@@ -662,7 +666,7 @@ apiTest.describe(
             space,
             pickInvalidAnalysisAnswer,
             undefined,
-            (current) => expectSummaryReached(current, DISCOVERY_SUMMARY),
+            (current) => expectSummaryReached(current),
             [ANALYSIS_WORKFLOW_ID]
           );
           // Fail closed: the analysis run failed, and nothing behind it ran.

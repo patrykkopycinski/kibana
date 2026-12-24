@@ -124,14 +124,26 @@ apiTest.describe(
       return response.body.output ?? response.body.context?.output ?? {};
     };
 
-    const listProposals = async (space: SpaceArgs): Promise<ListProposalsResponse['proposals']> => {
+    /** Returns undefined on a server error: the first Proposal creates the index, and the list
+     * route answers 500 until its shard is active. */
+    const readProposals = async (
+      space: SpaceArgs
+    ): Promise<ListProposalsResponse['proposals'] | undefined> => {
       const listed = await space.apiClient.get<ListProposalsResponse>(
         `/s/${space.spaceId}${PROPOSALS_INTERNAL_URL}`,
         { headers: { ...space.headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
       );
+      if (listed.statusCode >= 500) {
+        return undefined;
+      }
       expect(listed.statusCode, 'List the proposals').toBe(200);
       return listed.body.proposals;
     };
+
+    const listProposals = async (space: SpaceArgs): Promise<ListProposalsResponse['proposals']> =>
+      poll('the proposals to be listed', () => readProposals(space), {
+        timeoutMs: CHAIN_TIMEOUT_MS,
+      });
 
     const runJourneyCase = async (
       apiClient: SpaceArgs['apiClient'],
@@ -225,10 +237,10 @@ apiTest.describe(
               const pending = await poll(
                 'the sweep to raise a pending proposal',
                 async () => {
-                  const found = (await listProposals(space)).filter(
+                  const found = (await readProposals(space))?.filter(
                     ({ status }) => status === 'pending'
                   );
-                  return found.length > 0 ? found : undefined;
+                  return found?.length ? found : undefined;
                 },
                 { timeoutMs: CHAIN_TIMEOUT_MS }
               );

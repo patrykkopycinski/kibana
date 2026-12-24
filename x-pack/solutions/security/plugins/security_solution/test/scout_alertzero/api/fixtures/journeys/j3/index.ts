@@ -8,13 +8,29 @@
 import type { LlmProxy } from '@kbn/ftr-llm-proxy';
 import type { ToolingLog } from '@kbn/tooling-log';
 import type { EsClient } from '@kbn/scout-security';
-import { startScriptedModel, type ScriptedModel } from '@kbn/alertzero-journey-harness';
+import {
+  expectStatus,
+  poll,
+  startScriptedModel,
+  PUBLIC_API_HEADERS,
+  type ScriptedModel,
+  type SpaceArgs,
+} from '@kbn/alertzero-journey-harness';
 
 const REPORTS_INDEX = '.kibana-threat-reports';
 
 /** Documentation-range address the malicious report names. */
 export const HUNT_IOC_IP = '203.0.113.77';
 const BENIGN_IP = '198.51.100.20';
+
+/** What the scripted model writes as the Investigation summary. */
+export const WRITTEN_SUMMARY = 'The hunt found the reported command and control address.';
+/** Forced tool of the `alertzero.investigation.summarize` step. */
+export const SUMMARY_TOOL = 'investigation_summary';
+/** Recorded in `answeredSchemas` when the behavior extraction got the schema-violating reply. */
+export const INVALID_EXTRACTION = 'invalid candidates';
+const SUMMARY_WORKFLOW_ID = 'system-alertzero-investigation-summary';
+const SUMMARY_WAIT_TIMEOUT_MS = 180_000;
 
 export interface HuntSeed {
   reportId: string;
@@ -127,14 +143,18 @@ export const startHuntModel = ({
     if (!key) {
       return undefined;
     }
-    answeredSchemas.push(key);
-    return { [key]: key === 'candidates' && invalidExtraction ? 'not a list' : [] };
+    const value = key === 'candidates' && invalidExtraction ? 'not a list' : [];
+    answeredSchemas.push(typeof value === 'string' ? INVALID_EXTRACTION : key);
+    return { [key]: value };
   };
   const model = startScriptedModel({
     proxy,
     log,
     pickStructuredAnswer: answer,
     pickForcedToolArgs: (toolName, body) => {
+      if (toolName === SUMMARY_TOOL) {
+        return { summary: WRITTEN_SUMMARY };
+      }
       const parameters = body.tools?.find(({ function: fn }) => fn.name === toolName)?.function
         .parameters as { properties?: Record<string, unknown> } | undefined;
       return answer(Object.keys(parameters?.properties ?? {}));
@@ -142,3 +162,47 @@ export const startHuntModel = ({
   });
   return { ...model, answeredSchemas };
 };
+
+interface Investigation {
+  metadata?: Record<string, unknown>;
+  attachments?: Array<{ type: string }>;
+}
+
+export const readInvestigation = async (
+  space: SpaceArgs,
+  conversationId: string
+): Promise<Investigation> => {
+  const response = await space.apiClient.get<Investigation>(
+    `/s/${space.spaceId}/api/agent_builder/conversations/${conversationId}`,
+    { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+  );
+  expectStatus(`Read Investigation ${conversationId}`, response);
+  return response.body;
+};
+
+/**
+ * `investigation_summary` starts from `ai.conversation.updated`, outside the journey's chain, and
+ * calls the model. Waits until all its runs in the space have ended and one was not cancelled by
+ * a newer event, and returns the statuses of those.
+ */
+export const waitForSummaryRuns = async (space: SpaceArgs): Promise<string[]> =>
+  poll(
+    `the runs of ${SUMMARY_WORKFLOW_ID} to end`,
+    async () => {
+      const response = await space.apiClient.get<{ results?: Array<{ status: string }> }>(
+        `/s/${space.spaceId}/api/workflows/workflow/${SUMMARY_WORKFLOW_ID}/executions`,
+        { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+      );
+      if (response.statusCode === 404 || response.statusCode >= 500) {
+        return undefined;
+      }
+      expectStatus(`List the runs of ${SUMMARY_WORKFLOW_ID}`, response);
+      const statuses = (response.body.results ?? []).map(({ status }) => status);
+      const ended = statuses.every((status) =>
+        ['completed', 'failed', 'cancelled', 'timed_out', 'skipped'].includes(status)
+      );
+      const kept = statuses.filter((status) => status !== 'cancelled');
+      return ended && kept.length > 0 ? kept : undefined;
+    },
+    { timeoutMs: SUMMARY_WAIT_TIMEOUT_MS }
+  );

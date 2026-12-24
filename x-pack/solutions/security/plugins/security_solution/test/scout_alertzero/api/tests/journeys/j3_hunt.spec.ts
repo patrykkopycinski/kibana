@@ -45,6 +45,11 @@ import {
 import {
   cleanUpHunt,
   huntSeedNames,
+  readInvestigation,
+  waitForSummaryRuns,
+  INVALID_EXTRACTION,
+  SUMMARY_TOOL,
+  WRITTEN_SUMMARY,
   readReportEvidence,
   seedHunt,
   startHuntModel,
@@ -62,8 +67,8 @@ const ACTION_PREFIX = 'system-alertzero-action-';
 const SWEEP = [WORKER_ID, FIND_INVESTIGATION_ID, HUNT_ID, PACKAGE_ID, JOURNAL_NOTE_ID];
 const PROPOSED = [...SWEEP, GATE_ID, CREATE_PROPOSAL_ID];
 
-const TEST_TIMEOUT_MS = 300_000;
-const CHAIN_TIMEOUT_MS = 180_000;
+const TEST_TIMEOUT_MS = 600_000;
+const CHAIN_TIMEOUT_MS = 240_000;
 const RUN_RECORD_DIR =
   process.env.AZ_JOURNEY_RUN_RECORD_DIR ?? path.join(os.tmpdir(), 'az-journey-j3');
 
@@ -74,6 +79,9 @@ interface CaseResult {
   packaging: Record<string, unknown>;
   proposals: ListProposalsResponse['proposals'];
   answeredSchemas: string[];
+  answeredToolCalls: string[];
+  investigationId: string;
+  investigation: Awaited<ReturnType<typeof readInvestigation>>;
   evidence: { last_hunted_at?: string } | undefined;
 }
 
@@ -222,6 +230,17 @@ apiTest.describe(
               );
               expect(pending).toHaveLength(1);
               milestone('proposal_pending');
+              // Read the summary before the decision: closing the Investigation overwrites it.
+              // A summary run ends `completed` when its model call failed, so the text is read.
+              await poll(
+                'the model-written summary on the Investigation',
+                async () => {
+                  const { metadata } = await readInvestigation(space, pending[0].conversationId);
+                  return metadata?.summary === WRITTEN_SUMMARY ? true : undefined;
+                },
+                { timeoutMs: CHAIN_TIMEOUT_MS }
+              );
+              milestone('summarized');
               await decide({ ...space, proposalId: pending[0].id, action: decision });
               milestone('decided');
             }
@@ -236,8 +255,15 @@ apiTest.describe(
               { timeoutMs: CHAIN_TIMEOUT_MS }
             );
             milestone('chain_settled');
+            const summaryStatuses = await waitForSummaryRuns(space);
+            expect(summaryStatuses).toStrictEqual(summaryStatuses.map(() => 'completed'));
+            const investigationId = String(
+              (await readOutput(space, trace, FIND_INVESTIGATION_ID)).investigationConversationId
+            );
             return {
               trace,
+              investigationId,
+              investigation: await readInvestigation(space, investigationId),
               hunt: await readOutput(space, trace, HUNT_ID),
               packaging: await readOutput(space, trace, PACKAGE_ID),
               proposals: await listProposals(space),
@@ -267,14 +293,23 @@ apiTest.describe(
           milestones,
           quality: {
             statuses,
-            failClosed: invalidExtraction ? 'failed_closed' : undefined,
+            failClosed: outcome.trace.nodes.some(({ status }) => status === 'failed')
+              ? 'failed_closed'
+              : outcome.hunt.status === 'success'
+                ? undefined
+                : `hunt_status: ${String(outcome.hunt.status)}`,
           },
         });
 
         expect(scripted.unansweredToolCalls).toStrictEqual([]);
         expect(scripted.unmatchedRequestCount()).toBe(0);
         expect(verdict.passed, verdict.problems.join('; ')).toBe(true);
-        return { ...outcome, verdict, answeredSchemas: scripted.answeredSchemas };
+        return {
+          ...outcome,
+          verdict,
+          answeredSchemas: scripted.answeredSchemas,
+          answeredToolCalls: scripted.answeredToolCalls,
+        };
       } finally {
         model?.stop();
         await runCleanupSteps([
@@ -297,7 +332,22 @@ apiTest.describe(
         });
         expect(result.hunt).toMatchObject({ status: 'success', hit: true });
         expect(result.answeredSchemas).toContain('candidates');
+        // The seeded host has no Defend agent, so the one Proposal is a recommendation with no
+        // action: approving it records the decision and runs nothing.
         expect(result.proposals).toHaveLength(1);
+        expect(result.proposals[0]).toMatchObject({
+          conversationId: result.investigationId,
+          decision: 'approved',
+          status: 'no_action',
+        });
+        expect(result.proposals[0].actionWorkflowId).toBeUndefined();
+        expect(
+          result.trace.nodes.filter(({ workflowId }) => workflowId.startsWith(ACTION_PREFIX))
+        ).toStrictEqual([]);
+        expect(result.investigation.attachments?.map(({ type }) => type)).toStrictEqual(
+          expect.arrayContaining(['security.threat', 'security.significant_security_event'])
+        );
+        expect(result.answeredToolCalls).toContain(SUMMARY_TOOL);
         expect(result.evidence?.last_hunted_at).toBeDefined();
       }
     );
@@ -315,6 +365,7 @@ apiTest.describe(
         });
         expect(result.hunt).toMatchObject({ status: 'success', hit: false });
         expect(result.proposals).toStrictEqual([]);
+        expect(result.answeredToolCalls).not.toContain(SUMMARY_TOOL);
         expect(result.evidence?.last_hunted_at).toBeDefined();
       }
     );
@@ -330,7 +381,9 @@ apiTest.describe(
           decision: 'dismiss',
           reached: PROPOSED,
         });
-        expect(result.proposals.map(({ status }) => status)).toStrictEqual(['dismissed']);
+        expect(
+          result.proposals.map(({ status, decision }) => ({ status, decision }))
+        ).toStrictEqual([{ status: 'no_action', decision: 'dismissed' }]);
         expect(
           result.trace.nodes.filter(({ workflowId }) => workflowId.startsWith(ACTION_PREFIX))
         ).toStrictEqual([]);
@@ -349,7 +402,8 @@ apiTest.describe(
           reached: SWEEP,
           skipped: [GATE_ID, CREATE_PROPOSAL_ID],
         });
-        expect(result.answeredSchemas).toContain('candidates');
+        expect(result.answeredSchemas).toContain(INVALID_EXTRACTION);
+        expect(result.answeredToolCalls.length).toBeGreaterThan(0);
         expect(result.hunt).toMatchObject({ status: 'partial', hit: false });
         expect(result.proposals).toStrictEqual([]);
         expect(result.evidence?.last_hunted_at).toBeUndefined();

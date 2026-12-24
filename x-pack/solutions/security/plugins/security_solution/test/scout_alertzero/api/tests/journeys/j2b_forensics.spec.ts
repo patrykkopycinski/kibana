@@ -412,7 +412,6 @@ apiTest.describe(
           CLOSE_GATE_WORKFLOW_ID,
           CREATE_PROPOSAL_WORKFLOW_ID,
           JOURNAL_NOTE_WORKFLOW_ID,
-          action.workflowId,
           CLOSE_ACTION_WORKFLOW_ID,
           CLOSE_ATTACK_WORKFLOW_ID,
         ],

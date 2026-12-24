@@ -177,7 +177,11 @@ apiTest.describe(
       let model: ReturnType<typeof startHuntModel> | undefined;
       try {
         await apiServices.spaces.create({ id: spaceId, name: spaceId });
-        const scripted = startHuntModel({ proxy, log, invalidExtraction });
+        const scripted = startHuntModel({
+          proxy,
+          log,
+          invalidExtraction: invalidExtraction ? seed : undefined,
+        });
         model = scripted;
 
         const outcome = await withWorker(

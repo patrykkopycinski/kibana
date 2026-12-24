@@ -31,18 +31,25 @@ export const SUMMARY_TOOL = 'investigation_summary';
 export const INVALID_EXTRACTION = 'invalid candidates';
 const SUMMARY_WORKFLOW_ID = 'system-alertzero-investigation-summary';
 const SUMMARY_WAIT_TIMEOUT_MS = 180_000;
+/** The first write to a fresh stack can outlast the client's default request timeout. */
+const SEED_REQUEST = { requestTimeout: 120_000 };
 
 export interface HuntSeed {
   reportId: string;
+  dataset: string;
   dataStream: string;
   hostName: string;
 }
 
-export const huntSeedNames = (suffix: string): HuntSeed => ({
-  reportId: `scout-j3-${suffix}`,
-  dataStream: `logs-scout_j3.n${suffix.replace(/\W/g, '')}-default`,
-  hostName: `scout-j3-host-${suffix}`,
-});
+export const huntSeedNames = (suffix: string): HuntSeed => {
+  const dataset = `scout_j3.n${suffix.replace(/\W/g, '')}`;
+  return {
+    reportId: `scout-j3-${suffix}`,
+    dataset,
+    dataStream: `logs-${dataset}-default`,
+    hostName: `scout-j3-host-${suffix}`,
+  };
+};
 
 /** Seeds one space-scoped report and one telemetry event that does or does not match its IOC. */
 export const seedHunt = async ({
@@ -57,36 +64,42 @@ export const seedHunt = async ({
   malicious: boolean;
 }): Promise<void> => {
   const now = new Date().toISOString();
-  await esClient.index({
-    index: dataStream,
-    op_type: 'create',
-    refresh: true,
-    document: {
-      '@timestamp': now,
-      message: 'outbound connection',
-      host: { name: hostName },
-      source: { ip: '10.0.0.5' },
-      destination: { ip: malicious ? HUNT_IOC_IP : BENIGN_IP },
-    },
-  });
-  await esClient.index({
-    index: REPORTS_INDEX,
-    id: reportId,
-    refresh: true,
-    document: {
-      '@timestamp': now,
-      space_id: spaceId,
-      source: { name: reportId },
-      content: {
-        title: `Scout command and control campaign ${reportId}`,
-        body_text: `Hosts infected by this implant beacon to the command and control server ${HUNT_IOC_IP}.`,
-        published_at: now,
+  await esClient.index(
+    {
+      index: dataStream,
+      op_type: 'create',
+      refresh: true,
+      document: {
+        '@timestamp': now,
+        message: 'outbound connection',
+        host: { name: hostName },
+        source: { ip: '10.0.0.5' },
+        destination: { ip: malicious ? HUNT_IOC_IP : BENIGN_IP },
       },
-      severity: { level: 'high' },
-      lineage: { extraction_method: 'scout_seed' },
-      extracted: { relevance: 0.9, iocs: [{ type: 'ip', value: HUNT_IOC_IP }] },
     },
-  });
+    SEED_REQUEST
+  );
+  await esClient.index(
+    {
+      index: REPORTS_INDEX,
+      id: reportId,
+      refresh: true,
+      document: {
+        '@timestamp': now,
+        space_id: spaceId,
+        source: { name: reportId },
+        content: {
+          title: `Scout command and control campaign ${reportId}`,
+          body_text: `Hosts infected by this implant beacon to the command and control server ${HUNT_IOC_IP}.`,
+          published_at: now,
+        },
+        severity: { level: 'high' },
+        lineage: { extraction_method: 'scout_seed' },
+        extracted: { relevance: 0.9, iocs: [{ type: 'ip', value: HUNT_IOC_IP }] },
+      },
+    },
+    SEED_REQUEST
+  );
 };
 
 /** The space's evidence element on the seeded report, if a hunt recorded one. */
@@ -123,17 +136,18 @@ export const cleanUpHunt = async ({
 
 /**
  * Answers every structured model call a hunt makes (dataset match, behavior extraction,
- * recommendations) by the properties of its forced tool. `invalidExtraction` returns a
- * behavior extraction that violates the schema.
+ * recommendations) by the properties of its forced tool. With `invalidExtraction`, the dataset
+ * match picks that dataset, so the hunt extracts behaviors even without an indicator hit, and
+ * the extraction violates the schema.
  */
 export const startHuntModel = ({
   proxy,
   log,
-  invalidExtraction = false,
+  invalidExtraction,
 }: {
   proxy: LlmProxy;
   log: ToolingLog;
-  invalidExtraction?: boolean;
+  invalidExtraction?: { dataset: string };
 }): ScriptedModel & { answeredSchemas: string[] } => {
   const answeredSchemas: string[] = [];
   const answer = (properties: readonly string[]): Record<string, unknown> | undefined => {
@@ -143,9 +157,17 @@ export const startHuntModel = ({
     if (!key) {
       return undefined;
     }
-    const value = key === 'candidates' && invalidExtraction ? 'not a list' : [];
-    answeredSchemas.push(typeof value === 'string' ? INVALID_EXTRACTION : key);
-    return { [key]: value };
+    if (key === 'candidates' && invalidExtraction) {
+      answeredSchemas.push(INVALID_EXTRACTION);
+      return { candidates: 'not a list' };
+    }
+    answeredSchemas.push(key);
+    return {
+      [key]:
+        key === 'datasets' && invalidExtraction
+          ? [{ dataset: invalidExtraction.dataset, confidence: 1 }]
+          : [],
+    };
   };
   const model = startScriptedModel({
     proxy,

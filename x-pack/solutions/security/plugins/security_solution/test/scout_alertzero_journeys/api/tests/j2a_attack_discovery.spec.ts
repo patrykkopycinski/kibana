@@ -42,7 +42,7 @@ import {
   runCleanupSteps,
   spaceUrl,
   withHuntHeaders,
-} from '../../fixtures';
+} from '../../../scout_alertzero/api/fixtures';
 import {
   ANALYSIS_WORKFLOW_ID,
   ATTACH_WORKFLOW_ID,
@@ -71,13 +71,13 @@ import {
   singleRun,
   waitFor,
   waitForInvestigationId,
-} from '../../fixtures/journeys/j2a';
+} from '../../../scout_alertzero/api/fixtures/journeys/j2a';
 import {
   pickAnalysisAnswer,
   pickGenerationReply,
   pickInvalidAnalysisAnswer,
   GENERATION_INSIGHTS,
-} from '../../fixtures/journeys/j2a/scripted_replies';
+} from '../../../scout_alertzero/api/fixtures/journeys/j2a/scripted_replies';
 
 /** Set per case: every journal note is a child run, so one review takes several minutes. */
 const TEST_TIMEOUT_MS = 1_200_000;

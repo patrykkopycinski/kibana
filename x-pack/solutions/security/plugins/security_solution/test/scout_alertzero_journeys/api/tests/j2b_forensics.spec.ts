@@ -33,7 +33,7 @@ import {
   getPlaywrightTagsFor,
   runCleanupSteps,
   withHuntHeaders,
-} from '../../fixtures';
+} from '../../../scout_alertzero/api/fixtures';
 import {
   WORKER_ID,
   listProposals,
@@ -49,7 +49,7 @@ import {
   waitForSummaryRuns,
   type ListedProposal,
   type SeededHandoff,
-} from '../../fixtures/journeys/j2b';
+} from '../../../scout_alertzero/api/fixtures/journeys/j2b';
 import {
   ACTIONS_LIST_TOOL_NAME,
   CLOSE_ACTION_WORKFLOW_ID,
@@ -62,12 +62,12 @@ import {
   PROPOSAL_GATE_WORKFLOW_ID,
   RUN_ANALYSIS_WORKFLOW_ID,
   type DefendAction,
-} from '../../fixtures/journeys/j2b/constants';
+} from '../../../scout_alertzero/api/fixtures/journeys/j2b/constants';
 import {
   pickAnalysisAnswer,
   pickCatalogToolCall,
   type AnalysisOutcome,
-} from '../../fixtures/journeys/j2b/scripted_replies';
+} from '../../../scout_alertzero/api/fixtures/journeys/j2b/scripted_replies';
 
 const TEST_TIMEOUT_MS = 600_000;
 const STEP_READ_TIMEOUT_MS = 180_000;

@@ -57,6 +57,8 @@ export interface FpTpSeededFixture {
   readonly cleanup: () => Promise<void>;
   /** The documents as indexed, with timestamps shifted to the seed time. */
   readonly seededWorld: FpTpWorld;
+  /** Entity Store document `_id` of each seeded entity the store returned, keyed by `entity.id`. */
+  readonly entityDocumentIds: Readonly<Record<string, string>>;
 }
 
 export interface FpTpLiveSeedSummary {
@@ -436,6 +438,38 @@ export const cleanupManualSeedLive = async (
   await deleteDocumentsById(esClient, events);
 };
 
+/**
+ * The Entity Store assigns each entity document its own `_id`, which a workflow may
+ * cite in place of `entity.id`; graders need both. Read back by `entity.id` because the
+ * CRUD API's response does not carry it.
+ */
+const readEntityDocumentIds = async (
+  esClient: EsClient,
+  entityIds: readonly string[],
+  readAlias: string = FP_TP_ENTITY_READ_ALIAS
+): Promise<Record<string, string>> => {
+  if (entityIds.length === 0) {
+    return {};
+  }
+  const response = await esClient.search<{ entity?: { id?: string } }>({
+    index: readAlias,
+    ignore_unavailable: true,
+    size: entityIds.length,
+    _source: ['entity.id'],
+    query: { terms: { 'entity.id': [...entityIds] } },
+  });
+  // Only this seed's ids, so a stray hit never widens what a grader accepts.
+  const seeded = new Set(entityIds);
+  const documentIds: Record<string, string> = {};
+  for (const hit of response.hits.hits) {
+    const entityId = hit._source?.entity?.id;
+    if (entityId !== undefined && seeded.has(entityId) && hit._id !== undefined) {
+      documentIds[entityId] = hit._id;
+    }
+  }
+  return documentIds;
+};
+
 const ENTITIES_ON_HOSTS_PAGE_SIZE = 100;
 
 /** Also removes entities the Entity Store built from the seeded events itself. */
@@ -530,12 +564,16 @@ export const seedFixture = async ({
       await createEntity(kbnRequest, entity);
       await writeIdentityFields(esClient, entity);
     }
+    // After every write so the read sees exactly the entities this seed created.
+    const entityDocumentIds = await readEntityDocumentIds(
+      esClient,
+      plan.entities.map(({ entityId }) => entityId)
+    );
+    return { cleanup, seededWorld: plan.world, entityDocumentIds };
   } catch (error) {
     await cleanup().catch(() => onCleanupFailure?.(cleanup));
     throw error;
   }
-
-  return { cleanup, seededWorld: plan.world };
 };
 
 /**

@@ -7,7 +7,7 @@
 
 import type { StructuredAnswerPicker, ToolCallPicker } from '@kbn/alertzero-journey-harness';
 import type { LLMMessage } from '@kbn/ftr-llm-proxy';
-import { ACTIONS_LIST_TOOL_ID, type DefendAction } from './constants';
+import { ACTIONS_LIST_TOOL_ID, DEFEND_ISOLATE_WORKFLOW_ID, type DefendAction } from './constants';
 
 /** The top-level properties of the forensic agent's `structured_answer` schema. */
 export const ANALYSIS_SCHEMA_PROPERTIES = [
@@ -69,15 +69,16 @@ const buildAnalysisReply = (outcome: AnalysisOutcome, endpoints: SeededEndpoints
     return { ...base, verdict: 'not_an_incident', propose: false, recommendedActions: [] };
   }
   if (outcome.kind === 'invalid') {
-    // A workflow id no catalog lists: the analysis must fail closed, not propose it.
+    // A catalog action without the `endpoint_ids` its input schema requires: no Proposal may be
+    // created for it.
     return {
       ...base,
       verdict: 'confirmed_incident',
       propose: true,
       recommendedActions: [
         {
-          actionWorkflowId: 'system-alertzero-action-not-in-the-catalog',
-          actionInput: { endpoint_ids: [endpoints.investigated] },
+          actionWorkflowId: DEFEND_ISOLATE_WORKFLOW_ID,
+          actionInput: {},
           title: 'Containment',
           comment: 'Scripted.',
           confidence: 'high',

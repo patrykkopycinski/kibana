@@ -295,7 +295,17 @@ apiTest.describe(
     ): Promise<ListedProposal> =>
       waitFor(
         what,
-        async () => pendingOf(await listProposals(space, investigationId)).find(predicate),
+        async () => {
+          try {
+            return pendingOf(await listProposals(space, investigationId)).find(predicate);
+          } catch (error) {
+            // The first read can land while the proposals index is still allocating its shard.
+            if (String(error).includes('no_shard_available_action_exception')) {
+              return undefined;
+            }
+            throw error;
+          }
+        },
         { timeoutMs: STEP_READ_TIMEOUT_MS }
       );
 
@@ -568,7 +578,7 @@ apiTest.describe(
     );
 
     apiTest(
-      'invalid: a recommendation outside the catalog fails closed and proposes nothing',
+      'invalid: an action input that breaks the catalog schema fails closed and proposes nothing',
       async ({ apiClient, apiServices, esClient, log }) => {
         apiTest.setTimeout(TEST_TIMEOUT_MS);
         const space = await setupSpace({ apiClient, apiServices, esClient, log }, 'invalid');
@@ -577,7 +587,8 @@ apiTest.describe(
           const outcome = await runJourney({
             space,
             analysis: (handoff) => pickAnalysisAnswer({ kind: 'invalid' }, handoff.endpoints),
-            expectedFailed: [PROPOSAL_GATE_WORKFLOW_ID, RUN_ANALYSIS_WORKFLOW_ID],
+            // The Proposals service refuses the input, so the creating runs fail.
+            expectedFailed: [CREATE_PROPOSAL_WORKFLOW_ID, 'system-create-proposal'],
           });
           seeded = outcome.seeded;
           // Fail closed: no defend action ran, and the run is recorded as failed closed rather
@@ -588,7 +599,7 @@ apiTest.describe(
           const verdict = assertJourney(outcome.trace, {
             reached: [workerWorkflowId(space), RUN_ANALYSIS_WORKFLOW_ID],
             skipped: DEFEND_ACTIONS.map(({ workflowId }) => workflowId),
-            failedClosed: [PROPOSAL_GATE_WORKFLOW_ID],
+            failedClosed: [CREATE_PROPOSAL_WORKFLOW_ID],
           });
           expect(verdict.problems).toStrictEqual([]);
           expect(await listProposals(space, outcome.seeded.investigationId)).toStrictEqual([]);

@@ -423,7 +423,10 @@ export const readInvestigation = async (
 ): Promise<Record<string, unknown>> => {
   const response = await space.apiClient.get<Record<string, unknown>>(
     spaceUrl(`api/agent_builder/conversations/${conversationId}`, space.spaceId),
-    { headers: space.headers, responseType: 'json' }
+    {
+      headers: { ...space.headers, 'elastic-api-version': AGENT_BUILDER_API_VERSION },
+      responseType: 'json',
+    }
   );
   expectStatus(`Read Investigation ${conversationId}`, response);
   return response.body;

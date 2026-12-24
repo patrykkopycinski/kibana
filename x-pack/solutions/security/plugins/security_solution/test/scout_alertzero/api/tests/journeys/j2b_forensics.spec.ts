@@ -46,6 +46,7 @@ import {
   seedHandoff,
   waitFor,
   waitForSemanticInference,
+  waitForSummaryRuns,
   type ListedProposal,
   type SeededHandoff,
 } from '../../fixtures/journeys/j2b';
@@ -259,6 +260,8 @@ apiTest.describe(
             return settled;
           }
         );
+        // Summary runs call the model outside the chain, so they finish before the model stops.
+        await waitForSummaryRuns(space, CHAIN_TIMEOUT_MS);
         // Read before `stop()`, which clears the proxy's request list.
         expect(model.unansweredToolCalls).toStrictEqual([]);
         expect(model.unmatchedRequestCount()).toBe(0);

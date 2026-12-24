@@ -7,10 +7,11 @@
 
 import { expect } from '@kbn/scout-security/api';
 import type { EsClient } from '@kbn/scout-security';
-import type { WorkflowExecutionDto } from '@kbn/workflows';
+import type { ExecutionStatus, WorkflowExecutionDto } from '@kbn/workflows';
 import {
   expectStatus,
   INTERNAL_V1_HEADERS,
+  isTerminalRunStatus,
   pinModelToEndpoint,
   PUBLIC_API_HEADERS,
   type SpaceArgs,
@@ -354,6 +355,33 @@ export const waitFor = async <T>(
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
+};
+
+const SUMMARY_WORKFLOW_ID = 'system-alertzero-investigation-summary';
+
+/**
+ * Waits for the investigation summary runs of the space. A conversation update starts them outside
+ * the worker's chain, and they call the model, so the scripted model must outlive them.
+ */
+export const waitForSummaryRuns = async (space: SpaceArgs, timeoutMs: number): Promise<void> => {
+  let quietReads = 0;
+  await waitFor(
+    'the investigation summary runs to finish',
+    async () => {
+      const response = await space.apiClient.get<{ results: Array<{ status: ExecutionStatus }> }>(
+        spaceUrl(`api/workflows/workflow/${SUMMARY_WORKFLOW_ID}/executions`, space.spaceId),
+        { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+      );
+      expectStatus('List the investigation summary runs', response);
+      const { results } = response.body;
+      const quiet =
+        results.length > 0 && results.every(({ status }) => isTerminalRunStatus(status));
+      // Two quiet reads in a row, so a run the last note has only just started is seen.
+      quietReads = quiet ? quietReads + 1 : 0;
+      return quietReads >= 2 ? true : undefined;
+    },
+    { timeoutMs, intervalMs: 3_000 }
+  );
 };
 
 const asObject = (value: unknown): Record<string, unknown> | undefined =>

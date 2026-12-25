@@ -64,3 +64,36 @@ their alerts, how many false positives were closed and true positives left open,
   or `exercised`.
 
 A `not_exercised` run fails, and does not count as coverage of those four workflows.
+
+## J2a: Attack Discovery to handoff
+
+```sh
+node scripts/evals start --suite alertzero-journeys --model <connector-id> --judge <connector-id> --grep J2a
+```
+
+`evals/j2a_attack_discovery.spec.ts` prepares the space for generation (Attack Discovery workflows
+and Context Engine on, anonymization fields installed), seeds, starts the attack-discovery worker,
+approves each proposal as it appears and writes the run record before any assertion.
+
+Seed (`src/j2a_seed.ts`): one intrusion on one host in four alerts (document macro, payload
+download, LSASS dump, scheduled task), with the matching endpoint events in
+`logs-endpoint.events.process-default` and `-network-default`, which the FP/TP analysis reads. No
+value names the answer. The scripted J2a spec keeps its own data.
+
+Asserted:
+
+- no run failed,
+- an Attack Discovery was persisted, no review judged one `false_positive`, at least one reached
+  `true_positive`, and every verdict could be read,
+- the worker, runner, generation, review and analysis workflows completed, and every run ended,
+- a completed `action_handoff_to_forensics` run descends from a completed proposal gate run,
+- the `investigation_summary` runs that were not cancelled completed.
+
+Recorded under `quality`: `outcome`, `attack_count`, `attach` (`exercised`, `not_exercised` or
+`unreadable`; not exercising it does not fail the run), `reviews` (parent workflow, start and
+verdict of every review run), `second_review_from_attach`, `proposals_approved`, `decision_errors`,
+`read_errors`, `summary_runs` and `investigations`. No reply is held back, so an attach that finds
+the Investigation closed may start a second review.
+
+Generation calls the model from `security.attack-discovery.run`, which reports no usage, so its
+segment is `unattributed`, never 0, and so is the record's total.

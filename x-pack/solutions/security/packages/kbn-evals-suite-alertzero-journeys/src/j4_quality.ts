@@ -6,11 +6,24 @@
  */
 
 import { isEqual } from 'lodash';
-import { FP_COUNT, TP_COUNT } from './j4_seed';
+import { SYSTEM_SECURITY_WORKER_DETECTION_RULE_TUNING_ID } from '@kbn/alertzero-common';
+import {
+  FP_ALERT_COUNT,
+  PROPOSAL_GATE_WORKFLOW_ID,
+  readBacktestOutcome,
+  TP_EVENT_COUNT,
+} from '@kbn/alertzero-journey-harness';
 
 // Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.
 export const EDIT_RULE_ACTION_ID = 'system-alertzero-action-edit-rule';
 export const ADD_EXCEPTION_ACTION_ID = 'system-alertzero-action-add-rule-exception';
+
+// Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.
+const TUNING_SWEEP_WORKFLOW_ID = 'system-security-rule-tuning-worker';
+export const TUNING_REVIEW_WORKFLOW_ID = 'system-security-rule-tuning-review';
+const ABORT_STALE_WORKFLOW_ID = 'system-security-rule-abort-stale-proposals';
+const RULE_PREVIEW_WORKFLOW_ID = 'system-security-rule-preview';
+const CREATE_PROPOSAL_WORKFLOW_ID = 'system-create-alertzero-proposal';
 
 /** The longest each wait of the J4 run may take. */
 export const J4_TIME_BUDGET = {
@@ -105,6 +118,24 @@ export const expectedActionOf = (changeType: string | undefined): string | undef
   return isKnown(changeType) && changeType !== 'manual' ? EDIT_RULE_ACTION_ID : undefined;
 };
 
+/** The workflows a J4 run with this change type must reach. */
+export const j4ReachedWorkflows = (changeType: string | undefined): string[] => {
+  const action = expectedActionOf(changeType);
+  return [
+    SYSTEM_SECURITY_WORKER_DETECTION_RULE_TUNING_ID,
+    TUNING_SWEEP_WORKFLOW_ID,
+    ABORT_STALE_WORKFLOW_ID,
+    TUNING_REVIEW_WORKFLOW_ID,
+    // The review previews these on a query rule, and never a risk score change.
+    ...(changeType === 'query' || changeType === 'exception' || changeType === 'schedule'
+      ? [RULE_PREVIEW_WORKFLOW_ID]
+      : []),
+    CREATE_PROPOSAL_WORKFLOW_ID,
+    PROPOSAL_GATE_WORKFLOW_ID,
+    ...(action ? [action] : []),
+  ];
+};
+
 /** Whether the change can alter which events alert, so the process check applies. */
 export const changesMatching = (changeType: string | undefined): boolean =>
   changeType === 'query' || changeType === 'exception';
@@ -126,9 +157,12 @@ const storedEntries = (proposed: unknown): unknown[] | undefined =>
   Array.isArray(proposed)
     ? proposed.map((entry) => {
         const { field, operator, value, values } = asRecord(entry) ?? {};
-        const operand = values ?? value;
+        const stored = ENTRY_OPERATORS[String(operator)];
+        // As `toApiEntries`: the operator picks the operand, and any other one is dropped.
+        let operand = stored?.type === 'match_any' ? values : value;
+        if (stored?.type === 'exists') operand = undefined;
         return {
-          ...ENTRY_OPERATORS[String(operator)],
+          ...stored,
           field,
           ...(operand === undefined ? {} : { value: operand }),
         };
@@ -209,17 +243,19 @@ const appliedProblems = (
 };
 
 const processProblems = ({ control, after }: J4Result): string[] => {
-  if (!control || control.nginx !== FP_COUNT || control.ncat !== TP_COUNT) {
+  if (!control || control.nginx !== FP_ALERT_COUNT || control.ncat !== TP_EVENT_COUNT) {
     return [
-      `the process check was not exercised: the seeded rule should preview ${FP_COUNT} nginx and ${TP_COUNT} ncat alerts, got ${JSON.stringify(
+      `the process check was not exercised: the seeded rule should preview ${FP_ALERT_COUNT} nginx and ${TP_EVENT_COUNT} ncat alerts, got ${JSON.stringify(
         control
       )}`,
     ];
   }
   if (!after) return ['the process check was not exercised: the changed rule has no preview'];
   const problems: string[] = [];
-  if (after.ncat !== TP_COUNT) {
-    problems.push(`the changed rule keeps ${after.ncat} of ${TP_COUNT} true positives (ncat)`);
+  if (after.ncat !== TP_EVENT_COUNT) {
+    problems.push(
+      `the changed rule keeps ${after.ncat} of ${TP_EVENT_COUNT} true positives (ncat)`
+    );
   }
   if (after.nginx !== 0) {
     problems.push(`the changed rule still alerts on ${after.nginx} false positives (nginx)`);
@@ -262,15 +298,7 @@ export const j4Problems = (result: J4Result): string[] => {
 /** The review's backtest counts, which tell no true positive from a false one: only recorded. */
 export const readBacktest = (changeType: string | undefined, output: unknown) => {
   if (changeType === 'risk_score' || changeType === 'schedule') return 'not_applicable';
-  const counts = asRecord(output);
-  if (!counts) return 'unreadable';
-  const {
-    current_succeeded: currentSucceeded,
-    current_alert_count: currentAlertCount,
-    proposed_succeeded: proposedSucceeded,
-    proposed_alert_count: proposedAlertCount,
-  } = counts;
-  return { currentSucceeded, currentAlertCount, proposedSucceeded, proposedAlertCount };
+  return readBacktestOutcome(asRecord(output)) ?? 'unreadable';
 };
 
 export const j4Quality = (result: J4Result, backtestOutput: unknown) => {

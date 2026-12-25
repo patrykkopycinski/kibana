@@ -18,15 +18,18 @@ import {
   isChainSettled,
   isComplete,
   poll,
-  PROPOSAL_GATE_WORKFLOW_ID,
   proposalsOfInvestigation,
   readChain,
   readExecutionWithOutput,
   readLaterTicks,
   readStepOutput,
   realModel,
+  ruleTuningEventsIndex,
+  ruleTuningHistory,
   runsOf,
   SUMMARY_WORKFLOW_ID,
+  TUNING_RULE_FROM,
+  TUNING_RULE_INTERVAL,
   withWorker,
   writeRunRecord,
   type ChainTrace,
@@ -41,11 +44,12 @@ import { recordingFailedRun, type JourneyTrace } from '../src/failed_run_record'
 import {
   changesMatching,
   changeTypeOf,
-  expectedActionOf,
   J4_TEST_TIMEOUT_MS,
   J4_TIME_BUDGET,
   j4Problems,
   j4Quality,
+  j4ReachedWorkflows,
+  TUNING_REVIEW_WORKFLOW_ID,
   type J4Result,
   type RuleState,
 } from '../src/j4_quality';
@@ -56,17 +60,11 @@ import {
   readExceptionItems,
   readRule,
 } from '../src/j4_rule';
-import { eventsIndexOf, j4Seed, RULE_FROM, RULE_INTERVAL, RULE_QUERY } from '../src/j4_seed';
 import { resolvePricing } from '../src/pricing';
 import { readSummaryRuns } from '../src/summary_runs';
 import { addSummaryUsage } from '../src/token_usage';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_DETECTION_RULE_TUNING_ID;
-// Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.
-const TUNING_SWEEP_WORKFLOW_ID = 'system-security-rule-tuning-worker';
-const TUNING_REVIEW_WORKFLOW_ID = 'system-security-rule-tuning-review';
-const ABORT_STALE_WORKFLOW_ID = 'system-security-rule-abort-stale-proposals';
-const CREATE_PROPOSAL_WORKFLOW_ID = 'system-create-alertzero-proposal';
 // The review's diagnosis runs on the balanced feature, the investigation summary on the efficient.
 const FEATURE_IDS = [
   ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID,
@@ -90,8 +88,8 @@ evaluate.describe(
           indexPatterns: [ALERTS_INDEX_PATTERN],
         });
         const { spaceId } = space;
-        const seed = j4Seed();
-        const eventsIndex = eventsIndexOf(spaceId);
+        const seed = ruleTuningHistory();
+        const eventsIndex = ruleTuningEventsIndex(spaceId);
         const alertsAlias = `.alerts-security.alerts-${spaceId}`;
         const gitSha =
           process.env.BUILDKITE_COMMIT ??
@@ -119,12 +117,13 @@ evaluate.describe(
             description: 'Alerts on every started process.',
             type: 'query',
             language: 'kuery',
-            query: RULE_QUERY,
+            // Alerts on every process, so only tuning can tell the two apart.
+            query: 'process.name:*',
             index: [eventsIndex],
             severity: 'medium',
             risk_score: 40,
-            interval: RULE_INTERVAL,
-            from: RULE_FROM,
+            interval: TUNING_RULE_INTERVAL,
+            from: TUNING_RULE_FROM,
             enabled: true,
           });
           // A write before the rule's first run installed the alias would make a plain index.
@@ -295,17 +294,8 @@ evaluate.describe(
             control,
             after,
           };
-          const actionId = expectedActionOf(changeTypeOf(diagnosis));
           const journey = assertJourney(followed, {
-            reached: [
-              WORKER_ID,
-              TUNING_SWEEP_WORKFLOW_ID,
-              ABORT_STALE_WORKFLOW_ID,
-              TUNING_REVIEW_WORKFLOW_ID,
-              CREATE_PROPOSAL_WORKFLOW_ID,
-              PROPOSAL_GATE_WORKFLOW_ID,
-              ...(actionId ? [actionId] : []),
-            ],
+            reached: j4ReachedWorkflows(changeTypeOf(diagnosis)),
           });
           // What the model did comes first, so a failure says it before the workflows it cost.
           const problems = [...j4Problems(result), ...journey.problems];

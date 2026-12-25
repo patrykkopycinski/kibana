@@ -131,3 +131,18 @@ export {
   CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID,
 } from './src/j2b';
 export { cleanUpHunt, HUNT_IOC_IP, HUNT_REPORTS_INDEX } from './src/j3';
+export {
+  FP_ALERT_COUNT,
+  FP_PROCESS_NAME,
+  TP_PROCESS_NAME,
+  TP_EVENT_COUNT,
+  SEEDED_EVENT_COUNT,
+  TUNING_RULE_INTERVAL,
+  TUNING_RULE_FROM,
+  ruleTuningEventsIndex,
+  ruleTuningHistory,
+  readBacktestOutcome,
+  readDetectionRule,
+  readRuleDefaultExceptionItems,
+  type BacktestOutcome,
+} from './src/j4';

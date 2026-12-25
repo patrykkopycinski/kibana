@@ -6,6 +6,12 @@
  */
 
 import {
+  assertJourney,
+  FP_ALERT_COUNT,
+  TP_EVENT_COUNT,
+  type ChainTrace,
+} from '@kbn/alertzero-journey-harness';
+import {
   ADD_EXCEPTION_ACTION_ID,
   EDIT_RULE_ACTION_ID,
   J4_TEST_TIMEOUT_MS,
@@ -14,8 +20,8 @@ import {
   j4Quality,
   type J4Result,
   type RuleState,
+  j4ReachedWorkflows,
 } from './j4_quality';
-import { FP_COUNT, j4Seed, TP_COUNT } from './j4_seed';
 
 const before: RuleState = {
   id: 'r1',
@@ -62,8 +68,8 @@ const resultOf = ({
   ruleBefore: before,
   ruleAfter: { ...before, revision: 1, query: narrowed },
   exceptionItems: [],
-  control: { nginx: FP_COUNT, ncat: TP_COUNT },
-  after: { nginx: 0, ncat: TP_COUNT },
+  control: { nginx: FP_ALERT_COUNT, ncat: TP_EVENT_COUNT },
+  after: { nginx: 0, ncat: TP_EVENT_COUNT },
   ...overrides,
 });
 
@@ -125,6 +131,44 @@ describe('j4Problems', () => {
     const actionInput = {
       name: 'no nginx',
       entries: [{ field: 'process.name', operator: 'is_one_of', values: ['nginx'] }],
+    };
+    expect(
+      j4Problems({ ...result, proposal: { id: 'p1', ...result.proposal, actionInput } })
+    ).toStrictEqual([]);
+  });
+
+  it.each([
+    ['exists', { value: '' }, { type: 'exists', operator: 'included' }],
+    ['does_not_exist', { values: [] }, { type: 'exists', operator: 'excluded' }],
+    ['is', { values: [] }, { type: 'match', operator: 'included', value: 'nginx' }],
+    ['is_one_of', { values: ['nginx'] }, { type: 'match_any', operator: 'included' }],
+  ])('drops the operand %s does not use', (operator, extra, stored) => {
+    const value = operator === 'is' ? { value: 'nginx' } : {};
+    const result = exceptionResult({
+      exceptionItems: [
+        {
+          name: 'no nginx',
+          entries: [
+            {
+              field: 'process.name',
+              ...stored,
+              ...(operator === 'is_one_of' ? { value: ['nginx'] } : {}),
+            },
+          ],
+        },
+      ],
+    });
+    const actionInput = {
+      name: 'no nginx',
+      entries: [
+        {
+          field: 'process.name',
+          operator,
+          ...value,
+          ...(operator === 'is_one_of' ? { value: 'stray' } : {}),
+          ...extra,
+        },
+      ],
     };
     expect(
       j4Problems({ ...result, proposal: { id: 'p1', ...result.proposal, actionInput } })
@@ -198,6 +242,26 @@ describe('j4Problems', () => {
   });
 });
 
+describe('j4ReachedWorkflows', () => {
+  const preview = 'system-security-rule-preview';
+
+  it.each(['query', 'exception', 'schedule'])(
+    'fails a %s change whose preview never ran',
+    (changeType) => {
+      const reached = j4ReachedWorkflows(changeType);
+      const nodes = reached
+        .filter((workflowId) => workflowId !== preview)
+        .map((workflowId) => ({ executionId: workflowId, workflowId, status: 'completed' }));
+      const { problems } = assertJourney({ nodes } as unknown as ChainTrace, { reached });
+      expect(problems).toStrictEqual([`${preview} did not run`]);
+    }
+  );
+
+  it('needs no preview for a risk score change', () => {
+    expect(j4ReachedWorkflows('risk_score')).not.toContain(preview);
+  });
+});
+
 describe('j4Quality', () => {
   const counts = {
     current_succeeded: true,
@@ -209,7 +273,7 @@ describe('j4Quality', () => {
   it('records the backtest counts and the processes of a query change', () => {
     expect(j4Quality(resultOf(), counts)).toMatchObject({
       exercised: 'exercised',
-      backtest: { currentAlertCount: 12, proposedAlertCount: 2 },
+      backtest: { current_alert_count: 12, proposed_alert_count: 2 },
       process_after: { nginx: 0, ncat: 2 },
     });
   });
@@ -236,22 +300,5 @@ describe('J4_TIME_BUDGET', () => {
   it('gives the test longer than all its waits', () => {
     const waits = Object.values(J4_TIME_BUDGET).reduce((sum, ms) => sum + ms, 0);
     expect(J4_TEST_TIMEOUT_MS).toBeGreaterThan(waits);
-  });
-});
-
-describe('j4Seed', () => {
-  it('seeds both processes inside one rule window before the newest false positive', () => {
-    const { events, alerts, newestAlertAt } = j4Seed();
-    const names = events.map((event) => event['process.name']);
-    expect(names.filter((name) => name === 'nginx')).toHaveLength(FP_COUNT);
-    expect(names.filter((name) => name === 'ncat')).toHaveLength(TP_COUNT);
-    for (const event of events) {
-      const age = Date.parse(newestAlertAt) - Date.parse(event['@timestamp']);
-      expect(age).toBeGreaterThan(0);
-      expect(age).toBeLessThan(5 * 60_000);
-    }
-    const seeded = alerts({ spaceId: 's', rule: { ...before, ruleId: 'rule' }, tags: ['t'] });
-    expect(seeded).toHaveLength(FP_COUNT);
-    expect(seeded[0].document['@timestamp']).toBe(newestAlertAt);
   });
 });

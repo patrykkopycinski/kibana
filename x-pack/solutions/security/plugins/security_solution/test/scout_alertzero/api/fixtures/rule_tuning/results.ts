@@ -7,24 +7,20 @@
 
 import type { EsClient } from '@kbn/scout-security';
 import type { FindExceptionListItemsResponse } from '@kbn/securitysolution-exceptions-common/api';
+import type { DetectionsApi } from '@kbn/security-solution-test-api-clients/scout';
 import {
-  createDetectionsApi,
-  createExceptionsApi,
-  type DetectionsApi,
-} from '@kbn/security-solution-test-api-clients/scout';
+  readBacktestOutcome,
+  readDetectionRule,
+  readRuleDefaultExceptionItems,
+  type BacktestOutcome,
+} from '@kbn/alertzero-journey-harness';
 import { ExecutionStatus, type WorkflowExecutionDto } from '@kbn/workflows';
 import { pollFor } from '../helpers';
-import { expectStatus, findStepOutputObject, type SpaceArgs } from '../review_harness';
+import { findStepOutputObject, type SpaceArgs } from '../review_harness';
 import { REVIEWED_TAG } from './common';
 import { FP_ALERT_COUNT } from './seed';
 
-/** What the review's backtest counted, from its `record_preview_outcome` step. */
-export interface BacktestOutcome {
-  current_succeeded: boolean;
-  current_alert_count: number;
-  proposed_succeeded: boolean;
-  proposed_alert_count: number;
-}
+export type { BacktestOutcome } from '@kbn/alertzero-journey-harness';
 
 /** The rule as the detection engine returns it. The tests only seed query rules. */
 export type RuleState = Extract<
@@ -33,31 +29,9 @@ export type RuleState = Extract<
 >;
 
 /** The backtest counts of the review, or undefined when its output has another shape. */
-export const readBacktest = (review: WorkflowExecutionDto): BacktestOutcome | undefined => {
+export const readBacktest = (review: WorkflowExecutionDto): BacktestOutcome | undefined =>
   // The step runs on every review. Without a backtest it reports both runs as not succeeded.
-  const output = findStepOutputObject(review, 'record_preview_outcome');
-  if (!output) {
-    return undefined;
-  }
-  const currentSucceeded = output.current_succeeded;
-  const currentAlertCount = output.current_alert_count;
-  const proposedSucceeded = output.proposed_succeeded;
-  const proposedAlertCount = output.proposed_alert_count;
-  if (
-    typeof currentSucceeded !== 'boolean' ||
-    typeof currentAlertCount !== 'number' ||
-    typeof proposedSucceeded !== 'boolean' ||
-    typeof proposedAlertCount !== 'number'
-  ) {
-    return undefined;
-  }
-  return {
-    current_succeeded: currentSucceeded,
-    current_alert_count: currentAlertCount,
-    proposed_succeeded: proposedSucceeded,
-    proposed_alert_count: proposedAlertCount,
-  };
-};
+  readBacktestOutcome(findStepOutputObject(review, 'record_preview_outcome'));
 
 /**
  * True when the review ran its backtest. The review skips the step for a change that cannot alert
@@ -69,48 +43,23 @@ export const hasBacktestRun = ({ stepExecutions }: WorkflowExecutionDto): boolea
   );
 
 export const readRule = async ({
-  apiClient,
-  headers,
-  spaceId,
   id,
+  ...space
 }: SpaceArgs & { id: string }): Promise<RuleState> => {
-  const response = await createDetectionsApi(apiClient).readRule(
-    { query: { id } },
-    { headers, kibanaSpace: spaceId }
-  );
-  expectStatus(`Read rule ${id}`, response);
-  const { body } = response;
-  if (body.type !== 'query') {
-    throw new Error(`Rule ${id} is a ${body.type} rule, the tests seed query rules`);
+  const body = await readDetectionRule<RuleState>(space, id);
+  const type: string = body.type;
+  if (type !== 'query') {
+    throw new Error(`Rule ${id} is a ${type} rule, the tests seed query rules`);
   }
   return body;
 };
 
 /** The items of the rule's own exception list, or none when it has no such list. */
-export const readRuleExceptionItems = async ({
-  apiClient,
-  headers,
-  spaceId,
+export const readRuleExceptionItems = ({
   rule,
-}: SpaceArgs & {
-  rule: RuleState;
-}): Promise<FindExceptionListItemsResponse['data']> => {
-  const list = rule.exceptions_list.find(({ type }) => type === 'rule_default');
-  if (!list) {
-    return [];
-  }
-  const response = await createExceptionsApi(apiClient).findExceptionListItems(
-    {
-      query: {
-        list_id: [list.list_id],
-        namespace_type: [list.namespace_type],
-      },
-    },
-    { headers, kibanaSpace: spaceId }
-  );
-  expectStatus(`Read the exception items of list ${list.list_id}`, response);
-  return response.body.data;
-};
+  ...space
+}: SpaceArgs & { rule: RuleState }): Promise<FindExceptionListItemsResponse['data']> =>
+  readRuleDefaultExceptionItems<FindExceptionListItemsResponse['data'][number]>(space, rule);
 
 /** Workflow tags of the rule's alerts, one array per alert. */
 export const readAlertTags = async ({

@@ -6,7 +6,8 @@
  */
 
 import type { EsClient } from '@kbn/scout';
-import { readAttacks, readSeededAlerts } from './j2a_reads';
+import type { SpaceArgs } from '@kbn/alertzero-journey-harness';
+import { readAttacks, readBatchCount, readSeededAlerts } from './j2a_reads';
 
 const answering = (hits: unknown[]) =>
   ({ search: async () => ({ hits: { hits } }) }) as unknown as EsClient;
@@ -24,6 +25,24 @@ const attackHit = (id: string, alertIds: string[]) => ({
     'kibana.alert.workflow_status': 'open',
     'kibana.alert.attack_discovery.alert_ids': alertIds,
   },
+});
+
+describe('readBatchCount', () => {
+  const spaceWith = (stepExecutions: unknown[]) =>
+    ({
+      apiClient: { get: async () => ({ statusCode: 200, body: { stepExecutions } }) },
+      headers: {},
+      spaceId: 'space',
+    }) as unknown as SpaceArgs;
+
+  it('reads the total of the batch fan-out', async () => {
+    const space = spaceWith([{ stepId: 'generate_batches', output: { total: 3 } }]);
+    expect(await readBatchCount(space, 'gen')).toBe(3);
+  });
+
+  it('throws when the run has no batch total', async () => {
+    await expect(readBatchCount(spaceWith([]), 'gen')).rejects.toThrow('no batch count');
+  });
 });
 
 describe('readAttacks', () => {

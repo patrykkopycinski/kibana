@@ -37,10 +37,10 @@ import {
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
 import { recordingFailedRun } from '../src/failed_run_record';
-import { addHuntUsage } from '../src/hunt_usage';
 import { j1Quality } from '../src/j1_quality';
 import { l4AlertDocuments } from '../src/l4_seed';
 import { resolvePricing } from '../src/pricing';
+import { addTokenUsage, HUNT_USAGE } from '../src/token_usage';
 import {
   closeHalfOf,
   collectVerdicts,
@@ -233,7 +233,8 @@ evaluate.describe(
             ),
           });
 
-          const hunt = await addHuntUsage({
+          const hunt = await addTokenUsage({
+            source: HUNT_USAGE,
             esClient,
             trace,
             spaceId,

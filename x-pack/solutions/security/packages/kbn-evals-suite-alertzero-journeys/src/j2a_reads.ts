@@ -96,6 +96,20 @@ export const readAttacks = async (
   }
 };
 
+/** How many batches a generation run fanned out to. Throws when its output does not say. */
+export const readBatchCount = async (space: SpaceArgs, executionId: string): Promise<number> => {
+  const generation = await poll(
+    `execution ${executionId} to be readable`,
+    () => readExecutionWithOutput(space, executionId),
+    { timeoutMs: READ_TIMEOUT_MS }
+  );
+  const total = readStepOutput(generation, 'generate_batches')?.total;
+  if (typeof total !== 'number') {
+    throw new Error(`generation ${executionId}: no batch count`);
+  }
+  return total;
+};
+
 /** Every proposal of the space with its final status, or undefined when they cannot be listed. */
 export const readProposals = async (
   space: SpaceArgs,

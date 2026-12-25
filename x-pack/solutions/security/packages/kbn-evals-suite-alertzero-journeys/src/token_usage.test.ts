@@ -7,7 +7,10 @@
 
 import type { ChainNode, ChainTrace } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
-import { addHuntUsage } from './hunt_usage';
+import { addTokenUsage, GENERATION_USAGE, HUNT_USAGE } from './token_usage';
+
+const addHuntUsage = (params: Omit<Parameters<typeof addTokenUsage>[0], 'source'>) =>
+  addTokenUsage({ ...params, source: HUNT_USAGE });
 
 const node = (executionId: string, workflowId: string, usage?: ChainNode['usage']): ChainNode => ({
   executionId,
@@ -48,7 +51,97 @@ const args = {
   model: '.openai-gpt-6-sol-chat_completion',
 };
 
-describe('addHuntUsage', () => {
+describe('addTokenUsage for Attack Discovery generation', () => {
+  const generation = (id = 'gen', usage?: ChainNode['usage']) =>
+    node(id, 'system-security-attack-discovery-batched-generation', usage);
+  const readBatches = jest.fn<Promise<number>, [ChainNode]>();
+  const add = (client: EsClient, ...nodes: ChainNode[]) =>
+    addTokenUsage({
+      ...args,
+      esClient: client,
+      trace: trace(...nodes),
+      source: GENERATION_USAGE,
+      readBatches,
+    });
+
+  beforeEach(() => {
+    readBatches.mockReset().mockResolvedValue(2);
+  });
+
+  it('sums the generation rows onto the generation segment and records rows and batches', async () => {
+    const { client, search } = esWith([row(), row()]);
+    const run = generation();
+    const result = await add(client, hunt(), run);
+
+    expect(result.trace.nodes[0].usage).toBeUndefined();
+    expect(result.trace.nodes[1].usage).toMatchObject({ inputTokens: 200, totalTokens: 220 });
+    expect(result.record).toStrictEqual({
+      rows: 2,
+      batches: 2,
+      attributed: true,
+      connector_ids: ['.openai-gpt-6-sol-chat_completion'],
+    });
+    expect(readBatches).toHaveBeenCalledWith(run);
+    expect(search.mock.calls[0][0].query.bool.filter[0]).toStrictEqual({
+      term: { 'inference.feature_id': 'alertzero_ad_generation' },
+    });
+  });
+
+  it.each([
+    ['there are no rows', [], 0],
+    ['a row is of another model', [row(), row('.anthropic-claude-5.5-sonnet-chat_completion')], 2],
+    ['there are fewer rows than batches', [row()], 1],
+  ])('leaves the generation segment without usage when %s', async (_, hits, total) => {
+    const { client } = esWith(hits, total);
+    const result = await add(client, generation());
+    expect(result.trace.nodes[0].usage).toBeUndefined();
+    expect(result.record).toMatchObject({ rows: total, batches: 2, attributed: false });
+  });
+
+  it('does not price no rows as zero when no batch ran', async () => {
+    readBatches.mockResolvedValue(0);
+    const { client } = esWith([]);
+    const result = await add(client, generation());
+    expect(result.trace.nodes[0].usage).toBeUndefined();
+    expect(result.record.attributed).toBe(false);
+  });
+
+  it('does not attribute across two generation runs', async () => {
+    const { client } = esWith([row(), row()]);
+    const result = await add(client, generation('a'), generation('b'));
+    expect(result.trace.nodes.map(({ usage }) => usage)).toStrictEqual([undefined, undefined]);
+    expect(result.record).toMatchObject({ rows: 2, attributed: false });
+  });
+
+  it('does not count a generation run that reports its own usage twice', async () => {
+    const { client, search } = esWith([row(), row()]);
+    const reported = generation('gen', other.usage);
+    const result = await add(client, reported);
+    expect(result.trace.nodes[0]).toBe(reported);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('records a failed rows read instead of throwing', async () => {
+    const { client, search } = esWith([]);
+    search.mockRejectedValue(new Error('boom'));
+    const result = await add(client, generation());
+    expect(result.record).toStrictEqual({ rows: 0, attributed: false, read_error: 'boom' });
+  });
+
+  it('keeps the row count and does not attribute when the batch count cannot be read', async () => {
+    readBatches.mockRejectedValue(new Error('no batch total'));
+    const { client } = esWith([row(), row()]);
+    const result = await add(client, generation());
+    expect(result.trace.nodes[0].usage).toBeUndefined();
+    expect(result.record).toMatchObject({
+      rows: 2,
+      attributed: false,
+      read_error: 'no batch total',
+    });
+  });
+});
+
+describe('addTokenUsage for the hunt', () => {
   it('sums the hunt rows of this space since the run started onto the hunt segment only', async () => {
     const { client, search } = esWith([row(undefined, 5), row()]);
     const result = await addHuntUsage({ ...args, esClient: client, trace: trace(other, hunt()) });

@@ -48,9 +48,16 @@ import {
   j2aVerdictFailure,
   namingSecondReview,
 } from '../src/j2a_quality';
-import { readAttacks, readProposals, readReviews, readSeededAlerts } from '../src/j2a_reads';
+import {
+  readAttacks,
+  readBatchCount,
+  readProposals,
+  readReviews,
+  readSeededAlerts,
+} from '../src/j2a_reads';
 import { j2aSeed, type EndpointEvent } from '../src/j2a_seed';
 import { resolvePricing } from '../src/pricing';
+import { addTokenUsage, GENERATION_USAGE } from '../src/token_usage';
 
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
 /** A real model is slower than the scripted one, and this also covers the decisions. */
@@ -242,15 +249,25 @@ evaluate.describe(
               ANALYSIS_WORKFLOW_ID,
             ],
           });
+          const generation = await addTokenUsage({
+            esClient,
+            trace: followed,
+            spaceId,
+            since: milestones.seeded,
+            model: space.inferenceId,
+            source: GENERATION_USAGE,
+            readBatches: ({ executionId }) => readBatchCount(space, executionId),
+          });
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(
-            { ...followed, nodes: [...followed.nodes, ...(summaryRuns ?? [])] },
+            { ...followed, nodes: [...generation.trace.nodes, ...(summaryRuns ?? [])] },
             journey,
             {
               ...recordInput(),
               quality: {
                 ...quality,
                 pricing: pricing.record,
+                generation_usage: generation.record,
                 proposals_approved: approved,
                 decision_errors: decisionErrors,
                 read_errors: readErrors,

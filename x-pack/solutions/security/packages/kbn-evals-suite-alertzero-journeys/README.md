@@ -102,5 +102,10 @@ model judged the attack. Model text is cut at 2000 characters and marked `trunca
 held back, so an attach that finds the Investigation closed may start a second review; every failure
 of such a run says so first.
 
-Generation calls the model from `security.attack-discovery.run`, which reports no usage, so its
-segment is `unattributed`, never 0, and so is the record's total.
+Generation calls the model from `security.attack-discovery.run`, which reports no usage. Its
+tokens come from the token usage log like the hunt's (feature `alertzero_ad_generation`);
+`quality.generation_usage` says how many rows were read and how many batches the run had. It stays
+`unattributed`, never 0, and so does the record's total, with no rows, with fewer rows than batches,
+with a row of another model, with more than one generation run in the trace, or when a read failed.
+Rows are written without the caller waiting and a batch can make several calls, so a late row
+beyond one per batch is not detected and the cost can then be too low.

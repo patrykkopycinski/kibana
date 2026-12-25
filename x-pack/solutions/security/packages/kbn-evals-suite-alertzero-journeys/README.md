@@ -269,7 +269,8 @@ that word. `threshold` does not fit a query rule and fails too.
 
 Recorded under `quality`: `change_type`, `exercised`, `diagnosis`, `proposal`, `backtest` (the
 review's own counts, which tell no true positive from a false one; `not_applicable` for
-`risk_score` and `schedule`), `process_control` and `process_after`.
+`risk_score`), `process_control` and `process_after` (`not_applicable` for `risk_score` and
+`schedule`).
 
 Not covered:
 

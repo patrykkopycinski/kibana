@@ -16,7 +16,8 @@ export const JOURNEY_TIMEOUT_MS = 30 * 60_000;
  *  + 1:00 an answer to a proposal begun just before the deadline
  *  + 0:30 the teardown's wait for the chain to settle
  *  + 3:00 the summary runs, and 0:30 to read them
- *  = 25:00, which leaves 5 minutes for the other reads, the teardown calls and the record.
+ *  + 2:00 the later scheduled ticks
+ *  = 27:00, which leaves 3 minutes for the other reads, the teardown calls and the record.
  */
 export const J2B_TIME_BUDGET = {
   chainDeadlineMs: 20 * 60_000,

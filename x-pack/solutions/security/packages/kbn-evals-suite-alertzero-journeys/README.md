@@ -249,6 +249,10 @@ them plus 2 `ncat` events the rule should keep alerting on. The Rule Tuning work
 Passes when all of these hold:
 
 - the diagnosis is readable and its change type is `query`, `exception`, `risk_score` or `schedule`,
+- the worker, the sweep, the stale-proposal abort, the review, the proposal creation and gate, and
+  the action of the change type all completed in the trace. `system-security-rule-preview` must have
+  completed too for `query`, `exception` and `schedule`; the review never previews a `risk_score`
+  change,
 - the proposal is approved, its status is `succeeded`, and its action run is in the trace,
 - the rule matches the proposal: the query; an exception item with the proposed name and entries;
   the risk score and severity; or the interval and lookback,
@@ -265,6 +269,8 @@ review's own counts, which tell no true positive from a false one; `not_applicab
 
 Not covered:
 
+- The review does run a preview for a `schedule` change on a query rule. The preview must complete,
+  but its counts are not judged.
 - A `risk_score` or `schedule` change passes when it is applied as proposed. Whether it was a
   sensible answer to the noise is not judged.
 - A query that fits the seed only, such as `process.name:ncat`, passes.

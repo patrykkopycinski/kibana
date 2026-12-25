@@ -32,7 +32,7 @@ model call without usage, and for a segment whose input is above the long-contex
 Rows of the token usage log hold reasoning tokens apart from completion tokens; both are priced as
 output.
 
-The `investigation_summary` runs (J2a, J2b) report no usage. A run whose steps show that
+The `investigation_summary` runs (J1, J2a, J2b) report no usage. A run whose steps show that
 `summarize` never started costs 0 and its segment says why in `no_model_call`. Their rows (feature
 `agentic_investigations_summary`, the run's space, from the seed on) name no run, so
 `quality.summary_usage` holds the sum (rows, model runs, attributed, usage, cost), the runs that
@@ -79,6 +79,8 @@ their alerts, how many false positives were closed and true positives left open,
   had a readable output,
 - `confidence_floor`: the input the batch run was started with, or `"unreadable"`,
 - `verdict_read_errors`: the executions that could not be read,
+- `summary_usage` and `summary_runs`: the cost and statuses of the `investigation_summary` runs,
+  read when the trace has a review run (see above),
 - `close_half`: `not_exercised` (nothing to close), `broken` (there was a candidate, or it could
   not be told, and one of the review, proposal, resolve and close workflows has no completed run)
   or `exercised`.

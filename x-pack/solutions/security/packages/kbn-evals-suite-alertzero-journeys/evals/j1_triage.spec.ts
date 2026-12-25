@@ -23,6 +23,7 @@ import {
   realModel,
   runsOf,
   seedIncident,
+  SUMMARY_WORKFLOW_ID,
   withWorker,
   writeRunRecord,
   type AlertState,
@@ -40,7 +41,8 @@ import { recordingFailedRun } from '../src/failed_run_record';
 import { j1Quality } from '../src/j1_quality';
 import { l4AlertDocuments } from '../src/l4_seed';
 import { resolvePricing } from '../src/pricing';
-import { addTokenUsage, HUNT_USAGE } from '../src/token_usage';
+import { readSummaryRuns, type SummaryRun } from '../src/summary_runs';
+import { addSummaryUsage, addTokenUsage, HUNT_USAGE } from '../src/token_usage';
 import {
   closeHalfOf,
   collectVerdicts,
@@ -53,6 +55,7 @@ const WORKER_ID = SYSTEM_SECURITY_WORKER_FLOOR_ALERT_TRIAGE_ID;
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
 /** A real model is slower than the scripted one, and this also covers the decision. */
 const CHAIN_TIMEOUT_MS = 15 * 60_000;
+const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 const RUN_RECORD_DIR =
   process.env.ALERTZERO_JOURNEY_RUN_RECORD_DIR ?? path.join(os.tmpdir(), 'az-journeys');
 
@@ -242,12 +245,37 @@ evaluate.describe(
             model: space.inferenceId,
           });
 
+          // A review puts a proposal on an Investigation, which starts its summary.
+          let summaryRuns: SummaryRun[] | undefined = [];
+          if (runsOf(trace, J1_WORKFLOWS.review).length > 0) {
+            try {
+              summaryRuns = await readSummaryRuns(space, milestones.seeded, SUMMARY_TIMEOUT_MS);
+            } catch (error) {
+              summaryRuns = undefined;
+              log.warning(`${SUMMARY_WORKFLOW_ID}: ${String(error)}`);
+            }
+          }
+          const summary = await addSummaryUsage({
+            esClient,
+            runs: summaryRuns,
+            spaceId,
+            since: milestones.seeded,
+            model: space.inferenceId,
+            price: pricing.pricePerMTokens,
+          });
+
           // Written before any assertion, so a failed journey still leaves its record.
-          const { file } = await writeRunRecord(hunt.trace, journey, {
+          // The summary runs cost money too, so the record holds them; the verdict does not.
+          const recordTrace = { ...hunt.trace, nodes: [...hunt.trace.nodes, ...summary.nodes] };
+          const { file } = await writeRunRecord(recordTrace, journey, {
             ...recordInput(),
+            sharedUsage: summary.sharedUsage,
+            partialTrace: summary.partialTrace,
             quality: {
               pricing: pricing.record,
               hunt_usage: hunt.record,
+              summary_usage: summary.record,
+              summary_runs: summaryRuns?.map(({ status }) => status) ?? 'unreadable',
               workflow_statuses: statusesOf(trace),
               proposals: approved,
               verdicts: verdicts ?? 'unreadable',

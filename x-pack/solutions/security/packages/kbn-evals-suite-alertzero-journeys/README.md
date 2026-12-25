@@ -234,3 +234,38 @@ Not covered:
   scenario or a report about nothing present.
 - Only a live run shows what the model extracts, whether its queries run, whether containment is
   offered, and the cost and duration.
+
+## J4: Rule tuning from false positives
+
+```bash
+node scripts/evals start --suite alertzero-journeys --model <connector-id> --judge <connector-id> --grep J4
+```
+
+One scenario, `noisy_rule_tuned`, one repetition, default agent routing. The space has one
+`process.name:*` query rule, 10 closed false positives from `nginx`, and the source events behind
+them plus 2 `ncat` events the rule should keep alerting on. The Rule Tuning worker runs on
+`assisted` autonomy and the test approves the first proposal. A later proposal is dismissed.
+
+Passes when all of these hold:
+
+- the diagnosis is readable and its change type is `query`, `exception`, `risk_score` or `schedule`,
+- the proposal is approved, its status is `succeeded`, and its action run is in the trace,
+- the rule matches the proposal: the query; an exception item with the proposed name and entries;
+  the risk score and severity; or the interval and lookback,
+- for `query` and `exception`, a rule preview over the seeded events alerts on both `ncat` events
+  and on no `nginx` event. The same preview before the change must see all 12, else the check was
+  not exercised.
+
+`manual` has no action to check: it records `exercised: "not_exercised"` and the test fails with
+that word. `threshold` does not fit a query rule and fails too.
+
+Recorded under `quality`: `change_type`, `exercised`, `diagnosis`, `proposal`, `backtest` (the
+review's own counts, which tell no true positive from a false one; `not_applicable` for
+`risk_score` and `schedule`), `process_control` and `process_after`.
+
+Not covered:
+
+- A `risk_score` or `schedule` change passes when it is applied as proposed. Whether it was a
+  sensible answer to the noise is not judged.
+- A query that fits the seed only, such as `process.name:ncat`, passes.
+- Dismissal, `manual` handling and ES|QL or threshold rules: see the scripted J4 spec.

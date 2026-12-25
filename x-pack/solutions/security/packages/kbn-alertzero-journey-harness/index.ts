@@ -130,7 +130,7 @@ export {
   FORENSICS_CLOSE_GATE_WORKFLOW_ID,
   CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID,
 } from './src/j2b';
-export { cleanUpHunt, HUNT_IOC_IP, HUNT_REPORTS_INDEX } from './src/j3';
+export { cleanUpHunt, readHuntSupplyRuns, HUNT_IOC_IP, HUNT_REPORTS_INDEX } from './src/j3';
 export {
   FP_ALERT_COUNT,
   FP_PROCESS_NAME,

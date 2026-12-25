@@ -223,7 +223,10 @@ evaluate.describe(
           });
           let ticks: ChainNode[] = [];
           try {
-            ticks = await readLaterTicks(space, followed, { timeoutMs: SUMMARY_TIMEOUT_MS });
+            ticks = await readLaterTicks(space, followed, {
+              timeoutMs: SUMMARY_TIMEOUT_MS,
+              onUnfinished: (message) => readErrors.push(`later worker ticks: ${message}`),
+            });
           } catch (error) {
             readErrors.push(`later worker ticks: ${String(error)}`);
           }

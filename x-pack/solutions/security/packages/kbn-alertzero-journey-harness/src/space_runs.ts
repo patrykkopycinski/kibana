@@ -5,11 +5,12 @@
  * 2.0.
  */
 
-import { expectStatus, poll, PUBLIC_API_HEADERS, type SpaceArgs } from './api';
+import { expectStatus, poll, PollTimeoutError, PUBLIC_API_HEADERS, type SpaceArgs } from './api';
 import {
   isChainSettled,
   isTerminalRunStatus,
   readChain,
+  readExecution,
   type ChainNode,
   type ChainTrace,
 } from './chain';
@@ -121,29 +122,49 @@ export const readNestedGenerationRuns = async (
 /**
  * The runs of the root's workflow that the trace does not hold, each with what it started: a
  * scheduled worker ticks again while the journey runs, and every tick is a root of its own.
+ * `timeoutMs` covers all ticks together. A tick that has not ended by then is left out, so the
+ * completeness check names it as missing, and `onUnfinished` says so.
  */
 export const readLaterTicks = async (
   space: SpaceArgs,
   { rootExecutionId, nodes }: ChainTrace,
-  { timeoutMs }: { timeoutMs: number }
+  { timeoutMs, onUnfinished }: { timeoutMs: number; onUnfinished: (message: string) => void }
 ): Promise<ChainNode[]> => {
-  const root = nodes.find(({ executionId }) => executionId === rootExecutionId);
-  if (!root) {
+  if (!nodes.some(({ executionId }) => executionId === rootExecutionId)) {
     return [];
   }
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => {
+    const left = Math.max(deadline - Date.now(), 0);
+    return { timeoutMs: left, intervalMs: Math.max(Math.min(left, 2_000), 1) };
+  };
+  // Read from the execution: a journey renames the root node to the generic worker id, but the
+  // runs are listed under the id installed for the space.
+  const { workflowId } = await poll(
+    `execution ${rootExecutionId} to be readable`,
+    () => readExecution({ ...space, executionId: rootExecutionId }),
+    remaining()
+  );
   const recorded = new Set(nodes.map(({ executionId }) => executionId));
   const ticks: ChainNode[] = [];
-  for (const { id } of await listWorkflowRuns(space, root.workflowId)) {
+  for (const { id } of await listWorkflowRuns(space, String(workflowId))) {
     if (!recorded.has(id)) {
-      const trace = await poll(
-        `the tick ${id} to end`,
-        async () => {
-          const read = await readChain({ ...space, rootExecutionId: id });
-          return read && isChainSettled(read) ? read : undefined;
-        },
-        { timeoutMs }
-      );
-      ticks.push(...trace.nodes.filter(({ executionId }) => !recorded.has(executionId)));
+      try {
+        const trace = await poll(
+          `the tick ${id} to end`,
+          async () => {
+            const read = await readChain({ ...space, rootExecutionId: id });
+            return read && isChainSettled(read) ? read : undefined;
+          },
+          remaining()
+        );
+        ticks.push(...trace.nodes.filter(({ executionId }) => !recorded.has(executionId)));
+      } catch (error) {
+        if (!(error instanceof PollTimeoutError)) {
+          throw error;
+        }
+        onUnfinished(`the tick ${id} had not ended within the ${timeoutMs}ms for all later ticks`);
+      }
     }
   }
   return ticks;

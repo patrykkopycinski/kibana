@@ -84,6 +84,8 @@ export interface J4Proposal {
 }
 
 export interface J4Result {
+  /** The output of the review's `record_preview_outcome` step. */
+  backtestOutput?: unknown;
   /** `diagnose_rule`'s structured output, as read from the review. */
   diagnosis: unknown;
   /** The proposal the test approved. */
@@ -263,6 +265,19 @@ const processProblems = ({ control, after }: J4Result): string[] => {
   return problems;
 };
 
+/** A completed preview run proves nothing: the preview workflow continues on failure. */
+const backtestProblems = (changeType: ChangeType, output: unknown): string[] => {
+  if (changeType !== 'query' && changeType !== 'exception' && changeType !== 'schedule') return [];
+  const outcome = readBacktestOutcome(asRecord(output));
+  if (!outcome) return ['the backtest is unreadable'];
+  const problems: string[] = [];
+  if (!outcome.current_succeeded) problems.push("the backtest's preview of the rule failed");
+  if (!outcome.proposed_succeeded) {
+    problems.push("the backtest's preview of the proposed change failed");
+  }
+  return problems;
+};
+
 /** Why J4 does not pass, one line per reason, each followed by what the model answered. */
 export const j4Problems = (result: J4Result): string[] => {
   const { diagnosis, proposal, runs } = result;
@@ -290,18 +305,19 @@ export const j4Problems = (result: J4Result): string[] => {
   }
   return quoted([
     ...proposalProblems(changeType, proposal, runs),
+    ...backtestProblems(changeType, result.backtestOutput),
     ...appliedProblems(changeType, result),
     ...(changesMatching(changeType) ? processProblems(result) : []),
   ]);
 };
 
-/** The review's backtest counts, which tell no true positive from a false one: only recorded. */
+/** The review's backtest: its counts tell no true positive from a false one. */
 export const readBacktest = (changeType: string | undefined, output: unknown) => {
-  if (changeType === 'risk_score' || changeType === 'schedule') return 'not_applicable';
+  if (changeType === 'risk_score') return 'not_applicable';
   return readBacktestOutcome(asRecord(output)) ?? 'unreadable';
 };
 
-export const j4Quality = (result: J4Result, backtestOutput: unknown) => {
+export const j4Quality = (result: J4Result) => {
   const changeType = changeTypeOf(result.diagnosis);
   let processCheck: ProcessCounts | 'unreadable' | 'not_applicable' = 'not_applicable';
   if (changesMatching(changeType)) processCheck = result.after ?? 'unreadable';
@@ -310,7 +326,7 @@ export const j4Quality = (result: J4Result, backtestOutput: unknown) => {
     exercised: changeType === 'manual' ? 'not_exercised' : 'exercised',
     diagnosis: result.diagnosis ?? 'unreadable',
     proposal: result.proposal ?? 'none',
-    backtest: readBacktest(changeType, backtestOutput),
+    backtest: readBacktest(changeType, result.backtestOutput),
     process_control: result.control ?? 'unreadable',
     process_after: processCheck,
   };

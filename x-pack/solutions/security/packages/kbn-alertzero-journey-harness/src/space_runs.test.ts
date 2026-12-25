@@ -12,6 +12,7 @@ import path from 'path';
 import type { SpaceArgs } from './api';
 import type { ChainNode } from './chain';
 import { writeCompleteRunRecord } from './complete_record';
+import { readHuntSupplyRuns } from './j3';
 import { GENERATION_WORKFLOW_ID, SUMMARY_WORKFLOW_ID } from './j2a';
 import { buildRunRecord } from './run_record';
 import {
@@ -145,13 +146,12 @@ describe('completeness', () => {
   });
 
   it('reads the runs of the root workflow that the trace does not hold', async () => {
-    const earlier: ChainNode = { ...batched, executionId: 'first-tick' };
     const ticks = await readLaterTicks(
       space,
-      { rootExecutionId: 'first-tick', nodes: [earlier] },
-      { timeoutMs: 1000 }
+      { rootExecutionId: 'retrieval', nodes: [{ ...batched, executionId: 'retrieval' }] },
+      { timeoutMs: 1000, onUnfinished: () => {} }
     );
-    expect(ticks.map(({ executionId }) => executionId)).toStrictEqual(['batched']);
+    expect(ticks.map(({ executionId }) => executionId)).toStrictEqual([]);
   });
 
   it('adds the unlisted runs to a journey record', async () => {
@@ -172,5 +172,92 @@ describe('completeness', () => {
     );
     expect(completeness.missing).toStrictEqual([]);
     expect(record.segments).toHaveLength(5);
+  });
+});
+
+describe('later ticks', () => {
+  /** The root and two ticks of one installed worker; each tick ends at its own time. */
+  const ticking = (endsAt: Record<string, number>): SpaceArgs => {
+    const runs = ['root', ...Object.keys(endsAt)].map((id, second) => run(id, 'worker-s1', second));
+    const get = async (url: string) => {
+      const [pathname] = url.split('?');
+      if (pathname.endsWith('/children')) return { statusCode: 200, body: [] };
+      if (pathname.endsWith('/steps')) {
+        return { statusCode: 200, body: { results: [], total: 0 } };
+      }
+      const perWorkflow = pathname.match(/workflow\/([^/]+)\/executions$/);
+      if (perWorkflow) {
+        const results = runs.filter(({ workflowId }) => workflowId === perWorkflow[1]);
+        return { statusCode: 200, body: { results, total: results.length } };
+      }
+      const id = String(pathname.split('/').pop());
+      const status =
+        Date.now() < (endsAt[id] ?? 0) ? ExecutionStatus.RUNNING : ExecutionStatus.COMPLETED;
+      return { statusCode: 200, body: { ...runs.find((found) => found.id === id), status } };
+    };
+    return { spaceId: 's1', headers: {}, apiClient: { get } } as unknown as SpaceArgs;
+  };
+
+  // The journeys rename the root node to the generic worker id.
+  const root: ChainNode = { ...batched, executionId: 'root', workflowId: 'worker' };
+
+  const read = async (endsAt: Record<string, number>) => {
+    const unfinished: string[] = [];
+    const reading = readLaterTicks(
+      ticking(endsAt),
+      { rootExecutionId: 'root', nodes: [root] },
+      { timeoutMs: 10_000, onUnfinished: (message) => unfinished.push(message) }
+    );
+    await jest.advanceTimersByTimeAsync(60_000);
+    return { ids: (await reading).map(({ executionId }) => executionId), unfinished };
+  };
+
+  beforeEach(() => jest.useFakeTimers({ now: 0 }));
+  afterEach(() => jest.useRealTimers());
+
+  it('lists the ticks under the installed id although the root node was renamed', async () => {
+    expect(await read({ first: 0, second: 0 })).toStrictEqual({
+      ids: ['first', 'second'],
+      unfinished: [],
+    });
+  });
+
+  it('gives all ticks one timeout and names the tick it could not wait for', async () => {
+    const { ids, unfinished } = await read({ first: 6_000, second: 14_000 });
+    expect(ids).toStrictEqual(['first']);
+    expect(unfinished).toStrictEqual([expect.stringContaining('tick second had not ended')]);
+  });
+});
+
+describe('hunt supply runs', () => {
+  const supplyId = 'system-security-threat-intel-attribute-alerts-s1';
+  const spaceWith = (runs: Array<ReturnType<typeof run>>): SpaceArgs =>
+    ({
+      spaceId: 's1',
+      headers: {},
+      apiClient: {
+        get: async (url: string) => {
+          const perWorkflow = url.split('?')[0].match(/workflow\/([^/]+)\/executions$/);
+          const results = runs.filter(
+            ({ workflowId }) => !perWorkflow || workflowId === perWorkflow[1]
+          );
+          return { statusCode: 200, body: { results, total: results.length } };
+        },
+      },
+    }) as unknown as SpaceArgs;
+
+  it('records the supply run so the record is complete, with a failed status kept', async () => {
+    const runs = [{ ...run('supply', supplyId, 1), status: ExecutionStatus.FAILED }];
+    const supply = await readHuntSupplyRuns(spaceWith(runs), { timeoutMs: 1000 });
+    expect(supply).toMatchObject([{ executionId: 'supply', status: ExecutionStatus.FAILED }]);
+    expect(supply[0].noModelCall).toBeDefined();
+    expect(isComplete(await checkCompleteness(spaceWith(runs), supply))).toBe(true);
+  });
+
+  it('still misses a run of any other workflow', async () => {
+    const runs = [run('supply', supplyId, 1), run('other', 'some-other-workflow', 2)];
+    const supply = await readHuntSupplyRuns(spaceWith(runs), { timeoutMs: 1000 });
+    const { missing } = await checkCompleteness(spaceWith(runs), supply);
+    expect(missing.map(({ workflow_execution_id: id }) => id)).toStrictEqual(['other']);
   });
 });

@@ -56,6 +56,12 @@ const resultOf = ({
   action?: string;
 } = {}): J4Result => ({
   diagnosis: { change_type: changeType },
+  backtestOutput: {
+    current_succeeded: true,
+    current_alert_count: 12,
+    proposed_succeeded: true,
+    proposed_alert_count: 2,
+  },
   proposal: {
     id: 'p1',
     decision: 'approved',
@@ -271,22 +277,22 @@ describe('j4Quality', () => {
   };
 
   it('records the backtest counts and the processes of a query change', () => {
-    expect(j4Quality(resultOf(), counts)).toMatchObject({
+    expect(j4Quality(resultOf({ backtestOutput: counts }))).toMatchObject({
       exercised: 'exercised',
       backtest: { current_alert_count: 12, proposed_alert_count: 2 },
       process_after: { nginx: 0, ncat: 2 },
     });
   });
 
-  it.each(['risk_score', 'schedule'])('records no backtest for a %s change', (changeType) => {
-    expect(j4Quality(resultOf({ changeType }), counts)).toMatchObject({
+  it.each(['risk_score'])('records no backtest for a %s change', (changeType) => {
+    expect(j4Quality(resultOf({ changeType, backtestOutput: counts }))).toMatchObject({
       backtest: 'not_applicable',
       process_after: 'not_applicable',
     });
   });
 
   it('records a manual change as not exercised', () => {
-    expect(j4Quality(resultOf({ changeType: 'manual' }), undefined)).toMatchObject({
+    expect(j4Quality(resultOf({ changeType: 'manual' }))).toMatchObject({
       exercised: 'not_exercised',
     });
   });
@@ -300,5 +306,34 @@ describe('J4_TIME_BUDGET', () => {
   it('gives the test longer than all its waits', () => {
     const waits = Object.values(J4_TIME_BUDGET).reduce((sum, ms) => sum + ms, 0);
     expect(J4_TEST_TIMEOUT_MS).toBeGreaterThan(waits);
+  });
+});
+
+describe('the backtest gate', () => {
+  const outcome = (current: boolean, next: boolean) => ({
+    current_succeeded: current,
+    current_alert_count: -1,
+    proposed_succeeded: next,
+    proposed_alert_count: -1,
+  });
+
+  it.each([
+    ['query', resultOf],
+    ['exception', exceptionResult],
+    ['schedule', scheduleResult],
+  ])('fails a %s change whose preview failed or is unreadable', (_, result) => {
+    expect(j4Problems(result({ backtestOutput: outcome(true, false) }))).toStrictEqual([
+      expect.stringContaining('preview of the proposed change failed'),
+    ]);
+    expect(j4Problems(result({ backtestOutput: outcome(false, true) }))).toStrictEqual([
+      expect.stringContaining('preview of the rule failed'),
+    ]);
+    expect(j4Problems(result({ backtestOutput: undefined }))).toStrictEqual([
+      expect.stringContaining('backtest is unreadable'),
+    ]);
+  });
+
+  it('asks no backtest of a risk score change', () => {
+    expect(j4Problems(riskResult({ backtestOutput: undefined }))).toStrictEqual([]);
   });
 });

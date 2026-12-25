@@ -24,7 +24,8 @@ export const J2B_TIME_BUDGET = {
   settleMs: 30_000,
   summaryMs: 3 * 60_000,
   summaryReadMs: 30_000,
-  reserveMs: 5 * 60_000,
+  laterTicksMs: 2 * 60_000,
+  reserveMs: 3 * 60_000,
 } as const;
 
 /** What J2b reads of a proposal. */

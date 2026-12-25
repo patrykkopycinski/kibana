@@ -274,8 +274,10 @@ evaluate.describe(
 
           // Written before any assertion, so a failed journey still leaves its record.
           // The summary runs cost money too, so the record holds them; the verdict does not.
+          const unfinishedTicks: string[] = [];
           const ticks = await readLaterTicks(space, hunt.trace, {
             timeoutMs: SUMMARY_TIMEOUT_MS,
+            onUnfinished: (message) => unfinishedTicks.push(message),
           }).catch((error: unknown) => {
             // The completeness check below then names the runs as missing.
             log.warning(`The later ticks of the worker are unreadable: ${String(error)}`);
@@ -285,7 +287,11 @@ evaluate.describe(
             ...hunt.trace,
             nodes: [...hunt.trace.nodes, ...ticks, ...summary.nodes],
           };
-          const completeness = await checkCompleteness(space, recordTrace.nodes);
+          const checked = await checkCompleteness(space, recordTrace.nodes);
+          const completeness =
+            unfinishedTicks.length > 0
+              ? { ...checked, read_error: unfinishedTicks.join('; ') }
+              : checked;
           const { file } = await writeRunRecord(recordTrace, journey, {
             ...recordInput(),
             completeness,

@@ -50,7 +50,12 @@ export const writeCompleteRunRecord = async (
   input: RunRecordInput & { dir: string },
   { timeoutMs = 3 * 60_000 }: { timeoutMs?: number } = {}
 ) => {
-  const chained = [...trace.nodes, ...(await readLaterTicks(space, trace, { timeoutMs }))];
+  const unfinished: string[] = [];
+  const ticks = await readLaterTicks(space, trace, {
+    timeoutMs,
+    onUnfinished: (message) => unfinished.push(message),
+  });
+  const chained = [...trace.nodes, ...ticks];
   const nested = await readNestedGenerationRuns(space, chained, {
     since: new Date(0).toISOString(),
     timeoutMs,
@@ -61,7 +66,9 @@ export const writeCompleteRunRecord = async (
     ...chained,
     ...[...nested, ...summaries].filter(({ executionId }) => !recorded.has(executionId)),
   ];
-  const completeness = await checkCompleteness(space, nodes);
+  const checked = await checkCompleteness(space, nodes);
+  const completeness =
+    unfinished.length > 0 ? { ...checked, read_error: unfinished.join('; ') } : checked;
   const written = await writeRunRecord({ ...trace, nodes }, verdict, { ...input, completeness });
   return { ...written, completeness };
 };

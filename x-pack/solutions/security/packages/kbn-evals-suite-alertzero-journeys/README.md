@@ -185,7 +185,7 @@ Limits:
 
 - Time: the chain is followed until 20 minutes after the test started, though the analysis step
   alone is allowed 30, so a slower run fails and is recorded. Worst case: 20 (setup and chain) + 1
-  (an answer in flight) + 0.5 (settle) + 3.5 (summary runs) = 25 of the 30 minutes.
+  (an answer in flight) + 0.5 (settle) + 3.5 (summary runs) + 2 (later worker ticks) = 27 of the 30 minutes.
 - No agent is enrolled: containment is proposed, approved and dispatched, never carried out.
 - Memory dump is unreachable: its category is `investigate` and the workflow asks only for `respond`.
 - Only a live run shows the model's verdict, which actions and inputs it picks, whether the actions
@@ -222,6 +222,10 @@ Recorded under
 `quality`: `hunt` (status, headline, reason, `tier2Invoked`, coverage gaps and per behavior the
 technique id, quote, query, row count, hit and hosts), the two host names, `hunt_usage`, the
 decisions and the summary runs.
+
+Turning the hunt worker on also installs the space's alert attribution workflow. Its runs are
+recorded as runs with no model call. The threat intelligence ingest and enrich supply workflows run
+in the default space, so their cost, model calls included, is outside the J3 record.
 
 Not covered:
 

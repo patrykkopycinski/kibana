@@ -293,6 +293,7 @@ evaluate.describe(
             exceptionItems,
             control,
             after,
+            backtestOutput: review && readStepOutput(review, 'record_preview_outcome'),
           };
           const journey = assertJourney(followed, {
             reached: j4ReachedWorkflows(changeTypeOf(diagnosis)),
@@ -309,7 +310,10 @@ evaluate.describe(
             price: pricing.pricePerMTokens,
           });
           const ticks = await read('the later worker ticks', () =>
-            readLaterTicks(space, followed, { timeoutMs: J4_TIME_BUDGET.laterTicksMs })
+            readLaterTicks(space, followed, {
+              timeoutMs: J4_TIME_BUDGET.laterTicksMs,
+              onUnfinished: (message) => readErrors.push(`later worker ticks: ${message}`),
+            })
           );
           const nodes = [...followed.nodes, ...(ticks ?? []), ...summary.nodes];
           const completeness = await checkCompleteness(space, nodes);
@@ -324,7 +328,7 @@ evaluate.describe(
               partialTrace: summary.partialTrace,
               quality: {
                 summary_usage: summary.record,
-                ...j4Quality(result, review && readStepOutput(review, 'record_preview_outcome')),
+                ...j4Quality(result),
                 pricing: pricing.record,
                 proposals_approved: approved,
                 proposals_dismissed: dismissed,

@@ -328,7 +328,10 @@ evaluate.describe(
             price: pricing.pricePerMTokens,
           });
           const ticks = await read('the later worker ticks', () =>
-            readLaterTicks(space, followed, { timeoutMs: J2B_TIME_BUDGET.summaryMs })
+            readLaterTicks(space, followed, {
+              timeoutMs: J2B_TIME_BUDGET.laterTicksMs,
+              onUnfinished: (message) => readErrors.push(`later worker ticks: ${message}`),
+            })
           );
           const nodes = [...followed.nodes, ...(ticks ?? []), ...summary.nodes];
           const completeness = await checkCompleteness(space, nodes);

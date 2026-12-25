@@ -321,12 +321,6 @@ const asObject = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-export const readStepOutput = (
-  execution: WorkflowExecutionDto,
-  stepId: string
-): Record<string, unknown> | undefined =>
-  asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.output);
-
 export const readRunInputs = (
   execution: WorkflowExecutionDto
 ): Record<string, unknown> | undefined => asObject(execution.context?.inputs);

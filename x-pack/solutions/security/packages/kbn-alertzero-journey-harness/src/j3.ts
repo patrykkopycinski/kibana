@@ -6,6 +6,10 @@
  */
 
 import type { EsClient } from '@kbn/scout';
+import { THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID } from '@kbn/workflows/managed';
+import { poll, type SpaceArgs } from './api';
+import { isTerminalRunStatus, type ChainNode } from './chain';
+import { listWorkflowRuns } from './space_runs';
 
 /** Where the hunt reads its threat reports. */
 export const HUNT_REPORTS_INDEX = '.kibana-threat-reports';
@@ -29,4 +33,30 @@ export const cleanUpHunt = async ({
     conflicts: 'proceed',
   });
   await esClient.indices.deleteDataStream({ name: dataStream }, { ignore: [404] });
+};
+
+/**
+ * The runs of the alert attribution workflow that turning the hunt worker on installs and schedules
+ * in the space: neither a child of the worker nor a later tick. Its definition has no model step.
+ */
+export const readHuntSupplyRuns = async (
+  space: SpaceArgs,
+  { timeoutMs }: { timeoutMs: number }
+): Promise<ChainNode[]> => {
+  const workflowId = `${THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID}-${space.spaceId}`;
+  const runs = await poll(
+    `${workflowId} to end`,
+    async () => {
+      const listed = await listWorkflowRuns(space, workflowId);
+      return listed.every(({ status }) => isTerminalRunStatus(status)) ? listed : undefined;
+    },
+    { timeoutMs }
+  );
+  return runs.map(({ id, status, startedAt }) => ({
+    executionId: id,
+    workflowId,
+    status,
+    startedAt,
+    noModelCall: 'the alert attribution workflow has no model step',
+  }));
 };

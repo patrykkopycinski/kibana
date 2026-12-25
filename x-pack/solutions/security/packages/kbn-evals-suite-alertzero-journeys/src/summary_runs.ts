@@ -10,6 +10,8 @@ import {
   poll,
   PUBLIC_API_HEADERS,
   readExecution,
+  readExecutionWithOutput,
+  readStepOutput,
   readSteps,
   SUMMARY_WORKFLOW_ID,
   type ChainNode,
@@ -25,6 +27,24 @@ export interface SummaryRun extends ChainNode {
 
 /** The step that calls the model; the one before it only waits. */
 const SUMMARIZE_STEP_ID = 'summarize';
+
+/**
+ * The skip reasons `run_summary.ts` only returns before it calls the model. `cancelled` can also
+ * follow the call and `incomplete` always does, so neither is listed.
+ */
+const SKIPPED_BEFORE_MODEL = new Set(['template', 'no_proposal', 'empty', 'no_connector']);
+
+/** The reason the model step skipped without a model call; undefined when it cannot be told. */
+const readSkipReason = async (space: SpaceArgs, executionId: string) => {
+  try {
+    const execution = await readExecutionWithOutput(space, executionId);
+    const output = execution && readStepOutput(execution, SUMMARIZE_STEP_ID);
+    const reason = String(output?.reason);
+    return output?.skipped === true && SKIPPED_BEFORE_MODEL.has(reason) ? reason : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /**
  * Reads from the run's steps whether it got to the model step. Only a run whose steps were read,
@@ -45,7 +65,16 @@ export const withSummarizeStep = async (
     const summarizeStarted = steps.some(
       ({ stepId, status }) => stepId === SUMMARIZE_STEP_ID && status !== 'skipped'
     );
-    if (summarizeStarted) return { ...run, summarizeStarted };
+    if (summarizeStarted) {
+      const reason =
+        run.status === 'completed' ? await readSkipReason(space, run.executionId) : undefined;
+      if (!reason) return { ...run, summarizeStarted };
+      return {
+        ...run,
+        summarizeStarted: false,
+        noModelCall: `its summarize step skipped before the model call: ${reason}`,
+      };
+    }
     if (run.status === 'completed') {
       return { ...run, stepsError: 'completed without a summarize step' };
     }

@@ -22,6 +22,7 @@ import {
   proposalsOfInvestigation,
   readChain,
   readExecutionWithOutput,
+  readHuntSupplyRuns,
   readLaterTicks,
   realModel,
   runsOf,
@@ -327,9 +328,20 @@ evaluate.describe(
             price: pricing.pricePerMTokens,
           });
           const ticks = await read('the later worker ticks', () =>
-            readLaterTicks(space, followed, { timeoutMs: J2B_TIME_BUDGET.summaryMs })
+            readLaterTicks(space, followed, {
+              timeoutMs: J2B_TIME_BUDGET.laterTicksMs,
+              onUnfinished: (message) => readErrors.push(`later worker ticks: ${message}`),
+            })
           );
-          const nodes = [...hunted.trace.nodes, ...(ticks ?? []), ...summary.nodes];
+          const supply = await read('the threat intelligence supply runs', () =>
+            readHuntSupplyRuns(space, { timeoutMs: J2B_TIME_BUDGET.settleMs })
+          );
+          const nodes = [
+            ...hunted.trace.nodes,
+            ...(ticks ?? []),
+            ...(supply ?? []),
+            ...summary.nodes,
+          ];
           const completeness = await checkCompleteness(space, nodes);
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(

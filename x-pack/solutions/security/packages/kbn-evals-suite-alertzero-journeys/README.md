@@ -90,10 +90,13 @@ Asserted:
 - the `investigation_summary` runs that were not cancelled completed.
 
 Recorded under `quality`: `outcome`, `attack_count`, `attach` (`exercised`, `not_exercised` or
-`unreadable`; not exercising it does not fail the run), `reviews` (parent workflow, start and
-verdict of every review run), `second_review_from_attach`, `proposals_approved`, `decision_errors`,
-`read_errors`, `summary_runs` and `investigations`. No reply is held back, so an attach that finds
-the Investigation closed may start a second review.
+`unreadable`; not exercising it does not fail the run), `reviews` (parent workflow, start, verdict,
+attack, summary and rationale of every review run), `attacks`, `proposals`, `seeded_alerts`,
+`second_review_from_attach`, `proposals_approved`, `decision_errors`, `read_errors`, `summary_runs`
+and `investigations`. An `outcome` of `failed` means the analysis did not run through, not that the
+model judged the attack. Model text is cut at 2000 characters and marked `truncated`. No reply is
+held back, so an attach that finds the Investigation closed may start a second review; every failure
+of such a run says so first.
 
 Generation calls the model from `security.attack-discovery.run`, which reports no usage, so its
 segment is `unattributed`, never 0, and so is the record's total.

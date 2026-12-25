@@ -23,6 +23,42 @@ export interface ReviewRecord {
   parent_workflow_id: string;
   started_at: string;
   verdict: string;
+  attack_id: string;
+  summary: CappedText | Unreadable;
+  /** null when the review held none: a failed analysis has no rationale. */
+  rationale: CappedText | null | Unreadable;
+}
+
+/** Model text kept in the run record, cut at `MAX_TEXT_LENGTH`. */
+export interface CappedText {
+  text: string;
+  truncated: boolean;
+}
+
+/** What one review run held, as far as it could be read. */
+export interface ReviewRead {
+  verdict?: string;
+  attack_id?: string;
+  summary?: string;
+  rationale?: string;
+}
+
+export interface AttackRecord {
+  id: string;
+  title: string;
+  status: string;
+  covered_seeded_alert_ids: string[] | Unreadable;
+}
+
+export interface ProposalRecord {
+  id: string;
+  action_workflow_id: string | null;
+  status: string;
+}
+
+export interface SeededAlertRecord {
+  id: string;
+  workflow_status: string;
 }
 
 export interface J2aQuality {
@@ -30,8 +66,30 @@ export interface J2aQuality {
   attach: 'exercised' | 'not_exercised' | Unreadable;
   second_review_from_attach: boolean;
   reviews: ReviewRecord[];
-  outcome: 'true_positive' | 'false_positive' | 'inconclusive' | 'no_attack' | Unreadable;
+  attacks: AttackRecord[] | Unreadable;
+  proposals: ProposalRecord[] | Unreadable;
+  seeded_alerts: SeededAlertRecord[] | Unreadable;
+  /** `failed` is the review's fallback for an analysis that did not run through, not a verdict. */
+  outcome:
+    | 'true_positive'
+    | 'false_positive'
+    | 'inconclusive'
+    | 'failed'
+    | 'no_attack'
+    | Unreadable;
 }
+
+export const MAX_TEXT_LENGTH = 2_000;
+
+const capped = (text: string): CappedText => ({
+  text: text.slice(0, MAX_TEXT_LENGTH),
+  truncated: text.length > MAX_TEXT_LENGTH,
+});
+
+const rationaleOf = (read: ReviewRead | undefined): ReviewRecord['rationale'] => {
+  if (read?.verdict === undefined) return 'unreadable';
+  return read.rationale ? capped(read.rationale) : null;
+};
 
 const nodeById = (trace: ChainTrace, id: string | undefined): ChainNode | undefined =>
   id === undefined ? undefined : trace.nodes.find(({ executionId }) => executionId === id);
@@ -47,46 +105,66 @@ const outcomeOf = (
   if (attackCount === 'unreadable' || reviews.length === 0 || has('unreadable')) {
     return 'unreadable';
   }
-  return has('true_positive') ? 'true_positive' : 'inconclusive';
+  if (has('true_positive')) return 'true_positive';
+  return has('failed') ? 'failed' : 'inconclusive';
 };
 
+/** True when a review in the chain was started by the attach workflow. */
+export const hasSecondReviewFromAttach = (trace: ChainTrace): boolean =>
+  trace.nodes.some(
+    ({ workflowId, parentExecutionId }) =>
+      workflowId === REVIEW_WORKFLOW_ID &&
+      nodeById(trace, parentExecutionId)?.workflowId === ATTACH_WORKFLOW_ID
+  );
+
 /**
- * What the run did. `attackIds` are the persisted discoveries, `verdicts` the verdict each review
- * run's `resolve_analysis` step holds; a review without one is reported unreadable.
+ * What the run did. `attacks`, `proposals` and `seededAlerts` are undefined when their read failed;
+ * `reviewReads` holds what each review run's `resolve_analysis` step and inputs say.
  */
 export const j2aQuality = ({
   trace,
-  attackIds,
-  verdicts,
+  attacks,
+  reviewReads,
+  proposals,
+  seededAlerts,
 }: {
   trace: ChainTrace;
-  attackIds: readonly string[] | undefined;
-  verdicts: ReadonlyMap<string, string>;
+  attacks: AttackRecord[] | undefined;
+  reviewReads: ReadonlyMap<string, ReviewRead>;
+  proposals: ProposalRecord[] | undefined;
+  seededAlerts: SeededAlertRecord[] | undefined;
 }): J2aQuality => {
   const reviews = trace.nodes
     .filter(({ workflowId }) => workflowId === REVIEW_WORKFLOW_ID)
-    .map((node): ReviewRecord => ({
-      execution_id: node.executionId,
-      parent_workflow_id: nodeById(trace, node.parentExecutionId)?.workflowId ?? 'unreadable',
-      started_at: node.startedAt ?? 'unreadable',
-      verdict: verdicts.get(node.executionId) ?? 'unreadable',
-    }));
+    .map((node): ReviewRecord => {
+      const read = reviewReads.get(node.executionId);
+      return {
+        execution_id: node.executionId,
+        parent_workflow_id: nodeById(trace, node.parentExecutionId)?.workflowId ?? 'unreadable',
+        started_at: node.startedAt ?? 'unreadable',
+        verdict: read?.verdict ?? 'unreadable',
+        attack_id: read?.attack_id ?? 'unreadable',
+        summary: read?.summary === undefined ? 'unreadable' : capped(read.summary),
+        rationale: rationaleOf(read),
+      };
+    });
   const attached = trace.nodes.some(({ workflowId }) => workflowId === ATTACH_WORKFLOW_ID);
   // Only a completed runner has dispatched everything it was going to.
   const dispatched = trace.nodes.some(
     ({ workflowId, status }) => workflowId === RUNNER_WORKFLOW_ID && status === 'completed'
   );
-  const attackCount = attackIds?.length ?? 'unreadable';
+  const attackCount = attacks?.length ?? 'unreadable';
   let attach: J2aQuality['attach'] = 'unreadable';
   if (attached) attach = 'exercised';
   else if (dispatched) attach = 'not_exercised';
   return {
     attack_count: attackCount,
     attach,
-    second_review_from_attach: reviews.some(
-      ({ parent_workflow_id: parent }) => parent === ATTACH_WORKFLOW_ID
-    ),
+    second_review_from_attach: hasSecondReviewFromAttach(trace),
     reviews,
+    attacks: attacks ?? 'unreadable',
+    proposals: proposals ?? 'unreadable',
+    seeded_alerts: seededAlerts ?? 'unreadable',
     outcome: outcomeOf(attackCount, reviews),
   };
 };
@@ -120,12 +198,35 @@ export const j2aVerdictFailure = ({ outcome, reviews }: J2aQuality): string | un
     case 'no_attack':
       return 'No attack found: generation persisted no Attack Discovery, so nothing was reviewed';
     case 'false_positive':
-      return `The model judged the intrusion a false positive (${quoted(reviews)})`;
+      return `The model judged the intrusion a false positive (${quoted(reviews)}); ${
+        reviews.some(({ verdict }) => verdict === 'true_positive')
+          ? 'the handoff was not checked'
+          : 'the handoff was not exercised'
+      }`;
+    case 'failed':
+      return `The analysis failed, so the model gave no verdict (${quoted(reviews)})`;
     case 'inconclusive':
       return `No review reached true_positive (${quoted(reviews)})`;
     default:
       return `The attacks or a review verdict could not be read (${
         quoted(reviews) || 'no review run'
       })`;
+  }
+};
+
+export const SECOND_REVIEW_NOTE =
+  'Attach started a second review because the first review had already closed the Investigation (known product finding, not a model error)';
+
+/** Runs the journey, and names a second review first in whatever it fails with. */
+export const namingSecondReview = async (
+  hasSecondReview: () => boolean,
+  journey: () => Promise<void>
+): Promise<void> => {
+  try {
+    await journey();
+  } catch (error) {
+    if (!hasSecondReview()) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${SECOND_REVIEW_NOTE}.\n${message}`, { cause: error });
   }
 };

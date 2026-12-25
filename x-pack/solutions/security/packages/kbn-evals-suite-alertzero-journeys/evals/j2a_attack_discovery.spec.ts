@@ -25,9 +25,7 @@ import {
   PUBLIC_API_HEADERS,
   readChain,
   readExecution,
-  readExecutionWithOutput,
   readInvestigation,
-  readStepOutput,
   realModel,
   REVIEW_WORKFLOW_ID,
   RUNNER_WORKFLOW_ID,
@@ -38,12 +36,18 @@ import {
   withWorker,
   writeRunRecord,
   type ChainNode,
-  type ChainTrace,
   type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
-import { hasHandoffBehindGate, j2aQuality, j2aVerdictFailure } from '../src/j2a_quality';
+import {
+  hasHandoffBehindGate,
+  hasSecondReviewFromAttach,
+  j2aQuality,
+  j2aVerdictFailure,
+  namingSecondReview,
+} from '../src/j2a_quality';
+import { readAttacks, readProposals, readReviews, readSeededAlerts } from '../src/j2a_reads';
 import { j2aSeed, type EndpointEvent } from '../src/j2a_seed';
 import { resolvePricing } from '../src/pricing';
 
@@ -63,47 +67,6 @@ const indexEvents = async (esClient: EsClient, events: readonly EndpointEvent[])
     ]),
   });
   expect(bulk.items.filter((item) => item.create?.error)).toStrictEqual([]);
-};
-
-/** The persisted discoveries, or undefined when the index cannot be read. */
-const readAttackIds = async (
-  esClient: EsClient,
-  spaceId: string
-): Promise<string[] | undefined> => {
-  try {
-    const response = await esClient.search({
-      index: `.adhoc.alerts-security.attack.discovery.alerts-${spaceId}`,
-      ignore_unavailable: true,
-      allow_no_indices: true,
-      size: 100,
-      _source: false,
-    });
-    return response.hits.hits.map(({ _id }) => String(_id));
-  } catch {
-    return undefined;
-  }
-};
-
-/** The verdict of each review run; a run that cannot be read is reported, not thrown. */
-const readVerdicts = async (space: SpaceArgs, trace: ChainTrace, errors: string[]) => {
-  const verdicts = new Map<string, string>();
-  const investigationIds = new Set<string>();
-  for (const { executionId } of runsOf(trace, REVIEW_WORKFLOW_ID)) {
-    try {
-      const review = await poll(
-        `execution ${executionId} to be readable`,
-        () => readExecutionWithOutput(space, executionId),
-        { timeoutMs: 30_000 }
-      );
-      const verdict = readStepOutput(review, 'resolve_analysis')?.verdict;
-      if (typeof verdict === 'string') verdicts.set(executionId, verdict);
-      const id = readStepOutput(review, 'resolve_investigation_id')?.investigation_id;
-      if (typeof id === 'string') investigationIds.add(id);
-    } catch (error) {
-      errors.push(`${REVIEW_WORKFLOW_ID} ${executionId}: ${String(error)}`);
-    }
-  }
-  return { verdicts, investigationIds: [...investigationIds] };
 };
 
 /**
@@ -165,8 +128,9 @@ evaluate.describe(
         const { spaceId } = space;
         await prepareGeneration({ ...space, esClient });
         const seed = j2aSeed(randomUUID());
+        let secondReview = false;
 
-        try {
+        const journeyRun = async () => {
           await indexEvents(esClient, seed.events);
           const seeded = await seedIncident({ esClient, spaceId, alerts: seed.alerts });
           milestones.seeded = new Date().toISOString();
@@ -185,6 +149,7 @@ evaluate.describe(
                 async () => {
                   const trace = await readChain({ ...space, rootExecutionId: worker.executionId });
                   if (!trace) return undefined;
+                  secondReview = hasSecondReviewFromAttach(trace);
                   if (runsOf(trace, REVIEW_WORKFLOW_ID).length > 0) {
                     try {
                       const listed = (await proposalsOfInvestigation(space)) ?? [];
@@ -208,11 +173,13 @@ evaluate.describe(
           milestones.chain_followed = new Date().toISOString();
 
           const readErrors: string[] = [];
-          const { verdicts, investigationIds } = await readVerdicts(space, followed, readErrors);
+          const { reviewReads, investigationIds } = await readReviews(space, followed, readErrors);
           const quality = j2aQuality({
             trace: followed,
-            attackIds: await readAttackIds(esClient, spaceId),
-            verdicts,
+            reviewReads,
+            attacks: await readAttacks(esClient, spaceId, seeded.alertIds, readErrors),
+            proposals: await readProposals(space, readErrors),
+            seededAlerts: await readSeededAlerts(esClient, spaceId, seeded.alertIds, readErrors),
           });
 
           let summaryRuns: ChainNode[] | undefined = [];
@@ -291,6 +258,10 @@ evaluate.describe(
           expect(readErrors).toStrictEqual([]);
           const ran = summaryRuns?.filter(({ status }) => status !== 'cancelled') ?? [];
           expect(ran.map(({ status }) => status)).toStrictEqual(ran.map(() => 'completed'));
+        };
+
+        try {
+          await namingSecondReview(() => secondReview, journeyRun);
         } finally {
           await esClient.deleteByQuery({
             index: [...new Set(seed.events.map(({ index }) => index))],

@@ -14,7 +14,15 @@ import {
   type ChainNode,
   type ChainTrace,
 } from '@kbn/alertzero-journey-harness';
-import { hasHandoffBehindGate, j2aQuality, j2aVerdictFailure } from './j2a_quality';
+import {
+  hasHandoffBehindGate,
+  hasSecondReviewFromAttach,
+  j2aQuality,
+  j2aVerdictFailure,
+  MAX_TEXT_LENGTH,
+  namingSecondReview,
+  SECOND_REVIEW_NOTE,
+} from './j2a_quality';
 
 const STARTED_AT = '2026-01-01T00:00:00.000Z';
 
@@ -38,8 +46,23 @@ const chain = (...nodes: ChainNode[]): ChainTrace => ({
 
 const review = (id: string, parent = 'runner') => node(id, REVIEW_WORKFLOW_ID, parent);
 
+const attack = (id: string) => ({
+  id,
+  title: `title ${id}`,
+  status: 'open',
+  covered_seeded_alert_ids: ['s1'],
+});
+
 const run = (trace: ChainTrace, attackIds: string[] | undefined, verdicts: [string, string][]) =>
-  j2aQuality({ trace, attackIds, verdicts: new Map(verdicts) });
+  j2aQuality({
+    trace,
+    attacks: attackIds?.map(attack),
+    reviewReads: new Map(
+      verdicts.map(([id, verdict]) => [id, { verdict, attack_id: 'a1', summary: 'why' }])
+    ),
+    proposals: [],
+    seededAlerts: [],
+  });
 
 describe('j2aQuality', () => {
   it('passes a true positive and records the review', () => {
@@ -54,8 +77,14 @@ describe('j2aQuality', () => {
           parent_workflow_id: RUNNER_WORKFLOW_ID,
           started_at: STARTED_AT,
           verdict: 'true_positive',
+          attack_id: 'a1',
+          summary: { text: 'why', truncated: false },
+          rationale: null,
         },
       ],
+      attacks: [attack('a1')],
+      proposals: [],
+      seeded_alerts: [],
       outcome: 'true_positive',
     });
     expect(j2aVerdictFailure(quality)).toBeUndefined();
@@ -65,6 +94,35 @@ describe('j2aQuality', () => {
     const quality = run(chain(review('r1')), ['a1'], [['r1', 'false_positive']]);
     expect(quality.outcome).toBe('false_positive');
     expect(j2aVerdictFailure(quality)).toContain('r1: "false_positive"');
+    expect(j2aVerdictFailure(quality)).toContain('the handoff was not exercised');
+  });
+
+  it('shows a failed analysis as failed, not as an inconclusive verdict', () => {
+    const quality = run(chain(review('r1')), ['a1'], [['r1', 'failed']]);
+    expect(quality.outcome).toBe('failed');
+    expect(j2aVerdictFailure(quality)).toMatch(/^The analysis failed/);
+  });
+
+  it('caps the model text and says it did', () => {
+    const quality = j2aQuality({
+      trace: chain(review('r1')),
+      attacks: undefined,
+      reviewReads: new Map([
+        ['r1', { verdict: 'true_positive', rationale: 'x'.repeat(MAX_TEXT_LENGTH + 1) }],
+      ]),
+      proposals: undefined,
+      seededAlerts: undefined,
+    });
+    expect(quality.reviews[0].rationale).toStrictEqual({
+      text: 'x'.repeat(MAX_TEXT_LENGTH),
+      truncated: true,
+    });
+    expect(quality.reviews[0].summary).toBe('unreadable');
+    expect([quality.attacks, quality.proposals, quality.seeded_alerts]).toStrictEqual([
+      'unreadable',
+      'unreadable',
+      'unreadable',
+    ]);
   });
 
   it('fails explicitly when no attack was found', () => {
@@ -145,5 +203,24 @@ describe('hasHandoffBehindGate', () => {
   it('refuses an action that bypassed the gate', () => {
     const trace = chain(gate, node('action', HANDOFF_ACTION_WORKFLOW_ID, 'r1'));
     expect(hasHandoffBehindGate(trace)).toBe(false);
+  });
+});
+
+describe('namingSecondReview', () => {
+  const failing = () => Promise.reject(new Error('expected a handoff'));
+
+  it('names a second review first in any failure', async () => {
+    const trace = chain(node('attach', ATTACH_WORKFLOW_ID, 'runner'), review('r2', 'attach'));
+    await expect(
+      namingSecondReview(() => hasSecondReviewFromAttach(trace), failing)
+    ).rejects.toThrow(/^Attach started a second review[^]*expected a handoff$/);
+    expect(SECOND_REVIEW_NOTE).toContain('already closed the Investigation');
+  });
+
+  it('leaves the failure alone without one', async () => {
+    const trace = chain(review('r1'), node('attach', ATTACH_WORKFLOW_ID, 'runner'));
+    await expect(
+      namingSecondReview(() => hasSecondReviewFromAttach(trace), failing)
+    ).rejects.toThrow(/^expected a handoff$/);
   });
 });

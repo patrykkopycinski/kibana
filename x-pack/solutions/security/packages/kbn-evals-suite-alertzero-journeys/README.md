@@ -216,7 +216,9 @@ Pass rule:
   failed for lack of an enrolled agent,
 - the space has no run without a segment, and the summary runs that were not cancelled completed.
 
-A hunt status of `partial` or `retired_incomplete` does not fail by itself. Recorded under
+A hunt status of `partial` or `retired_incomplete` is not checked. A `partial` hunt without a
+confirmed hit, or one that did not finish, creates no proposal, so it still fails on the approval.
+Recorded under
 `quality`: `hunt` (status, headline, reason, `tier2Invoked`, coverage gaps and per behavior the
 technique id, quote, query, row count, hit and hosts), the two host names, `hunt_usage`, the
 decisions and the summary runs.

@@ -79,12 +79,19 @@ export const asObject = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-/** The output of one step of an execution read with `includeOutput=true`. */
+/**
+ * The output of one step of an execution read with `includeOutput=true`: of its last record that
+ * has one, as a step with a timeout also has a timeout-zone record without output.
+ */
 export const readStepOutput = (
   execution: WorkflowExecutionDto,
   stepId: string
 ): Record<string, unknown> | undefined =>
-  asObject(execution.stepExecutions.find((step) => step.stepId === stepId)?.output);
+  asObject(
+    [...execution.stepExecutions]
+      .reverse()
+      .find((step) => step.stepId === stepId && step.output != null)?.output
+  );
 
 /** The execution with its step outputs; the harness's `readExecution` leaves them out. */
 export const readExecutionWithOutput = async (

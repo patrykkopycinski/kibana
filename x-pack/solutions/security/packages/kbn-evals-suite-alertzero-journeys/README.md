@@ -48,6 +48,18 @@ completed model run and can leave the total `unattributed`.
 The workflow engine's usage has no cache-write tokens, so cache writes in a workflow segment are
 priced as plain input. Cache writes cost more, so such a cost can be too low.
 
+The batched generation's route schedules `system-attack-discovery-alert-retrieval`, `-generation`
+and `-validate` runs that no child route lists. They are listed per workflow id and each gets a
+segment under the batched generation run. All three cost 0: retrieval and validation have no model
+step (`no_model_call`), and the generation run's tokens are counted on the batched generation run
+(`counted_on`).
+
+Every record is compared with all runs of its space, read from
+`GET /api/workflows/workflow/executions`, and `quality.completeness` holds the result. A run without
+a segment, a segment the listing does not show or a failed read makes the total `unattributed`, and
+a journey that did not already fail then fails. That route hides managed runs from a user without
+the `readManagedExecution` privilege, which shows up as segments that are not listed.
+
 `system-security-hunt-execute` calls the model from a Kibana route. Its tokens come from the
 `.kibana-inference-token-usage` rows of the run (feature `alertzero_hunt_sweep`, the run's space,
 from the seed on), which the `alertzero_real_llm` config set turns on; `quality.hunt_usage` says

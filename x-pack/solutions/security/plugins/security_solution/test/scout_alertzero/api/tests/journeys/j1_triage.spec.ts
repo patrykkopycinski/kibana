@@ -25,7 +25,7 @@ import {
   seedIncident,
   startScriptedModel,
   withWorker,
-  writeRunRecord,
+  writeCompleteRunRecord,
   type ChainTrace,
   type ForcedToolArgsPicker,
   type ScriptedModel,
@@ -378,20 +378,26 @@ apiTest.describe(
             await proposalsFor({ esClient, spaceId: space.spaceId, incidentId: seeded.incidentId })
           ).toHaveLength(1);
 
-          const { record, file } = await writeRunRecord(finalTrace, journey, {
-            dir: RUN_RECORD_DIR,
-            journey: 'j1_triage',
-            scenarioId: 'fp_approved_closed',
-            incidentId: seeded.incidentId,
-            gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
-            modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
-            milestones,
-            quality: {
-              workflow_statuses: statusesOf(finalTrace),
-              fp_alerts_closed: fpIds.length,
-              tp_alerts_open: tpIds.length,
-            },
-          });
+          const { record, file, completeness } = await writeCompleteRunRecord(
+            space,
+            finalTrace,
+            journey,
+            {
+              dir: RUN_RECORD_DIR,
+              journey: 'j1_triage',
+              scenarioId: 'fp_approved_closed',
+              incidentId: seeded.incidentId,
+              gitSha: process.env.BUILDKITE_COMMIT ?? 'local',
+              modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
+              milestones,
+              quality: {
+                workflow_statuses: statusesOf(finalTrace),
+                fp_alerts_closed: fpIds.length,
+                tp_alerts_open: tpIds.length,
+              },
+            }
+          );
+          expect(completeness).toMatchObject({ missing: [], not_listed: [] });
           const written = JSON.parse(await readFile(file, 'utf8'));
           expect(written.run_id).toBe(record.run_id);
         } finally {
@@ -441,7 +447,7 @@ apiTest.describe(
             await readAlertStates({ esClient, spaceId: space.spaceId, ids: alertIds }),
             'az:true_positive'
           );
-          const { file } = await writeRunRecord(trace, journey, {
+          const { file, completeness } = await writeCompleteRunRecord(space, trace, journey, {
             dir: RUN_RECORD_DIR,
             journey: 'j1_triage',
             scenarioId: 'benign_no_proposal',
@@ -450,6 +456,7 @@ apiTest.describe(
             modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
             milestones: {},
           });
+          expect(completeness).toMatchObject({ missing: [], not_listed: [] });
           expect(JSON.parse(await readFile(file, 'utf8')).scenario_id).toBe('benign_no_proposal');
         } finally {
           await cleanupSpace(setup);
@@ -507,7 +514,7 @@ apiTest.describe(
           });
           assertOpenTagged(states.slice(0, 2), 'az:inconclusive');
           assertOpenTagged(states.slice(2), 'az:true_positive');
-          const { file } = await writeRunRecord(finalTrace, journey, {
+          const { file, completeness } = await writeCompleteRunRecord(space, finalTrace, journey, {
             dir: RUN_RECORD_DIR,
             journey: 'j1_triage',
             scenarioId: 'fp_proposal_dismissed',
@@ -516,6 +523,7 @@ apiTest.describe(
             modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
             milestones: {},
           });
+          expect(completeness).toMatchObject({ missing: [], not_listed: [] });
           expect(JSON.parse(await readFile(file, 'utf8')).scenario_id).toBe(
             'fp_proposal_dismissed'
           );
@@ -569,7 +577,7 @@ apiTest.describe(
           expect(
             await proposalsFor({ esClient, spaceId: space.spaceId, incidentId: seeded.incidentId })
           ).toStrictEqual([]);
-          const { file } = await writeRunRecord(trace, journey, {
+          const { file, completeness } = await writeCompleteRunRecord(space, trace, journey, {
             dir: RUN_RECORD_DIR,
             journey: 'j1_triage',
             scenarioId: 'invalid_model_output_failed_closed',
@@ -578,6 +586,7 @@ apiTest.describe(
             modelPins: { model: 'scripted', feature: MODEL_FEATURES[0] },
             milestones: {},
           });
+          expect(completeness).toMatchObject({ missing: [], not_listed: [] });
           expect(JSON.parse(await readFile(file, 'utf8')).scenario_id).toBe(
             'invalid_model_output_failed_closed'
           );

@@ -72,6 +72,18 @@ export {
   type RunRecordInput,
   type Cost,
 } from './src/run_record';
+export {
+  readNestedGenerationRuns,
+  readSpaceRuns,
+  checkCompleteness,
+  compareRuns,
+  isComplete,
+  NESTED_RETRIEVAL_WORKFLOW_ID,
+  NESTED_GENERATION_WORKFLOW_ID,
+  NESTED_VALIDATE_WORKFLOW_ID,
+  type Completeness,
+} from './src/space_runs';
+export { writeCompleteRunRecord } from './src/complete_record';
 export { realModel, scriptedModel, type JourneyModel } from './src/model';
 export {
   scriptedReview,

@@ -44,6 +44,8 @@ export interface ChainNode {
   };
   /** Why the run is known to have called no model, so it costs 0 without usage. */
   noModelCall?: string;
+  /** The run whose segment holds the tokens of this run's model calls, so this one costs 0. */
+  countedOn?: string;
 }
 
 /** The root run and every run it started through `workflow.execute` or `workflow.executeAsync`, at any depth. */

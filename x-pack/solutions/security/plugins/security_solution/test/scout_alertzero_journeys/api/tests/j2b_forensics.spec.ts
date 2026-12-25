@@ -19,7 +19,7 @@ import {
   runsOf,
   startScriptedModel,
   withWorker,
-  writeRunRecord,
+  writeCompleteRunRecord,
   type ChainNode,
   type ChainTrace,
   type JourneyVerdict,
@@ -311,8 +311,13 @@ apiTest.describe(
       );
 
     /** Writes the record with the verdict the case asserted, `failed_closed` runs included. */
-    const recordRun = async (trace: ChainTrace, verdict: JourneyVerdict, scenarioId: string) =>
-      writeRunRecord(trace, verdict, {
+    const recordRun = async (
+      space: JourneySpace,
+      trace: ChainTrace,
+      verdict: JourneyVerdict,
+      scenarioId: string
+    ) => {
+      const { completeness } = await writeCompleteRunRecord(space, trace, verdict, {
         dir: path.join(os.tmpdir(), 'az-journey-j2b'),
         journey: 'j2b_forensics',
         scenarioId,
@@ -321,6 +326,8 @@ apiTest.describe(
         modelPins: { model: 'scripted' },
         milestones: {},
       });
+      expect(completeness).toMatchObject({ missing: [], not_listed: [] });
+    };
 
     for (const action of DEFEND_ACTIONS) {
       apiTest(
@@ -379,7 +386,7 @@ apiTest.describe(
             });
             seeded = outcome.seeded;
             const verdict = await expectDefendOutcome({ space, outcome, action });
-            await recordRun(outcome.trace, verdict, `defend_${action.id}`);
+            await recordRun(space, outcome.trace, verdict, `defend_${action.id}`);
           } finally {
             await teardown(esClient, space, seeded);
           }
@@ -518,7 +525,7 @@ apiTest.describe(
             skipped: DEFEND_ACTIONS.map(({ workflowId }) => workflowId),
           });
           expect(verdict.problems).toStrictEqual([]);
-          await recordRun(outcome.trace, verdict, 'benign_no_proposal');
+          await recordRun(space, outcome.trace, verdict, 'benign_no_proposal');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -578,7 +585,7 @@ apiTest.describe(
             skipped: [action.workflowId],
           });
           expect(verdict.problems).toStrictEqual([]);
-          await recordRun(outcome.trace, verdict, 'dismissed_no_action');
+          await recordRun(space, outcome.trace, verdict, 'dismissed_no_action');
         } finally {
           await teardown(esClient, space, seeded);
         }
@@ -611,7 +618,7 @@ apiTest.describe(
           });
           expect(verdict.problems).toStrictEqual([]);
           expect(await listProposals(space, outcome.seeded.investigationId)).toStrictEqual([]);
-          await recordRun(outcome.trace, verdict, 'invalid_failed_closed');
+          await recordRun(space, outcome.trace, verdict, 'invalid_failed_closed');
         } finally {
           await teardown(esClient, space, seeded);
         }

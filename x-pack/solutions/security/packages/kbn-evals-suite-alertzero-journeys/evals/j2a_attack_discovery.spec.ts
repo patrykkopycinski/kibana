@@ -32,6 +32,10 @@ import {
   WORKER_ID,
   withWorker,
   writeRunRecord,
+  checkCompleteness,
+  isComplete,
+  readNestedGenerationRuns,
+  type ChainNode,
 } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
@@ -216,27 +220,35 @@ evaluate.describe(
             model: space.inferenceId,
             price: pricing.pricePerMTokens,
           });
+          let nestedRuns: ChainNode[] = [];
+          try {
+            nestedRuns = await readNestedGenerationRuns(space, followed.nodes, {
+              since: milestones.seeded,
+              timeoutMs: SUMMARY_TIMEOUT_MS,
+            });
+          } catch (error) {
+            readErrors.push(`nested generation runs: ${String(error)}`);
+          }
+          const nodes = [...generation.trace.nodes, ...nestedRuns, ...summary.nodes];
+          const completeness = await checkCompleteness(space, nodes);
           // The summary runs cost money too, so the record holds them; the verdict does not.
-          const { file } = await writeRunRecord(
-            { ...followed, nodes: [...generation.trace.nodes, ...summary.nodes] },
-            journey,
-            {
-              ...recordInput(),
-              sharedUsage: summary.sharedUsage,
-              partialTrace: summary.partialTrace,
-              quality: {
-                summary_usage: summary.record,
-                ...quality,
-                pricing: pricing.record,
-                generation_usage: generation.record,
-                proposals_approved: approved,
-                decision_errors: decisionErrors,
-                read_errors: readErrors,
-                summary_runs: summaryRuns?.map(({ status }) => status) ?? 'unreadable',
-                investigations,
-              },
-            }
-          );
+          const { file } = await writeRunRecord({ ...followed, nodes }, journey, {
+            ...recordInput(),
+            completeness,
+            sharedUsage: summary.sharedUsage,
+            partialTrace: summary.partialTrace,
+            quality: {
+              summary_usage: summary.record,
+              ...quality,
+              pricing: pricing.record,
+              generation_usage: generation.record,
+              proposals_approved: approved,
+              decision_errors: decisionErrors,
+              read_errors: readErrors,
+              summary_runs: summaryRuns?.map(({ status }) => status) ?? 'unreadable',
+              investigations,
+            },
+          });
           recorded();
           log.info(`Run record: ${file}`);
 
@@ -249,6 +261,7 @@ evaluate.describe(
           expect(hasHandoffBehindGate(followed), 'a handoff behind the proposal gate').toBe(true);
           expect(decisionErrors).toStrictEqual([]);
           expect(readErrors).toStrictEqual([]);
+          expect(isComplete(completeness), JSON.stringify(completeness)).toBe(true);
           const ran = summaryRuns?.filter(({ status }) => status !== 'cancelled') ?? [];
           expect(ran.map(({ status }) => status)).toStrictEqual(ran.map(() => 'completed'));
         };
@@ -256,7 +269,15 @@ evaluate.describe(
         try {
           await namingSecondReview(
             () => secondReview,
-            () => recordingFailedRun({ input: recordInput, log }, journeyRun)
+            () =>
+              recordingFailedRun(
+                {
+                  input: recordInput,
+                  completeness: (nodes) => checkCompleteness(space, nodes),
+                  log,
+                },
+                journeyRun
+              )
           );
         } finally {
           await esClient.deleteByQuery({

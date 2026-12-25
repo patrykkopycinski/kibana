@@ -228,21 +228,21 @@ describe('addTokenUsage for the hunt', () => {
 
 describe('reasoning tokens', () => {
   it('prices the generation of the first live J2a run with its reasoning as output', async () => {
-    const { client } = esWith([
-      {
-        _source: {
-          token_usage: {
-            prompt_tokens: 5787,
-            completion_tokens: 1256,
-            thinking_tokens: 397,
-            total_tokens: 7440,
-            // Inferred from the run's recorded cost: all the input at the cache write price.
-            cache_write_tokens: 5787,
-          },
-          inference: { connector_id: args.model },
+    // The run had two rows: 5787 input tokens, 5781 of them cache writes. The split between
+    // the rows is assumed; the record holds their sum.
+    const usageRow = (prompt: number, completion: number, thinking: number, written: number) => ({
+      _source: {
+        token_usage: {
+          prompt_tokens: prompt,
+          completion_tokens: completion,
+          thinking_tokens: thinking,
+          total_tokens: prompt + completion + thinking,
+          cache_write_tokens: written,
         },
+        inference: { connector_id: args.model },
       },
-    ]);
+    });
+    const { client } = esWith([usageRow(3000, 700, 200, 2997), usageRow(2787, 556, 197, 2784)]);
     const { trace: priced } = await addTokenUsage({
       ...args,
       esClient: client,

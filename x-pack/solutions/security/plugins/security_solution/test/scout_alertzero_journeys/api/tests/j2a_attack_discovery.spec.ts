@@ -28,7 +28,7 @@ import {
   seedIncident,
   startScriptedModel,
   withWorker,
-  writeRunRecord,
+  writeCompleteRunRecord,
   type ChainNode,
   type ChainTrace,
   type SpaceArgs,
@@ -545,8 +545,8 @@ apiTest.describe(
       outcome: JourneyOutcome,
       verdict: ReturnType<typeof assertJourney>,
       scenarioId: string
-    ) =>
-      writeRunRecord(outcome.trace, verdict, {
+    ) => {
+      const written = await writeCompleteRunRecord(outcome.space, outcome.trace, verdict, {
         dir: path.join(os.tmpdir(), 'az-journey-j2a'),
         journey: 'j2a_attack_discovery',
         scenarioId,
@@ -555,6 +555,9 @@ apiTest.describe(
         modelPins: { model: 'scripted' },
         milestones: outcome.milestones,
       });
+      expect(written.completeness).toMatchObject({ missing: [], not_listed: [] });
+      return written;
+    };
 
     apiTest(
       'TP: the approved handoff proposal runs action_handoff_to_forensics',

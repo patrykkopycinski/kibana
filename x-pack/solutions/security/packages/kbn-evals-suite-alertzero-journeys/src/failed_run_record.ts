@@ -7,6 +7,7 @@
 
 import {
   writeRunRecord,
+  type Completeness,
   type ChainTrace,
   type RunRecordInput,
 } from '@kbn/alertzero-journey-harness';
@@ -25,6 +26,8 @@ export interface FailedRunRecord {
   input: () => RunRecordInput & { dir: string };
   /** Replaces the root's per-space workflow id, as the journey's own record does. */
   rootWorkflowId?: string;
+  /** Compares the failed run's segments with every run of its space. */
+  completeness?: (nodes: ChainTrace['nodes']) => Promise<Completeness>;
   log: { info: (message: string) => void; error: (message: string) => void };
 }
 
@@ -34,7 +37,7 @@ export interface FailedRunRecord {
  * the run's own error.
  */
 export const recordingFailedRun = async (
-  { input, rootWorkflowId, log }: FailedRunRecord,
+  { input, rootWorkflowId, completeness, log }: FailedRunRecord,
   journey: (trace: JourneyTrace) => Promise<void>
 ): Promise<void> => {
   let last: ChainTrace | undefined;
@@ -78,6 +81,7 @@ export const recordingFailedRun = async (
           {
             ...rest,
             partialTrace: true,
+            ...(completeness ? { completeness: await completeness(nodes) } : {}),
             quality: {
               ...quality,
               run_error: String(error),

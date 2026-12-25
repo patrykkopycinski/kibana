@@ -26,6 +26,8 @@ import {
   SUMMARY_WORKFLOW_ID,
   withWorker,
   writeRunRecord,
+  checkCompleteness,
+  isComplete,
   type AlertState,
   type ChainTrace,
   type IncidentProposal,
@@ -151,7 +153,12 @@ evaluate.describe(
           pricePerMTokens: pricing.pricePerMTokens,
           quality: { pricing: pricing.record },
         });
-        const failedRun = { input: recordInput, rootWorkflowId: WORKER_ID, log };
+        const failedRun = {
+          input: recordInput,
+          rootWorkflowId: WORKER_ID,
+          completeness: (nodes: ChainTrace['nodes']) => checkCompleteness(space, nodes),
+          log,
+        };
 
         await recordingFailedRun(failedRun, async ({ keep, guard, recorded }) => {
           const seeded = await seedIncident({
@@ -267,8 +274,10 @@ evaluate.describe(
           // Written before any assertion, so a failed journey still leaves its record.
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const recordTrace = { ...hunt.trace, nodes: [...hunt.trace.nodes, ...summary.nodes] };
+          const completeness = await checkCompleteness(space, recordTrace.nodes);
           const { file } = await writeRunRecord(recordTrace, journey, {
             ...recordInput(),
+            completeness,
             sharedUsage: summary.sharedUsage,
             partialTrace: summary.partialTrace,
             quality: {
@@ -288,6 +297,7 @@ evaluate.describe(
           recorded();
           log.info(`Run record: ${file}`);
 
+          expect(isComplete(completeness), JSON.stringify(completeness)).toBe(true);
           // A failed run first: an analysis that failed also leaves nothing to close.
           expect(trace.nodes.filter(({ status }) => status === 'failed')).toStrictEqual([]);
           if (closeHalf === 'not_exercised' && verdicts && confidenceFloor !== undefined) {

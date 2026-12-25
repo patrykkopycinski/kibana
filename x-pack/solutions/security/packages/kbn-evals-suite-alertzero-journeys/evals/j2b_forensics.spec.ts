@@ -35,6 +35,8 @@ import {
   SUMMARY_WORKFLOW_ID,
   withWorker,
   writeRunRecord,
+  checkCompleteness,
+  isComplete,
   type ChainNode,
   type ChainTrace,
   type SpaceArgs,
@@ -324,12 +326,15 @@ evaluate.describe(
             model: space.inferenceId,
             price: pricing.pricePerMTokens,
           });
+          const nodes = [...followed.nodes, ...summary.nodes];
+          const completeness = await checkCompleteness(space, nodes);
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(
-            { ...followed, nodes: [...followed.nodes, ...summary.nodes] },
+            { ...followed, nodes },
             { ...journey, problems, passed: problems.length === 0 },
             {
               ...recordInput(),
+              completeness,
               sharedUsage: summary.sharedUsage,
               partialTrace: summary.partialTrace,
               quality: {
@@ -350,12 +355,16 @@ evaluate.describe(
           expect(problems).toStrictEqual([]);
           expect(decisionErrors).toStrictEqual([]);
           expect(readErrors).toStrictEqual([]);
+          expect(isComplete(completeness), JSON.stringify(completeness)).toBe(true);
           const ran = summaryRuns?.filter(({ status }) => status !== 'cancelled') ?? [];
           expect(ran.map(({ status }) => status)).toStrictEqual(ran.map(() => 'completed'));
         };
 
         try {
-          await recordingFailedRun({ input: recordInput, log }, journeyRun);
+          await recordingFailedRun(
+            { input: recordInput, completeness: (nodes) => checkCompleteness(space, nodes), log },
+            journeyRun
+          );
         } finally {
           await esClient.deleteByQuery({
             index: [...new Set(seed.events.map(({ index }) => index))],

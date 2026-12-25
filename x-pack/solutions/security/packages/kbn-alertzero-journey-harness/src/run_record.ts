@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
 import path from 'path';
 import type { ChainNode, ChainTrace } from './chain';
+import { isComplete, type Completeness } from './space_runs';
 import type { JourneyVerdict } from './verdict';
 
 export interface RunRecordInput {
@@ -22,6 +23,11 @@ export interface RunRecordInput {
   quality?: Record<string, unknown>;
   /** The trace may miss runs or usage, as after a failed run: the total cost is `unattributed`. */
   partialTrace?: boolean;
+  /**
+   * The record's segments against every run of its space. An incomplete record is a partial
+   * trace.
+   */
+  completeness?: Completeness;
   /**
    * The summed usage of runs whose calls cannot be told apart. Those segments stay
    * `unattributed`; the totals include the sum once instead of them.
@@ -67,6 +73,8 @@ export interface RunRecord {
     };
     cost_usd: Cost;
     no_model_call?: string;
+    /** The run's model calls are counted on this run's segment, so this one costs 0. */
+    counted_on?: string;
     /** The run's cost is part of `totals.shared_usage`, not of this segment. */
     shared_usage?: true;
   }>;
@@ -90,6 +98,7 @@ export interface RunRecord {
  */
 const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
   'system-security-attack-discovery-batched-generation',
+  'system-attack-discovery-generation',
   'system-security-attack-discovery-fp-tp-analysis',
   'system-security-coverage-review',
   'system-security-floor-alert-analysis',
@@ -130,9 +139,12 @@ export const usageCost = (
 };
 
 const segmentCost = (
-  { workflowId, usage, noModelCall }: ChainNode,
+  { workflowId, usage, noModelCall, countedOn }: ChainNode,
   price: RunRecordInput['pricePerMTokens']
 ): Cost => {
+  if (countedOn) {
+    return 0;
+  }
   if (!usage || usage.inputTokens + usage.outputTokens === 0) {
     return !noModelCall && MODEL_CALLING_WORKFLOW_IDS.has(workflowId) ? 'unattributed' : 0;
   }
@@ -148,7 +160,9 @@ export const buildRunRecord = (
   const shared = input.sharedUsage;
   const sharedIds = new Set(shared?.executionIds);
   const segments = trace.nodes.map((node) => {
-    const { executionId, workflowId, usage, status, noModelCall } = node;
+    const { executionId, workflowId, status, noModelCall, countedOn } = node;
+    // Tokens counted on another segment are not repeated here.
+    const usage = countedOn ? undefined : node.usage;
     return {
       workflow_execution_id: executionId,
       workflow_id: workflowId,
@@ -162,6 +176,7 @@ export const buildRunRecord = (
       },
       cost_usd: segmentCost(node, input.pricePerMTokens),
       ...(noModelCall ? { no_model_call: noModelCall } : {}),
+      ...(countedOn ? { counted_on: countedOn } : {}),
       ...(sharedIds.has(executionId) ? { shared_usage: true as const } : {}),
     };
   });
@@ -186,11 +201,17 @@ export const buildRunRecord = (
     model_pins: input.modelPins,
     milestones: input.milestones,
     segments,
-    quality: { ...input.quality, verdict },
+    quality: {
+      ...input.quality,
+      ...(input.completeness ? { completeness: input.completeness } : {}),
+      verdict,
+    },
     totals: {
       tokens: segments.reduce((sum, { tokens }) => sum + tokens.total, sharedTotals?.tokens ?? 0),
       cost_usd:
-        input.partialTrace || priced.length < costs.length
+        input.partialTrace ||
+        (input.completeness && !isComplete(input.completeness)) ||
+        priced.length < costs.length
           ? 'unattributed'
           : priced.reduce((sum, cost) => sum + cost, 0),
       segments: segments.length,

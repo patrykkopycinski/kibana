@@ -172,11 +172,19 @@ const runJourney = async (
   /** Workflows the case expects to end failed: any other failed run fails the case at once. */
   expectedFailed: readonly string[] = []
 ): Promise<JourneyOutcome> => {
+  // The review must not close its Investigation before the parallel attach has read it: attach
+  // starts a second review for a closed one, and the scripted analysis answers instantly.
+  let releaseAnalysis = () => {};
+  const attachFinished = new Promise<void>((resolve) => (releaseAnalysis = resolve));
   const model = startScriptedModel({
     proxy,
     log: space.log,
     pickStructuredAnswer: analysis,
     pickTextReply: pickGenerationReply,
+    holdReply: ({ tool_choice: choice }) =>
+      typeof choice === 'object' && choice?.function.name === 'structured_answer'
+        ? attachFinished
+        : undefined,
   });
   try {
     const incident = await seedIncident({ ...space, alerts: seededAlerts() });
@@ -212,6 +220,19 @@ const runJourney = async (
         const reviewId = reviews[0].executionId;
         const investigationId = await waitForInvestigationId(space, reviewId, STEP_READ_TIMEOUT_MS);
         milestones.investigation_opened = new Date().toISOString();
+        await followSettlingChain({
+          ...space,
+          rootExecutionId: worker.executionId,
+          timeoutMs: CHAIN_TIMEOUT_MS,
+          until: logChain(space.log, (current) => {
+            const attaches = runsOf(current, ATTACH_WORKFLOW_ID);
+            return (
+              attaches.length > 0 &&
+              attaches.every(({ status }) => status === 'completed' || status === 'failed')
+            );
+          }),
+        });
+        releaseAnalysis();
 
         if (decision) {
           const proposals = await waitFor(
@@ -269,6 +290,7 @@ const runJourney = async (
     expect(model.unmatchedRequestCount()).toBe(0);
     return outcome;
   } finally {
+    releaseAnalysis();
     model.stop();
   }
 };

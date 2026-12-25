@@ -77,6 +77,32 @@ describe('scripted model text replies', () => {
     model.stop();
   });
 
+  it('sends a reply only once the test stops holding it', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const heldMessages: unknown[] = [];
+    const model = startScriptedModel({
+      proxy,
+      log,
+      pickStructuredAnswer: () => undefined,
+      holdReply: (body) => {
+        heldMessages.push(body.messages[0].content);
+        return held;
+      },
+    });
+    let answered = false;
+    const content = ask(force('set_title')).then((value) => {
+      answered = true;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(heldMessages).toStrictEqual(['Classify.']);
+    expect(answered).toBe(false);
+    release();
+    expect(await content).toMatchObject([{ function: { name: 'set_title' } }]);
+    model.stop();
+  });
+
   it('keeps the default text for an unknown forced tool call when no picker is given', async () => {
     const model = startScriptedModel({
       proxy,

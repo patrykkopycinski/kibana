@@ -145,6 +145,7 @@ export const startScriptedModel = ({
   pickTextReply,
   pickForcedToolArgs,
   pickToolCall,
+  holdReply,
 }: {
   proxy: LlmProxy;
   log: ToolingLog;
@@ -155,6 +156,8 @@ export const startScriptedModel = ({
   pickForcedToolArgs?: ForcedToolArgsPicker;
   /** Calls a tool on an unforced request, before the text reply is considered. */
   pickToolCall?: ToolCallPicker;
+  /** Delays the reply to a request until the returned promise resolves, to order parallel runs. */
+  holdReply?: (body: ProxyRequestBody) => Promise<void> | undefined;
 }): ScriptedModel => {
   let stopped = false;
   const answeredToolCalls: string[] = [];
@@ -168,40 +171,43 @@ export const startScriptedModel = ({
   const answerNextRequest = async (): Promise<void> => {
     let waiting = true;
     try {
-      await proxy
-        .intercept({
-          name: 'scripted-model',
-          // The proxy calls `responseMock` twice per request but `when` once, so the calls are
-          // recorded here.
-          when: (body) => {
-            if (!waiting || stopped) {
-              return false;
-            }
-            const forced = forcedCall(body, pickStructuredAnswer, pickForcedToolArgs);
-            if (forced) {
-              (forced.args ? answeredToolCalls : unansweredToolCalls).push(forced.toolName);
-            }
-            return true;
-          },
-          responseMock: (body) => {
-            const message = reply(
-              body,
-              pickStructuredAnswer,
-              pickTextReply,
-              pickForcedToolArgs,
-              pickToolCall
-            );
-            if (
-              typeof message === 'object' &&
-              !Array.isArray(message) &&
-              message.tool_calls !== undefined
-            ) {
-              toolCalls.push(...message.tool_calls.map(({ function: { name } }) => name));
-            }
-            return message;
-          },
-        })
-        .completeAfterIntercept();
+      const interception = proxy.intercept({
+        name: 'scripted-model',
+        // The proxy calls `responseMock` twice per request but `when` once, so the calls are
+        // recorded here.
+        when: (body) => {
+          if (!waiting || stopped) {
+            return false;
+          }
+          const forced = forcedCall(body, pickStructuredAnswer, pickForcedToolArgs);
+          if (forced) {
+            (forced.args ? answeredToolCalls : unansweredToolCalls).push(forced.toolName);
+          }
+          return true;
+        },
+        responseMock: (body) => {
+          const message = reply(
+            body,
+            pickStructuredAnswer,
+            pickTextReply,
+            pickForcedToolArgs,
+            pickToolCall
+          );
+          if (
+            typeof message === 'object' &&
+            !Array.isArray(message) &&
+            message.tool_calls !== undefined
+          ) {
+            toolCalls.push(...message.tool_calls.map(({ function: { name } }) => name));
+          }
+          return message;
+        },
+      });
+      if (holdReply) {
+        const { requestBody } = await interception.waitForIntercept();
+        await holdReply(requestBody);
+      }
+      await interception.completeAfterIntercept();
     } catch (err) {
       log.debug(`Scripted model: ${err instanceof Error ? err.message : String(err)}`);
     } finally {

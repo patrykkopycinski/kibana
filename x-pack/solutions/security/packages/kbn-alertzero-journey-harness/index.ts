@@ -155,3 +155,13 @@ export {
   writeCoverageGap,
   readGapStatus,
 } from './src/j5';
+export {
+  installPrebuiltRulesPackage,
+  preparePrebuiltCatalogue,
+  PREBUILT_RULES_PACKAGE,
+  FLEET_BULK_INSTALL_PATH,
+  FLEET_API_VERSION,
+  PREBUILT_RULES_INSTALLATION_REVIEW_PATH,
+  PREBUILT_RULES_INTERNAL_API_VERSION,
+  type PrebuiltCatalogue,
+} from './src/prebuilt_rules';

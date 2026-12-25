@@ -46,6 +46,7 @@ const resultOf = (overrides: Partial<J5Result> = {}): J5Result => ({
   runs: [{ executionId: 'action-run', workflowId: CREATE_RULE_ACTION_ID }],
   rules: [{ rule_id: 'r', name: rule.name, query, enabled: true }],
   gapStatus: 'processed',
+  catalogue: { packageVersion: '9.9.9', installableRules: 1500 },
   match: {
     seeded: 3,
     expected: 3,
@@ -81,6 +82,13 @@ describe('j5Problems', () => {
     expect(problemsOf({ verdict })).toStrictEqual([
       expect.stringMatching(/^the coverage check was not exercised/),
     ]);
+  });
+
+  it('records the prebuilt catalogue the coverage check could search', () => {
+    expect(j5Quality(resultOf({})).prebuilt_catalogue).toStrictEqual({
+      packageVersion: '9.9.9',
+      installableRules: 1500,
+    });
   });
 
   it('fails as not_exercised, naming the rule the model names', () => {

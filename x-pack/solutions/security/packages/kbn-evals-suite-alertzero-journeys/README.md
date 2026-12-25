@@ -289,7 +289,18 @@ node scripts/evals start --suite alertzero-journeys --model <connector-id> --jud
 One scenario, `uncovered_gap_new_rule`, one repetition, default agent routing. The space has one
 pending coverage gap: the in-house tool `acmeledger` run with `--export-all`. No prebuilt rule can
 know it, so "no coverage" is the correct answer. Three malicious and four benign process events are
-behind it. The package's sample rule `My First Rule` (`event.kind:event` over `logs-*`) matches any
+behind it.
+
+Before anything is seeded, J5 installs the latest `security_detection_engine` package through Fleet,
+so the stack needs network access to the Elastic package registry (`epr.elastic.co`) or a configured
+local one. No rule is installed. The setup fails when the space then has no installable prebuilt
+rule, and `quality.prebuilt_catalogue` records the package version and that number. The check proves
+only that a catalogue was there to search: not that the model searched it, or searched it well.
+
+The finding text names the tool and its flags (`acmeledger`, `--export-all`, `--dest`), so J5 does
+not measure rule-writing skill: the model can copy them into the query.
+
+The package's sample rule `My First Rule` (`event.kind:event` over `logs-*`) matches any
 event, these included; it is not treated as coverage. The Rule Coverage worker runs on `assisted` autonomy and the test approves the proposal
 to create the rule. Any other proposal is dismissed.
 

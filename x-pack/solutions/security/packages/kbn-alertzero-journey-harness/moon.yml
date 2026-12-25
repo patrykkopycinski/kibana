@@ -23,6 +23,8 @@ dependsOn:
   - '@kbn/scout-security'
   - '@kbn/ftr-llm-proxy'
   - '@kbn/tooling-log'
+  - '@kbn/core'
+  - '@kbn/fleet-plugin'
 tags:
   - test-helper
   - package

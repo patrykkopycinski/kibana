@@ -42,22 +42,18 @@ export const AGENT_BUILDER_API_VERSION = '2023-10-31';
 export const INVESTIGATION_STEP_ID = 'find_or_create_investigation';
 
 /**
- * Fleet package that carries the Elastic prebuilt detection rules catalog. The suite installs
- * the latest version, so the preflight fails when Elastic removes a rule the datasets expect.
+ * The prebuilt rules catalog. The suite installs the latest package version, so the preflight
+ * fails when Elastic removes a rule the datasets expect.
  */
-export const PREBUILT_RULES_PACKAGE = 'security_detection_engine';
-export const FLEET_BULK_INSTALL_PATH = '/api/fleet/epm/packages/_bulk';
-export const FLEET_API_VERSION = '2023-10-31';
+export {
+  PREBUILT_RULES_PACKAGE,
+  FLEET_BULK_INSTALL_PATH,
+  FLEET_API_VERSION,
+  PREBUILT_RULES_INSTALLATION_REVIEW_PATH,
+  PREBUILT_RULES_INTERNAL_API_VERSION,
+} from '@kbn/alertzero-journey-harness';
 
 export const DETECTION_RULES_API_VERSION = '2023-10-31';
-
-/**
- * Lists the prebuilt rules that are not installed. Internal security_solution route, not
- * exported from a package.
- */
-export const PREBUILT_RULES_INSTALLATION_REVIEW_PATH =
-  '/internal/detection_engine/prebuilt_rules/installation/_review';
-export const PREBUILT_RULES_INTERNAL_API_VERSION = '1';
 
 /** `search_inference_endpoints` internal API version. Not exported from a package. */
 export const SEARCH_INFERENCE_ENDPOINTS_API_VERSION = '1';

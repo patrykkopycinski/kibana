@@ -20,6 +20,7 @@ import {
   isChainSettled,
   isComplete,
   poll,
+  preparePrebuiltCatalogue,
   proposalsOfInvestigation,
   readChain,
   readExecutionWithOutput,
@@ -77,7 +78,7 @@ evaluate.describe(
   () => {
     evaluate(
       'uncovered_gap_new_rule: checks coverage on a real model, drafts a rule and creates it',
-      async ({ journeySpace, esClient, log }) => {
+      async ({ journeySpace, esClient, fetch, log }) => {
         evaluate.setTimeout(J5_TEST_TIMEOUT_MS);
         const milestones: Record<string, string> = {};
         const space = await journeySpace({
@@ -86,6 +87,8 @@ evaluate.describe(
           indexPatterns: ['logs-*'],
         });
         const { spaceId } = space;
+        // Before anything is seeded: without a catalogue "no coverage" proves nothing.
+        const catalogue = await preparePrebuiltCatalogue({ fetch, log, spaceId });
         const eventsIndex = gapEventsIndex(spaceId);
         const indicatorId = gapIndicatorId(spaceId);
         const seed = j5Seed(spaceId, eventsIndex);
@@ -103,7 +106,7 @@ evaluate.describe(
           modelPins: { ...model.pins, features: FEATURE_IDS.join(',') },
           milestones,
           pricePerMTokens: pricing.pricePerMTokens,
-          quality: { pricing: pricing.record },
+          quality: { pricing: pricing.record, prebuilt_catalogue: catalogue },
         });
 
         const journeyRun = async ({ keep, guard, recorded }: JourneyTrace) => {
@@ -258,6 +261,7 @@ evaluate.describe(
             rules: await read('the rules', () => readSpaceRules(space)),
             gapStatus: await read('the gap', () => readGapStatus(esClient, indicatorId)),
             match,
+            catalogue,
           };
           const journey = assertJourney(followed, {
             reached: j5ReachedWorkflows(verdictOf(verdict)),

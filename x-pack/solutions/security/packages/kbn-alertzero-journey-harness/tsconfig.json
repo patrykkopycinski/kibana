@@ -20,6 +20,8 @@
     "@kbn/proposals-common",
     "@kbn/scout-security",
     "@kbn/ftr-llm-proxy",
-    "@kbn/tooling-log"
+    "@kbn/tooling-log",
+    "@kbn/core",
+    "@kbn/fleet-plugin"
   ]
 }

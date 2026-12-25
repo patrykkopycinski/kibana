@@ -6,7 +6,7 @@
  */
 
 import { SYSTEM_SECURITY_WORKER_DETECTION_RULE_COVERAGE_ID } from '@kbn/alertzero-common';
-import { ELSER_DOWNLOAD_TIMEOUT_MS } from '@kbn/alertzero-journey-harness';
+import { ELSER_DOWNLOAD_TIMEOUT_MS, type PrebuiltCatalogue } from '@kbn/alertzero-journey-harness';
 
 // Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.
 const SWEEP_WORKFLOW_ID = 'system-security-coverage-worker';
@@ -19,6 +19,8 @@ export const CREATE_RULE_ACTION_ID = 'system-alertzero-action-create-rule';
 
 /** The longest each wait of the J5 run may take. */
 export const J5_TIME_BUDGET = {
+  /** Fleet downloads the prebuilt rules package from the registry and indexes its rules. */
+  prebuiltPackageMs: 5 * 60_000,
   elserMs: ELSER_DOWNLOAD_TIMEOUT_MS,
   firstExecutionMs: 90_000,
   /** Above the 10 minutes each of `coverage_check` and `draft_creation` may take. */
@@ -81,6 +83,8 @@ export interface J5Result {
   rules: readonly J5Rule[] | undefined;
   gapStatus: string | undefined;
   match: MatchCheck | undefined;
+  /** What the coverage check could have found, read before the worker started. */
+  catalogue: PrebuiltCatalogue;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -233,5 +237,6 @@ export const j5Quality = (result: J5Result) => {
     proposal: result.proposal ?? 'none',
     gap_status: result.gapStatus ?? 'unreadable',
     match: result.match ?? 'not_checked',
+    prebuilt_catalogue: result.catalogue,
   };
 };

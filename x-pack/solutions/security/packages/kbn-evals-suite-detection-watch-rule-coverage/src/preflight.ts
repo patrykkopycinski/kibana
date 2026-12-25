@@ -8,7 +8,10 @@
 import type { HttpHandler } from '@kbn/core/public';
 import type { EsClient } from '@kbn/scout';
 import type { ToolingLog } from '@kbn/tooling-log';
-import type { BulkInstallPackagesResponse } from '@kbn/fleet-plugin/common';
+import {
+  installPrebuiltRulesPackage,
+  PREBUILT_RULES_PACKAGE,
+} from '@kbn/alertzero-journey-harness';
 import { getInferenceEndpointId, type EvalConnector } from '@kbn/evals';
 import {
   ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID,
@@ -19,11 +22,8 @@ import {
   COVERAGE_CHECK_STEP_ID,
   COVERAGE_REVIEW_WORKFLOW_ID,
   EVAL_INDICATOR_TAG,
-  FLEET_API_VERSION,
   EVAL_SPACE_ID,
-  FLEET_BULK_INSTALL_PATH,
   INVESTIGATION_STEP_ID,
-  PREBUILT_RULES_PACKAGE,
   SEARCH_INFERENCE_ENDPOINTS_API_VERSION,
   WORKFLOWS_API_VERSION,
 } from './constants';
@@ -70,31 +70,6 @@ const assertWorkflowInstalled = async ({
     );
   }
   log.info(`Managed workflow ${COVERAGE_REVIEW_WORKFLOW_ID} is installed`);
-};
-
-/** The prebuilt rules catalog that `security.find_prebuilt_rules` searches comes from this package. */
-const installPrebuiltRulesPackage = async ({
-  fetch,
-  log,
-}: {
-  fetch: HttpHandler;
-  log: ToolingLog;
-}): Promise<void> => {
-  const name = PREBUILT_RULES_PACKAGE;
-  log.info(`Installing the latest ${name} (prebuilt rules catalog)`);
-  const { items } = await fetch<BulkInstallPackagesResponse>(FLEET_BULK_INSTALL_PATH, {
-    method: 'POST',
-    headers: { 'elastic-api-version': FLEET_API_VERSION },
-    body: JSON.stringify({ packages: [name], force: false }),
-  });
-  const item = items?.find((candidate) => candidate.name === name);
-  if (!item) {
-    throw new Error(`Fleet returned no install result for ${name}`);
-  }
-  if ('error' in item) {
-    throw new Error(`Fleet could not install ${name} (${item.statusCode}): ${item.error}`);
-  }
-  log.info(`Prebuilt rules catalog: ${name} ${item.version}`);
 };
 
 /**

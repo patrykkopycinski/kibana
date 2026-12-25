@@ -285,7 +285,8 @@ node scripts/evals start --suite alertzero-journeys --model <connector-id> --jud
 One scenario, `uncovered_gap_new_rule`, one repetition, default agent routing. The space has one
 pending coverage gap: the in-house tool `acmeledger` run with `--export-all`. No prebuilt rule can
 know it, so "no coverage" is the correct answer. Three malicious and four benign process events are
-behind it. The Rule Coverage worker runs on `assisted` autonomy and the test approves the proposal
+behind it. The package's sample rule `My First Rule` (`event.kind:event` over `logs-*`) matches any
+event, these included; it is not treated as coverage. The Rule Coverage worker runs on `assisted` autonomy and the test approves the proposal
 to create the rule. Any other proposal is dismissed.
 
 Passes when all of these hold:

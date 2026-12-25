@@ -109,3 +109,36 @@ tokens come from the token usage log like the hunt's (feature `alertzero_ad_gene
 with a row of another model, with more than one generation run in the trace, or when a read failed.
 Rows are written without the caller waiting and a batch can make several calls, so a late row
 beyond one per batch is not detected and the cost can then be too low.
+
+## J2b: Forensics to containment
+
+```sh
+node scripts/evals start --suite alertzero-journeys --model <connector-id> --judge <connector-id> --grep J2b
+```
+
+`evals/j2b_forensics.spec.ts` seeds what Alert Triage hands over (an open Investigation, the Attack
+Discovery alert it cites and a pending handoff indicator), starts the forensics worker and answers
+each proposal: a containment proposal is approved, the re-offer of an action that failed is
+dismissed, and the close proposal is approved. No agent is enrolled, so every approved defend action
+fails. The run record is written before any assertion.
+
+Seed (`src/j2b_seed.ts`): a script that downloads a program, which keeps reaching an external
+address and dumps LSASS, on one host, and ordinary activity on a second one. No value names the
+answer. The scripted J2b spec keeps its own data.
+
+Asserted:
+
+- the analysis verdict is `confirmed_incident`,
+- the worker, `run-endpoint-analysis`, proposal gate, close gate, create-proposal and close action
+  completed, and every run ended,
+- at least one containment proposal was made, every proposed action is in the catalog that
+  `/internal/alertzero/actions` serves, and none names the second host,
+- the only failed runs are approved defend actions, and each failed for lack of an enrolled agent,
+- the Investigation is closed, and the `investigation_summary` runs that were not cancelled
+  completed.
+
+Recorded under `quality`: `analysis` (verdict, rationale, timeline event and IoC counts),
+`proposals` (action, input, confidence, status, first offer or re-offer), `defend_actions`
+(`memory_dump` is `not_exercised`, as its category is `investigate`), `actions_list_tool` (`called`,
+`not_called` or `unknown`), `investigation_status`, `proposals_approved`, `proposals_dismissed`,
+`decision_errors`, `read_errors` and `summary_runs`. A value that could not be read is `unreadable`.

@@ -17,14 +17,11 @@ import {
   decide,
   GENERATION_WORKFLOW_ID,
   isChainSettled,
-  isTerminalRunStatus,
   J2A_FEATURE_IDS,
   poll,
   prepareGeneration,
   proposalsOfInvestigation,
-  PUBLIC_API_HEADERS,
   readChain,
-  readExecution,
   readInvestigation,
   realModel,
   REVIEW_WORKFLOW_ID,
@@ -36,7 +33,6 @@ import {
   withWorker,
   writeRunRecord,
   type ChainNode,
-  type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
@@ -57,6 +53,7 @@ import {
 } from '../src/j2a_reads';
 import { j2aSeed, type EndpointEvent } from '../src/j2a_seed';
 import { resolvePricing } from '../src/pricing';
+import { readSummaryRuns } from '../src/summary_runs';
 import { addTokenUsage, GENERATION_USAGE } from '../src/token_usage';
 
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
@@ -75,49 +72,6 @@ const indexEvents = async (esClient: EsClient, events: readonly EndpointEvent[])
     ]),
   });
   expect(bulk.items.filter((item) => item.create?.error)).toStrictEqual([]);
-};
-
-/**
- * The `investigation_summary` runs since `since`: event-triggered, so outside the chain. Waits
- * until all ended and one was not cancelled, since each journal note cancels the one in progress.
- */
-const readSummaryRuns = async (space: SpaceArgs, since: string): Promise<ChainNode[]> => {
-  const ids = await poll(
-    `${SUMMARY_WORKFLOW_ID} to end`,
-    async () => {
-      const response = await space.apiClient.get<{
-        results?: Array<{ id: string; startedAt?: string; status: ChainNode['status'] }>;
-      }>(`s/${space.spaceId}/api/workflows/workflow/${SUMMARY_WORKFLOW_ID}/executions`, {
-        headers: { ...space.headers, ...PUBLIC_API_HEADERS },
-        responseType: 'json',
-      });
-      if (response.statusCode !== 200) return undefined;
-      const runs = (response.body.results ?? []).filter(
-        ({ startedAt }) => startedAt !== undefined && Date.parse(startedAt) >= Date.parse(since)
-      );
-      const ended = runs.every(({ status }) => isTerminalRunStatus(status));
-      return ended && runs.some(({ status }) => status !== 'cancelled')
-        ? runs.map(({ id }) => id)
-        : undefined;
-    },
-    { timeoutMs: SUMMARY_TIMEOUT_MS }
-  );
-  return Promise.all(
-    ids.map(async (executionId) => {
-      const run = await poll(
-        `execution ${executionId} to be readable`,
-        () => readExecution({ ...space, executionId }),
-        { timeoutMs: 30_000 }
-      );
-      return {
-        executionId,
-        workflowId: SUMMARY_WORKFLOW_ID,
-        status: run.status,
-        startedAt: run.startedAt,
-        usage: run.usage,
-      };
-    })
-  );
 };
 
 evaluate.describe(
@@ -220,7 +174,8 @@ evaluate.describe(
             try {
               summaryRuns = await readSummaryRuns(
                 space,
-                firstReview.startedAt ?? milestones.seeded
+                firstReview.startedAt ?? milestones.seeded,
+                SUMMARY_TIMEOUT_MS
               );
             } catch (error) {
               summaryRuns = undefined;

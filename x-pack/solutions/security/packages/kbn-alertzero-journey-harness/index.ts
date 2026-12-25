@@ -107,3 +107,11 @@ export {
   J2A_FEATURE_IDS,
   asObject,
 } from './src/j2a';
+export {
+  createAlertsIndex,
+  createHandedOffInvestigation,
+  FORENSICS_RUN_ANALYSIS_WORKFLOW_ID,
+  FORENSICS_PROPOSAL_GATE_WORKFLOW_ID,
+  FORENSICS_CLOSE_GATE_WORKFLOW_ID,
+  CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID,
+} from './src/j2b';

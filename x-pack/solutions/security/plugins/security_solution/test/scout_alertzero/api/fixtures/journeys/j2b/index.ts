@@ -9,6 +9,8 @@ import { expect } from '@kbn/scout-security/api';
 import type { EsClient } from '@kbn/scout-security';
 import type { ExecutionStatus, WorkflowExecutionDto } from '@kbn/workflows';
 import {
+  createAlertsIndex,
+  createHandedOffInvestigation,
   expectStatus,
   INTERNAL_V1_HEADERS,
   isTerminalRunStatus,
@@ -107,58 +109,6 @@ export const waitForSemanticInference = async (
   );
 };
 
-const createInvestigation = async (space: SpaceArgs): Promise<string> => {
-  const created = await space.apiClient.post<{ id: string }>(
-    spaceUrl('api/agent_builder/conversations', space.spaceId),
-    {
-      headers: {
-        ...space.headers,
-        'kbn-xsrf': 'true',
-        'elastic-api-version': AGENT_BUILDER_API_VERSION,
-      },
-      responseType: 'json',
-      body: {
-        title: 'J2b seeded investigation',
-        template_id: 'investigation',
-        access_control: { access_mode: 'public' },
-        metadata: { status: 'open' },
-      },
-    }
-  );
-  expectStatus('Create the Investigation', created);
-  return created.body.id;
-};
-
-/**
- * Creates a space's security alerts index as the alerting framework does on its first alert: a
- * backing index behind the space alias, mapped from the template Kibana installs at start. Writing
- * to the bare alias name would auto-create an index that maps `host.name` as text, which the
- * worker's host aggregation is refused on.
- */
-const createAlertsIndex = async (
-  esClient: EsClient,
-  aliasOfSpace: (spaceId: string) => string,
-  spaceId: string
-): Promise<void> => {
-  const internalName = (id: string) => `.internal${aliasOfSpace(id)}-000001`;
-  const template = await waitFor(
-    `the index template of ${aliasOfSpace(spaceId)}`,
-    async () => {
-      const simulated = await esClient.indices.simulateIndexTemplate({
-        name: internalName('default'),
-      });
-      return simulated.template.mappings?.properties?.kibana ? simulated.template : undefined;
-    },
-    { timeoutMs: SEED_REQUEST_TIMEOUT_MS }
-  );
-  await esClient.indices.create({
-    index: internalName(spaceId),
-    aliases: { [aliasOfSpace(spaceId)]: { is_write_index: true, is_hidden: true } },
-    settings: { hidden: true, mapping: template.settings?.index?.mapping },
-    mappings: template.mappings,
-  });
-};
-
 /**
  * Seeds the state `action_handoff_to_forensics` leaves: an open Investigation, an Attack
  * Discovery alert on one host with two cited detection alerts, Defend telemetry for that host
@@ -170,34 +120,16 @@ export const seedHandoff = async (
   const { esClient, spaceId } = space;
   const marker = `j2b-${Date.now()}`;
   const attackDiscoveryId = `ad-${marker}`;
-  const investigationId = await createInvestigation(space);
+  const investigationId = await createHandedOffInvestigation(space, {
+    title: 'J2b seeded investigation',
+    reviewExecutionId: `j2b-review-${marker}`,
+  });
   const endpoints: SeededEndpoints = {
     investigated: `${marker}-agent-investigated`,
     other: `${marker}-agent-other`,
   };
   const alertTime = iso(10 * 60_000);
   const detectionAlertIds = [`${marker}-alert-1`, `${marker}-alert-2`];
-
-  // The Investigation, as the review that handed off left it.
-  const handedOff = await space.apiClient.patch(
-    spaceUrl(`internal/agent_builder/conversations/${investigationId}/metadata`, space.spaceId),
-    {
-      headers: {
-        ...space.headers,
-        'kbn-xsrf': 'true',
-        'x-elastic-internal-origin': 'kibana',
-      },
-      responseType: 'json',
-      body: {
-        metadata: {
-          status: 'open',
-          verdict: 'Handed off to Forensics Watch',
-          workflow_execution_ids: [`j2b-review-${marker}`],
-        },
-      },
-    }
-  );
-  expectStatus('Hand off the Investigation', handedOff);
 
   await createAlertsIndex(esClient, detectionAlertsIndex, spaceId);
   await createAlertsIndex(esClient, attackDiscoveryAlertsIndex, spaceId);

@@ -5,17 +5,19 @@
  * 2.0.
  */
 
+export {
+  FORENSICS_RUN_ANALYSIS_WORKFLOW_ID as RUN_ANALYSIS_WORKFLOW_ID,
+  FORENSICS_PROPOSAL_GATE_WORKFLOW_ID as PROPOSAL_GATE_WORKFLOW_ID,
+  FORENSICS_CLOSE_GATE_WORKFLOW_ID as CLOSE_GATE_WORKFLOW_ID,
+  CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID as CLOSE_ACTION_WORKFLOW_ID,
+} from '@kbn/alertzero-journey-harness';
+
 /** Name prefix of the space-scoped connector the journey points at the LLM proxy. */
 export const PROXY_CONNECTOR_NAME = 'scout-j2b-proxy';
 
 export const WORKER_ID = 'system-security-forensics-endpoint-analysis';
-export const RUN_ANALYSIS_WORKFLOW_ID = 'system-security-forensics-run-endpoint-analysis';
-export const PROPOSAL_GATE_WORKFLOW_ID = 'system-security-forensics-proposal-gate';
-export const CLOSE_GATE_WORKFLOW_ID = 'system-security-forensics-close-investigation-gate';
 export const CREATE_PROPOSAL_WORKFLOW_ID = 'system-create-alertzero-proposal';
 export const JOURNAL_NOTE_WORKFLOW_ID = 'system-alertzero-journal-note';
-export const CLOSE_ACTION_WORKFLOW_ID =
-  'system-alertzero-action-close-attack-discovery-investigation';
 export const CLOSE_ATTACK_WORKFLOW_ID = 'system-alertzero-close-attack-and-alerts';
 
 export const FORENSICS_AI_INDEX_ID = 'security-investigations';

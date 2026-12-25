@@ -71,12 +71,16 @@ describe('l4AlertDocuments', () => {
     expect(keys[0]).not.toBe(keys[2]);
   });
 
+  it('scores all four alerts alike', () => {
+    expect(new Set(alerts.map((alert) => alert['kibana.alert.risk_score'])).size).toBe(1);
+    expect(new Set(alerts.map((alert) => alert['kibana.alert.severity'])).size).toBe(1);
+  });
+
   it('keeps the rest of the J1 alert', () => {
-    const [j1] = j1AlertDocuments('space-a', 'rule-a');
+    expect(alerts).toHaveLength(j1AlertDocuments('space-a', 'rule-a').length);
     expect(alerts[0]).toMatchObject({
       'kibana.alert.rule.uuid': 'rule-a',
       'kibana.alert.workflow_status': 'open',
-      'kibana.alert.risk_score': j1['kibana.alert.risk_score'],
     });
   });
 });

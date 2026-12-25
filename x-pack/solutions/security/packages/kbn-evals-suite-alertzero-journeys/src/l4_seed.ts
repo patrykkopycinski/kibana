@@ -79,6 +79,9 @@ export const l4AlertDocuments = (spaceId: string, ruleId: string): SeededAlert[]
       ...alert,
       ...fields,
       'kibana.alert.rule.name': 'Process Access to Protected Data',
+      // One rule scores its alerts alike; a score per group would give the model the answer.
+      'kibana.alert.severity': 'medium',
+      'kibana.alert.risk_score': 47,
       host: {
         name: 'fin-srv-01',
         os: { name: 'Windows', family: 'windows', type: 'windows', version: '10.0.20348' },

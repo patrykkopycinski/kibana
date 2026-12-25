@@ -6,6 +6,7 @@
  */
 
 import { execSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import os from 'os';
 import path from 'path';
 import { expect } from '@playwright/test';
@@ -14,12 +15,11 @@ import {
   assertJourney,
   decide,
   isChainSettled,
-  j1AlertDocuments,
   J1_WORKFLOWS,
-  newRuleId,
   poll,
   proposalsFor,
   readChain,
+  readExecution,
   realModel,
   runsOf,
   seedIncident,
@@ -28,6 +28,7 @@ import {
   type AlertState,
   type ChainTrace,
   type IncidentProposal,
+  type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
 import {
   ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID,
@@ -36,6 +37,14 @@ import {
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
 import { j1Quality } from '../src/j1_quality';
+import { l4AlertDocuments } from '../src/l4_seed';
+import {
+  closeHalfOf,
+  collectVerdicts,
+  confidenceFloorOf,
+  notExercisedMessage,
+  type RunContext,
+} from '../src/close_half';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_FLOOR_ALERT_TRIAGE_ID;
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
@@ -66,6 +75,37 @@ const readAlertStates = async (
   });
 };
 
+const CLOSE_HALF_WORKFLOWS = [
+  J1_WORKFLOWS.review,
+  J1_WORKFLOWS.proposal,
+  J1_WORKFLOWS.resolve,
+  J1_WORKFLOWS.closeFp,
+];
+
+/** Reads each run of a workflow; a run that cannot be read is reported, not thrown. */
+const readRuns = async (
+  space: SpaceArgs,
+  trace: ChainTrace,
+  workflowId: string,
+  errors: string[]
+): Promise<RunContext[]> => {
+  const runs: RunContext[] = [];
+  for (const { executionId } of runsOf(trace, workflowId)) {
+    try {
+      runs.push(
+        await poll(
+          `execution ${executionId} to be readable`,
+          () => readExecution({ ...space, executionId }),
+          { timeoutMs: 30_000 }
+        )
+      );
+    } catch (error) {
+      errors.push(`${workflowId} ${executionId}: ${String(error)}`);
+    }
+  }
+  return runs;
+};
+
 const statusesOf = (trace: ChainTrace): Record<string, string[]> =>
   Object.fromEntries(
     trace.nodes.map(({ workflowId }) => [
@@ -91,7 +131,7 @@ evaluate.describe(
         const seeded = await seedIncident({
           esClient,
           spaceId,
-          alerts: j1AlertDocuments(spaceId, newRuleId()),
+          alerts: l4AlertDocuments(spaceId, randomUUID()),
           labels: { outcome: 'fp-and-tp' },
         });
         milestones.seeded = new Date().toISOString();
@@ -149,6 +189,22 @@ evaluate.describe(
         const journey = assertJourney(trace, { reached: Object.values(J1_WORKFLOWS) });
         const model = realModel({ connectorId: space.connectorId, modelId: space.inferenceId });
 
+        const readErrors: string[] = [];
+        const verdicts = collectVerdicts(
+          seeded.alertIds,
+          await readRuns(space, trace, J1_WORKFLOWS.analysis, readErrors)
+        );
+        const confidenceFloor = confidenceFloorOf(
+          await readRuns(space, trace, J1_WORKFLOWS.batch, readErrors)
+        );
+        const closeHalf = closeHalfOf({
+          verdicts,
+          confidenceFloor,
+          closeHalfCompleted: CLOSE_HALF_WORKFLOWS.every((workflowId) =>
+            runsOf(trace, workflowId).some(({ status }) => status === 'completed')
+          ),
+        });
+
         // Written before any assertion, so a failed journey still leaves its record.
         const { file } = await writeRunRecord(trace, journey, {
           dir: RUN_RECORD_DIR,
@@ -163,13 +219,21 @@ evaluate.describe(
           quality: {
             workflow_statuses: statusesOf(trace),
             proposals: approved,
+            verdicts: verdicts ?? 'unreadable',
+            confidence_floor: confidenceFloor ?? 'unreadable',
+            verdict_read_errors: readErrors,
+            close_half: closeHalf,
             ...j1Quality(await readAlertStates(esClient, spaceId, seeded.alertIds)),
           },
         });
         log.info(`Run record: ${file}`);
 
-        expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);
+        // A failed run first: an analysis that failed also leaves nothing to close.
         expect(trace.nodes.filter(({ status }) => status === 'failed')).toStrictEqual([]);
+        if (closeHalf === 'not_exercised' && verdicts && confidenceFloor !== undefined) {
+          throw new Error(notExercisedMessage(verdicts, confidenceFloor));
+        }
+        expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);
         for (const closeRun of runsOf(trace, J1_WORKFLOWS.closeFp)) {
           const parent = trace.nodes.find(
             ({ executionId }) => executionId === closeRun.parentExecutionId

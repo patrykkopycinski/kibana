@@ -23,17 +23,33 @@ One JSON file per run, `<journey>-<run_id>.json`, in `$ALERTZERO_JOURNEY_RUN_REC
 assertions, so a failed run has one too. Cost is `unattributed` for every model call, because the
 suite sets no price table.
 
+## Seed
+
+J1 seeds `src/l4_seed.ts`: the J1 alerts with command line and args, code signature, parent
+process, file hash and host OS on all four. Two are a signed backup job started by the task
+scheduler, two an unsigned binary in a temp folder dumping LSASS memory. No value names the
+answer. The scripted J1 spec keeps its own data.
+
 ## Asserted and recorded
 
 Asserted (the test fails):
 
-- every workflow of the journey ran and at least one run of it completed,
-- no run failed, and every run ended,
+- no run failed,
+- when the verdicts and the floor can be read, at least one alert was a `false_positive` at or
+  above the confidence floor. When none was, the message lists every verdict and its confidence,
+- every workflow of the journey ran and at least one run of it completed, and every run ended,
 - a close action was started by the proposal resolve run.
 
-Recorded under `quality`, never asserted: the workflow statuses, the proposals and their alerts,
-and how many false positives were closed and true positives left open.
+Recorded under `quality`, never asserted on their own: the workflow statuses, the proposals and
+their alerts, how many false positives were closed and true positives left open, and:
 
-J1 reaches the review and the close only if the model proposes a closure. When it does not, the
-test fails on the workflows that did not run, and `quality.alert_states` shows what the model
-decided.
+- `verdicts`: per seeded alert the expected label and the model's `classification`,
+  `confidence_score` and `rationale`, or `verdict: "missing"`; `"unreadable"` when no analysis run
+  had a readable output,
+- `confidence_floor`: the input the batch run was started with, or `"unreadable"`,
+- `verdict_read_errors`: the executions that could not be read,
+- `close_half`: `not_exercised` (nothing to close), `broken` (there was a candidate, or it could
+  not be told, and one of the review, proposal, resolve and close workflows has no completed run)
+  or `exercised`.
+
+A `not_exercised` run fails, and does not count as coverage of those four workflows.

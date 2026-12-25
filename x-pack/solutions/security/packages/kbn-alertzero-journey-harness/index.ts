@@ -38,6 +38,7 @@ export {
 export {
   followChain,
   readChain,
+  readExecution,
   runsOf,
   descendsFromRoot,
   descendantsOfRoot,

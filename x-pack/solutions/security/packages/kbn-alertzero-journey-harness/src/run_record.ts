@@ -8,7 +8,7 @@
 import { randomUUID } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
 import path from 'path';
-import type { ChainTrace } from './chain';
+import type { ChainNode, ChainTrace } from './chain';
 import type { JourneyVerdict } from './verdict';
 
 export interface RunRecordInput {
@@ -20,9 +20,15 @@ export interface RunRecordInput {
   /** Milestone name to the time it was reached, as an ISO string. */
   milestones: Record<string, string>;
   quality?: Record<string, unknown>;
-  /** Cost of a token, in USD per million tokens. Absent: the cost is recorded as 0. */
-  pricePerMTokens?: { input: number; output: number };
+  /**
+   * USD per million tokens. Without it, or without `cached` for a segment that read from the
+   * cache, the cost of a segment that called a model is recorded as `unattributed`.
+   */
+  pricePerMTokens?: { input: number; output: number; cached?: number };
 }
+
+/** A cost in USD, or `unattributed` for a model call that cannot be priced: never 0. */
+export type Cost = number | 'unattributed';
 
 /** The run record of the design: one per journey run, whether it passed or not. */
 export interface RunRecord {
@@ -37,11 +43,48 @@ export interface RunRecord {
     workflow_execution_id: string;
     workflow_id: string;
     tokens: { input: number; output: number; cached: number; total: number };
-    cost_usd: number;
+    cost_usd: Cost;
   }>;
   quality: Record<string, unknown> & { verdict: JourneyVerdict };
-  totals: { tokens: number; cost_usd: number; segments: number };
+  /** `cost_usd` is `unattributed` as soon as one segment is. */
+  totals: { tokens: number; cost_usd: Cost; segments: number; unattributed_segments: number };
 }
+
+/**
+ * The workflows with a step that calls a model, so a run of one without token usage is missing
+ * its usage, not free (design §2 of the alertzero-e2e-eval-coverage change).
+ */
+const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
+  'system-security-attack-discovery-batched-generation',
+  'system-security-attack-discovery-fp-tp-analysis',
+  'system-security-coverage-review',
+  'system-security-floor-alert-analysis',
+  'system-security-forensics-run-endpoint-analysis',
+  'system-security-rule-creation',
+  'system-security-rule-tuning-review',
+  'system-alertzero-investigation-summary',
+]);
+
+/** `inputTokens` counts every input token, so the cached ones are a part of it, not on top. */
+const segmentCost = (
+  workflowId: string,
+  usage: ChainNode['usage'],
+  price: RunRecordInput['pricePerMTokens']
+): Cost => {
+  if (!usage || usage.inputTokens + usage.outputTokens === 0) {
+    return MODEL_CALLING_WORKFLOW_IDS.has(workflowId) ? 'unattributed' : 0;
+  }
+  const cached = usage.cachedTokens ?? 0;
+  if (!price || (cached > 0 && price.cached === undefined)) {
+    return 'unattributed';
+  }
+  return (
+    ((usage.inputTokens - cached) * price.input +
+      cached * (price.cached ?? 0) +
+      usage.outputTokens * price.output) /
+    1_000_000
+  );
+};
 
 /** Builds the record from the trace and the verdict. */
 export const buildRunRecord = (
@@ -49,24 +92,19 @@ export const buildRunRecord = (
   verdict: JourneyVerdict,
   input: RunRecordInput
 ): RunRecord => {
-  const segments = trace.nodes.map(({ executionId, workflowId, usage }) => {
-    const tokens = {
+  const segments = trace.nodes.map(({ executionId, workflowId, usage }) => ({
+    workflow_execution_id: executionId,
+    workflow_id: workflowId,
+    tokens: {
       input: usage?.inputTokens ?? 0,
       output: usage?.outputTokens ?? 0,
       cached: usage?.cachedTokens ?? 0,
       total: usage?.totalTokens ?? 0,
-    };
-    const price = input.pricePerMTokens;
-    const cost = price
-      ? (tokens.input * price.input + tokens.output * price.output) / 1_000_000
-      : 0;
-    return {
-      workflow_execution_id: executionId,
-      workflow_id: workflowId,
-      tokens,
-      cost_usd: cost,
-    };
-  });
+    },
+    cost_usd: segmentCost(workflowId, usage, input.pricePerMTokens),
+  }));
+  const priced = segments.flatMap(({ cost_usd: cost }) => (typeof cost === 'number' ? [cost] : []));
+  const unattributed = segments.length - priced.length;
   return {
     run_id: randomUUID(),
     journey: input.journey,
@@ -79,8 +117,9 @@ export const buildRunRecord = (
     quality: { ...input.quality, verdict },
     totals: {
       tokens: segments.reduce((sum, { tokens }) => sum + tokens.total, 0),
-      cost_usd: segments.reduce((sum, { cost_usd: cost }) => sum + cost, 0),
+      cost_usd: unattributed > 0 ? 'unattributed' : priced.reduce((sum, cost) => sum + cost, 0),
       segments: segments.length,
+      unattributed_segments: unattributed,
     },
   };
 };

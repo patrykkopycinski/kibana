@@ -109,9 +109,70 @@ describe('run record', () => {
         pricePerMTokens: { input: 1_000_000, output: 0 },
       }
     );
-    expect(record.totals).toEqual({ tokens: 150, cost_usd: 150, segments: 2 });
+    expect(record.totals).toEqual({
+      tokens: 150,
+      cost_usd: 150,
+      segments: 2,
+      unattributed_segments: 0,
+    });
     expect(record.segments[0].workflow_execution_id).toBe('a-exec');
     expect(record.quality.verdict).toBe(verdict);
+  });
+
+  const input = {
+    journey: 'j',
+    scenarioId: 's',
+    incidentId: 'i',
+    gitSha: 'abc',
+    modelPins: {},
+    milestones: {},
+  };
+  const price = { input: 1_000_000, output: 2_000_000, cached: 100_000 };
+  const run = (workflowId: string, inputTokens?: number, cachedTokens?: number): ChainNode => ({
+    ...node(workflowId, ExecutionStatus.COMPLETED),
+    usage:
+      inputTokens === undefined
+        ? undefined
+        : { inputTokens, outputTokens: 10, cachedTokens, totalTokens: inputTokens + 10 },
+  });
+  const modelWorkflow = 'system-security-floor-alert-analysis';
+
+  it('records a model call without a price as unattributed, never 0', () => {
+    const record = buildRunRecord(trace(run(modelWorkflow, 10)), verdict, input);
+    expect(record.segments[0].cost_usd).toBe('unattributed');
+    expect(record.totals).toMatchObject({ cost_usd: 'unattributed', unattributed_segments: 1 });
+  });
+
+  it('records a model-calling workflow without token usage as unattributed', () => {
+    const record = buildRunRecord(trace(run(modelWorkflow)), verdict, {
+      ...input,
+      pricePerMTokens: price,
+    });
+    expect(record.segments[0].cost_usd).toBe('unattributed');
+    expect(record.totals.cost_usd).toBe('unattributed');
+  });
+
+  it('records a segment that calls no model as 0, with or without a price', () => {
+    const record = buildRunRecord(trace(run('system-resolve-proposal')), verdict, input);
+    expect(record.segments[0].cost_usd).toBe(0);
+    expect(record.totals).toMatchObject({ cost_usd: 0, unattributed_segments: 0 });
+  });
+
+  it('prices cached tokens, a subset of the input tokens, at the cached price', () => {
+    const record = buildRunRecord(trace(run(modelWorkflow, 100, 60)), verdict, {
+      ...input,
+      pricePerMTokens: price,
+    });
+    // 40 fresh input + 10 output * 2 + 60 cached * 0.1
+    expect(record.segments[0].cost_usd).toBeCloseTo(66);
+  });
+
+  it('leaves cached tokens without a cached price unattributed', () => {
+    const record = buildRunRecord(trace(run(modelWorkflow, 100, 60)), verdict, {
+      ...input,
+      pricePerMTokens: { input: 1, output: 1 },
+    });
+    expect(record.segments[0].cost_usd).toBe('unattributed');
   });
 
   it('writes the record to <dir>/<journey>-<run_id>.json', async () => {

@@ -51,12 +51,22 @@ export {
   type ChildInvocation,
 } from './src/chain';
 export { decide } from './src/decide';
+export {
+  J1_WORKFLOWS,
+  J1_ALERT_COUNT,
+  ALERTS_INDEX_PATTERN,
+  j1AlertDocuments,
+  newRuleId,
+  classificationReply,
+  type AlertState,
+} from './src/j1_data';
 export { assertJourney, type ExpectedJourney, type JourneyVerdict } from './src/verdict';
 export {
   buildRunRecord,
   writeRunRecord,
   type RunRecord,
   type RunRecordInput,
+  type Cost,
 } from './src/run_record';
 export { realModel, scriptedModel, type JourneyModel } from './src/model';
 export {

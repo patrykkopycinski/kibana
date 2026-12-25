@@ -21,14 +21,14 @@ const step = (overrides: Partial<WorkflowStepExecutionDto> = {}) =>
     status: ExecutionStatus.COMPLETED,
     scopeStack: [],
     ...overrides,
-  } as WorkflowStepExecutionDto);
+  }) as WorkflowStepExecutionDto;
 
 const execution = (overrides: Partial<WorkflowExecutionDto> = {}) =>
   ({
     status: ExecutionStatus.COMPLETED,
     stepExecutions: [step({ usage })],
     ...overrides,
-  } as WorkflowExecutionDto);
+  }) as WorkflowExecutionDto;
 
 describe('readWorkflowTokenUsage', () => {
   it.each(['ai.prompt', 'ai.agent'])('reads the usage of a %s run', (stepType) => {

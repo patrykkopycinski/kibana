@@ -181,7 +181,9 @@ evaluate.describe(
           },
           selectEvaluators([
             ...batchEvaluators,
-            ...createTokenScoreEvaluators(({ tokens }: BatchOutput) => tokens ?? unmeasuredTokens('the run recorded no usage')),
+            ...createTokenScoreEvaluators(
+              ({ tokens }: BatchOutput) => tokens ?? unmeasuredTokens('the run recorded no usage')
+            ),
           ])
         );
       }

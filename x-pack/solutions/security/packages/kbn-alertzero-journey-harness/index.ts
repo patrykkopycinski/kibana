@@ -78,6 +78,7 @@ export {
   type StructuredAnswerPicker,
   type TextReplyPicker,
   type ForcedToolArgsPicker,
+  type ToolCallPicker,
 } from './src/scripted_model';
 export {
   poll,

@@ -42,6 +42,8 @@ export interface ChainNode {
     cacheWriteTokens?: number;
     totalTokens: number;
   };
+  /** Why the run is known to have called no model, so it costs 0 without usage. */
+  noModelCall?: string;
 }
 
 /** The root run and every run it started through `workflow.execute` or `workflow.executeAsync`, at any depth. */
@@ -141,7 +143,7 @@ export const SHORT_STEP_READ_POLLS = 5;
  * returns `undefined`, until `SHORT_STEP_READ_POLLS` consecutive short reads of the execution.
  * Without it the first short read fails, as nothing would bound the wait.
  */
-const readAllSteps = async ({
+export const readSteps = async ({
   apiClient,
   headers,
   spaceId,
@@ -198,7 +200,7 @@ const readAsyncChildren = async ({
   executionId: string;
   shortReadCounts?: Map<string, number>;
 }): Promise<string[] | undefined> => {
-  const steps = await readAllSteps({ apiClient, headers, spaceId, executionId, shortReadCounts });
+  const steps = await readSteps({ apiClient, headers, spaceId, executionId, shortReadCounts });
   if (!steps) {
     return undefined;
   }

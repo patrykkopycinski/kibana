@@ -68,6 +68,7 @@ import {
 } from '../src/j2b_seed';
 import { resolvePricing } from '../src/pricing';
 import { readSummaryRuns } from '../src/summary_runs';
+import { addSummaryUsage } from '../src/token_usage';
 
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
 const AGENT_EXECUTIONS_INDEX = '.chat-agent-executions';
@@ -315,13 +316,24 @@ evaluate.describe(
             }),
             ...journey.problems,
           ];
+          const summary = await addSummaryUsage({
+            esClient,
+            runs: summaryRuns,
+            spaceId,
+            since: String(milestones.seeded),
+            model: space.inferenceId,
+            price: pricing.pricePerMTokens,
+          });
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(
-            { ...followed, nodes: [...followed.nodes, ...(summaryRuns ?? [])] },
+            { ...followed, nodes: [...followed.nodes, ...summary.nodes] },
             { ...journey, problems, passed: problems.length === 0 },
             {
               ...recordInput(),
+              sharedUsage: summary.sharedUsage,
+              partialTrace: summary.partialTrace,
               quality: {
+                summary_usage: summary.record,
                 ...quality,
                 pricing: pricing.record,
                 proposals_approved: approved,

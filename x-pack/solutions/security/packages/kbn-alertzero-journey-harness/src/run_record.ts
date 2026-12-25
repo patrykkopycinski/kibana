@@ -23,6 +23,11 @@ export interface RunRecordInput {
   /** The trace may miss runs or usage, as after a failed run: the total cost is `unattributed`. */
   partialTrace?: boolean;
   /**
+   * The summed usage of runs whose calls cannot be told apart. Those segments stay
+   * `unattributed`; the totals include the sum once instead of them.
+   */
+  sharedUsage?: { executionIds: string[]; usage: NonNullable<ChainNode['usage']> };
+  /**
    * USD per million tokens. A segment that called a model is recorded as `unattributed` without
    * it, without the price of the cache reads or writes it made, or above `maxInputTokens`.
    */
@@ -61,10 +66,22 @@ export interface RunRecord {
       total: number;
     };
     cost_usd: Cost;
+    no_model_call?: string;
+    /** The run's cost is part of `totals.shared_usage`, not of this segment. */
+    shared_usage?: true;
   }>;
   quality: Record<string, unknown> & { verdict: JourneyVerdict };
-  /** `cost_usd` is `unattributed` as soon as one segment is, and for a partial trace. */
-  totals: { tokens: number; cost_usd: Cost; segments: number; unattributed_segments: number };
+  /**
+   * `cost_usd` is `unattributed` as soon as one segment or the shared usage is, and for a partial
+   * trace. A segment in the shared usage does not count as unattributed.
+   */
+  totals: {
+    tokens: number;
+    cost_usd: Cost;
+    segments: number;
+    unattributed_segments: number;
+    shared_usage?: { segments: number; tokens: number; cost_usd: Cost };
+  };
 }
 
 /**
@@ -84,15 +101,14 @@ const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
   'system-alertzero-investigation-summary',
 ]);
 
-/** `inputTokens` counts every input token: cache reads and writes are parts of it, not on top. */
-const segmentCost = (
-  workflowId: string,
-  usage: ChainNode['usage'],
+/**
+ * The cost of the usage at the run's prices. `inputTokens` counts every input token: cache reads
+ * and writes are parts of it, not on top.
+ */
+export const usageCost = (
+  usage: NonNullable<ChainNode['usage']>,
   price: RunRecordInput['pricePerMTokens']
 ): Cost => {
-  if (!usage || usage.inputTokens + usage.outputTokens === 0) {
-    return MODEL_CALLING_WORKFLOW_IDS.has(workflowId) ? 'unattributed' : 0;
-  }
   const cached = usage.cachedTokens ?? 0;
   const written = usage.cacheWriteTokens ?? 0;
   if (
@@ -113,27 +129,54 @@ const segmentCost = (
   );
 };
 
+const segmentCost = (
+  { workflowId, usage, noModelCall }: ChainNode,
+  price: RunRecordInput['pricePerMTokens']
+): Cost => {
+  if (!usage || usage.inputTokens + usage.outputTokens === 0) {
+    return !noModelCall && MODEL_CALLING_WORKFLOW_IDS.has(workflowId) ? 'unattributed' : 0;
+  }
+  return usageCost(usage, price);
+};
+
 /** Builds the record from the trace and the verdict. */
 export const buildRunRecord = (
   trace: ChainTrace,
   verdict: JourneyVerdict,
   input: RunRecordInput
 ): RunRecord => {
-  const segments = trace.nodes.map(({ executionId, workflowId, usage, status }) => ({
-    workflow_execution_id: executionId,
-    workflow_id: workflowId,
-    status,
-    tokens: {
-      input: usage?.inputTokens ?? 0,
-      output: usage?.outputTokens ?? 0,
-      cached: usage?.cachedTokens ?? 0,
-      ...(usage?.cacheWriteTokens === undefined ? {} : { cache_write: usage.cacheWriteTokens }),
-      total: usage?.totalTokens ?? 0,
-    },
-    cost_usd: segmentCost(workflowId, usage, input.pricePerMTokens),
-  }));
-  const priced = segments.flatMap(({ cost_usd: cost }) => (typeof cost === 'number' ? [cost] : []));
-  const unattributed = segments.length - priced.length;
+  const shared = input.sharedUsage;
+  const sharedIds = new Set(shared?.executionIds);
+  const segments = trace.nodes.map((node) => {
+    const { executionId, workflowId, usage, status, noModelCall } = node;
+    return {
+      workflow_execution_id: executionId,
+      workflow_id: workflowId,
+      status,
+      tokens: {
+        input: usage?.inputTokens ?? 0,
+        output: usage?.outputTokens ?? 0,
+        cached: usage?.cachedTokens ?? 0,
+        ...(usage?.cacheWriteTokens === undefined ? {} : { cache_write: usage.cacheWriteTokens }),
+        total: usage?.totalTokens ?? 0,
+      },
+      cost_usd: segmentCost(node, input.pricePerMTokens),
+      ...(noModelCall ? { no_model_call: noModelCall } : {}),
+      ...(sharedIds.has(executionId) ? { shared_usage: true as const } : {}),
+    };
+  });
+  const sharedTotals = shared && {
+    segments: segments.filter(({ shared_usage: isShared }) => isShared).length,
+    tokens: shared.usage.totalTokens,
+    cost_usd: usageCost(shared.usage, input.pricePerMTokens),
+  };
+  const own = segments.filter(({ shared_usage: isShared }) => !isShared);
+  const costs = [
+    ...own.map(({ cost_usd: cost }) => cost),
+    ...(sharedTotals ? [sharedTotals.cost_usd] : []),
+  ];
+  const priced = costs.flatMap((cost) => (typeof cost === 'number' ? [cost] : []));
+  const unattributed = own.filter(({ cost_usd: cost }) => cost === 'unattributed').length;
   return {
     run_id: randomUUID(),
     journey: input.journey,
@@ -145,13 +188,14 @@ export const buildRunRecord = (
     segments,
     quality: { ...input.quality, verdict },
     totals: {
-      tokens: segments.reduce((sum, { tokens }) => sum + tokens.total, 0),
+      tokens: segments.reduce((sum, { tokens }) => sum + tokens.total, sharedTotals?.tokens ?? 0),
       cost_usd:
-        input.partialTrace || unattributed > 0
+        input.partialTrace || priced.length < costs.length
           ? 'unattributed'
           : priced.reduce((sum, cost) => sum + cost, 0),
       segments: segments.length,
       unattributed_segments: unattributed,
+      ...(sharedTotals ? { shared_usage: sharedTotals } : {}),
     },
   };
 };

@@ -39,6 +39,7 @@ export {
   followChain,
   readChain,
   readExecution,
+  readSteps,
   runsOf,
   descendsFromRoot,
   descendantsOfRoot,
@@ -65,6 +66,7 @@ export {
 export { assertJourney, type ExpectedJourney, type JourneyVerdict } from './src/verdict';
 export {
   buildRunRecord,
+  usageCost,
   writeRunRecord,
   type RunRecord,
   type RunRecordInput,

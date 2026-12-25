@@ -239,6 +239,39 @@ describe('run record', () => {
     expect(record.segments[0].cost_usd).toBe('unattributed');
   });
 
+  it('counts shared usage once, and a run known to have called no model as 0', () => {
+    const summaryRun = (id: string, noModelCall?: string): ChainNode => ({
+      executionId: id,
+      workflowId: 'system-alertzero-investigation-summary',
+      status: ExecutionStatus.CANCELLED,
+      noModelCall,
+    });
+    const record = buildRunRecord(
+      trace(summaryRun('a'), summaryRun('b'), summaryRun('c', 'never started')),
+      verdict,
+      {
+        journey: 'j',
+        scenarioId: 's',
+        incidentId: 'i',
+        gitSha: 'abc',
+        modelPins: {},
+        milestones: {},
+        pricePerMTokens: { input: 1_000_000, output: 0 },
+        sharedUsage: {
+          executionIds: ['a', 'b'],
+          usage: { inputTokens: 7, outputTokens: 0, totalTokens: 7 },
+        },
+      }
+    );
+    expect(record.totals).toEqual({
+      tokens: 7,
+      cost_usd: 7,
+      segments: 3,
+      unattributed_segments: 0,
+      shared_usage: { segments: 2, tokens: 7, cost_usd: 7 },
+    });
+  });
+
   it('writes the record to <dir>/<journey>-<run_id>.json', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'az-journey-'));
     const { record, file } = await writeRunRecord(

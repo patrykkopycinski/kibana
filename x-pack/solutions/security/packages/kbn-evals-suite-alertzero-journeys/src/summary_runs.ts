@@ -10,10 +10,50 @@ import {
   poll,
   PUBLIC_API_HEADERS,
   readExecution,
+  readSteps,
   SUMMARY_WORKFLOW_ID,
   type ChainNode,
   type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
+
+/** A summary run and what its steps say about the model call. */
+export interface SummaryRun extends ChainNode {
+  /** Unset when the steps could not be read. */
+  summarizeStarted?: boolean;
+  stepsError?: string;
+}
+
+/** The step that calls the model; the one before it only waits. */
+const SUMMARIZE_STEP_ID = 'summarize';
+
+/**
+ * Reads from the run's steps whether it got to the model step. Only a run whose steps were read,
+ * did not complete and have no such step is marked as having called no model.
+ */
+export const withSummarizeStep = async (
+  space: SpaceArgs,
+  run: ChainNode,
+  timeoutMs = 30_000
+): Promise<SummaryRun> => {
+  const shortReadCounts = new Map<string, number>();
+  try {
+    const steps = await poll(
+      `the steps of ${run.executionId} to be readable`,
+      () => readSteps({ ...space, executionId: run.executionId, shortReadCounts }),
+      { timeoutMs }
+    );
+    const summarizeStarted = steps.some(
+      ({ stepId, status }) => stepId === SUMMARIZE_STEP_ID && status !== 'skipped'
+    );
+    if (summarizeStarted) return { ...run, summarizeStarted };
+    if (run.status === 'completed') {
+      return { ...run, stepsError: 'completed without a summarize step' };
+    }
+    return { ...run, summarizeStarted, noModelCall: 'its summarize step never started' };
+  } catch (error) {
+    return { ...run, stepsError: String(error) };
+  }
+};
 
 /**
  * The `investigation_summary` runs since `since`: event-triggered, so outside the chain. Waits
@@ -23,7 +63,7 @@ export const readSummaryRuns = async (
   space: SpaceArgs,
   since: string,
   timeoutMs: number
-): Promise<ChainNode[]> => {
+): Promise<SummaryRun[]> => {
   const ids = await poll(
     `${SUMMARY_WORKFLOW_ID} to end`,
     async () => {
@@ -51,13 +91,13 @@ export const readSummaryRuns = async (
         () => readExecution({ ...space, executionId }),
         { timeoutMs: 30_000 }
       );
-      return {
+      return withSummarizeStep(space, {
         executionId,
         workflowId: SUMMARY_WORKFLOW_ID,
         status: run.status,
         startedAt: run.startedAt,
         usage: run.usage,
-      };
+      });
     })
   );
 };

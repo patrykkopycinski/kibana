@@ -29,6 +29,20 @@ EIS list price of the model in `@kbn/eis-model-pricing`; `quality.pricing` has t
 price table version. It is `unattributed`, never 0, for a model the table does not list, for a
 model call without usage, and for a segment whose input is above the long-context boundary.
 
+Rows of the token usage log hold reasoning tokens apart from completion tokens; both are priced as
+output.
+
+The `investigation_summary` runs (J2a, J2b) report no usage. A run whose steps show that
+`summarize` never started costs 0 and its segment says why in `no_model_call`. Their rows (feature
+`agentic_investigations_summary`, the run's space, from the seed on) name no run, so
+`quality.summary_usage` holds the sum (rows, model runs, attributed, usage, cost), the runs that
+started `summarize` are marked `shared_usage`, and `totals.shared_usage` includes the sum in the
+total once. The total is `unattributed`, never 0, with fewer rows than completed model runs, no
+rows for a run that started `summarize`, rows that no run accounts for, another model, a run that
+reports its own usage, or an unreadable run, step list or log. Rows do not prove completeness: a
+run that did not complete may have spent tokens that no row shows (`caveat`), and a late row
+beyond one per completed run is not detected.
+
 The workflow engine's usage has no cache-write tokens, so cache writes in a workflow segment are
 priced as plain input. Cache writes cost more, so such a cost can be too low.
 

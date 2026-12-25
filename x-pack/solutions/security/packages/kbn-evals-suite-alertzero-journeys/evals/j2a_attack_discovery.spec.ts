@@ -32,7 +32,6 @@ import {
   WORKER_ID,
   withWorker,
   writeRunRecord,
-  type ChainNode,
 } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
@@ -53,8 +52,8 @@ import {
 } from '../src/j2a_reads';
 import { j2aSeed, type EndpointEvent } from '../src/j2a_seed';
 import { resolvePricing } from '../src/pricing';
-import { readSummaryRuns } from '../src/summary_runs';
-import { addTokenUsage, GENERATION_USAGE } from '../src/token_usage';
+import { readSummaryRuns, type SummaryRun } from '../src/summary_runs';
+import { addSummaryUsage, addTokenUsage, GENERATION_USAGE } from '../src/token_usage';
 
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
 /** A real model is slower than the scripted one, and this also covers the decisions. */
@@ -168,15 +167,11 @@ evaluate.describe(
             seededAlerts: await readSeededAlerts(esClient, spaceId, seeded.alertIds, readErrors),
           });
 
-          let summaryRuns: ChainNode[] | undefined = [];
+          let summaryRuns: SummaryRun[] | undefined = [];
           const [firstReview] = runsOf(followed, REVIEW_WORKFLOW_ID);
           if (firstReview) {
             try {
-              summaryRuns = await readSummaryRuns(
-                space,
-                firstReview.startedAt ?? milestones.seeded,
-                SUMMARY_TIMEOUT_MS
-              );
+              summaryRuns = await readSummaryRuns(space, milestones.seeded, SUMMARY_TIMEOUT_MS);
             } catch (error) {
               summaryRuns = undefined;
               readErrors.push(`${SUMMARY_WORKFLOW_ID}: ${String(error)}`);
@@ -213,13 +208,24 @@ evaluate.describe(
             source: GENERATION_USAGE,
             readBatches: ({ executionId }) => readBatchCount(space, executionId),
           });
+          const summary = await addSummaryUsage({
+            esClient,
+            runs: summaryRuns,
+            spaceId,
+            since: milestones.seeded,
+            model: space.inferenceId,
+            price: pricing.pricePerMTokens,
+          });
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(
-            { ...followed, nodes: [...generation.trace.nodes, ...(summaryRuns ?? [])] },
+            { ...followed, nodes: [...generation.trace.nodes, ...summary.nodes] },
             journey,
             {
               ...recordInput(),
+              sharedUsage: summary.sharedUsage,
+              partialTrace: summary.partialTrace,
               quality: {
+                summary_usage: summary.record,
                 ...quality,
                 pricing: pricing.record,
                 generation_usage: generation.record,

@@ -5,9 +5,10 @@
  * 2.0.
  */
 
-import type { ChainNode, ChainTrace } from '@kbn/alertzero-journey-harness';
+import { buildRunRecord, type ChainNode, type ChainTrace } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
-import { addTokenUsage, GENERATION_USAGE, HUNT_USAGE } from './token_usage';
+import { withSummarizeStep, type SummaryRun } from './summary_runs';
+import { addSummaryUsage, addTokenUsage, GENERATION_USAGE, HUNT_USAGE } from './token_usage';
 
 const addHuntUsage = (params: Omit<Parameters<typeof addTokenUsage>[0], 'source'>) =>
   addTokenUsage({ ...params, source: HUNT_USAGE });
@@ -26,11 +27,13 @@ const other = node('other', 'system-security-floor-alert-analysis', {
 });
 const trace = (...nodes: ChainNode[]): ChainTrace => ({ rootExecutionId: 'other', nodes });
 
+/** As `mapTokenCountToDocument` writes it: reasoning is apart from the completion tokens. */
 const row = (connectorId = '.openai-gpt-6-sol-chat_completion', cacheWrite?: number) => ({
   _source: {
     token_usage: {
       prompt_tokens: 100,
-      completion_tokens: 10,
+      completion_tokens: 6,
+      thinking_tokens: 4,
       total_tokens: 110,
       cached_tokens: 20,
       ...(cacheWrite === undefined ? {} : { cache_write_tokens: cacheWrite }),
@@ -214,5 +217,189 @@ describe('addTokenUsage for the hunt', () => {
     search.mockRejectedValue(new Error('boom'));
     const result = await addHuntUsage({ ...args, esClient: client, trace: trace(hunt()) });
     expect(result.record).toStrictEqual({ rows: 0, attributed: false, read_error: 'boom' });
+  });
+});
+
+describe('reasoning tokens', () => {
+  it('prices the generation of the first live J2a run with its reasoning as output', async () => {
+    const { client } = esWith([
+      {
+        _source: {
+          token_usage: {
+            prompt_tokens: 5787,
+            completion_tokens: 859,
+            thinking_tokens: 397,
+            total_tokens: 7043 + 397,
+          },
+          inference: { connector_id: args.model },
+        },
+      },
+    ]);
+    const { trace: priced } = await addTokenUsage({
+      ...args,
+      esClient: client,
+      trace: trace(node('gen', 'system-security-attack-discovery-batched-generation')),
+      source: GENERATION_USAGE,
+    });
+    expect(priced.nodes[0].usage).toMatchObject({ inputTokens: 5787, outputTokens: 1256 });
+  });
+});
+
+describe('addSummaryUsage', () => {
+  const run = (
+    executionId: string,
+    status: string,
+    summarizeStarted?: boolean,
+    extra: Partial<SummaryRun> = {}
+  ): SummaryRun => ({
+    executionId,
+    workflowId: 'system-alertzero-investigation-summary',
+    status: status as ChainNode['status'],
+    summarizeStarted,
+    ...(summarizeStarted === false ? { noModelCall: 'its summarize step never started' } : {}),
+    ...extra,
+  });
+  const price = { input: 1_000_000, output: 2_000_000, cached: 0 };
+  const summarize = async (runs: SummaryRun[] | undefined, client: EsClient) => {
+    const summary = await addSummaryUsage({ ...args, esClient: client, runs, price });
+    const record = buildRunRecord(
+      trace(...summary.nodes),
+      { workflows: {}, problems: [], passed: true },
+      {
+        journey: 'j',
+        scenarioId: 's',
+        incidentId: 'i',
+        gitSha: 'g',
+        modelPins: {},
+        milestones: {},
+        pricePerMTokens: price,
+        sharedUsage: summary.sharedUsage,
+        partialTrace: summary.partialTrace,
+      }
+    );
+    return { summary, record };
+  };
+
+  it('prices two completed runs together once and a run cancelled in settle at 0', async () => {
+    const { client, search } = esWith([row(), row()]);
+    const { summary, record } = await summarize(
+      [run('a', 'completed', true), run('b', 'completed', true), run('c', 'cancelled', false)],
+      client
+    );
+    // Two rows of 80 input at 1, and 10 output (6 + 4 reasoning) at 2.
+    expect(summary.record).toMatchObject({
+      rows: 2,
+      model_runs: 2,
+      attributed: true,
+      cost_usd: 200,
+    });
+    expect(summary.record.caveat).toBeUndefined();
+    expect(record.segments.map((segment) => segment.shared_usage)).toStrictEqual([
+      true,
+      true,
+      undefined,
+    ]);
+    expect(record.segments[2]).toMatchObject({
+      cost_usd: 0,
+      no_model_call: 'its summarize step never started',
+    });
+    expect(record.totals).toMatchObject({
+      tokens: 220,
+      cost_usd: 200,
+      unattributed_segments: 0,
+      shared_usage: { segments: 2, tokens: 220, cost_usd: 200 },
+    });
+    expect(search.mock.calls[0][0].query.bool.filter[0]).toStrictEqual({
+      term: { 'inference.feature_id': 'agentic_investigations_summary' },
+    });
+  });
+
+  it('says that a cancelled run which started the model step may have spent more', async () => {
+    const { client } = esWith([row()]);
+    const { summary } = await summarize(
+      [run('a', 'completed', true), run('b', 'cancelled', true)],
+      client
+    );
+    expect(summary.record).toMatchObject({ attributed: true, model_runs: 2 });
+    expect(summary.record.caveat).toMatch('1 run(s) that did not complete had started summarize');
+  });
+
+  it.each<[string, SummaryRun[] | undefined, unknown[]]>([
+    [
+      'fewer rows than completed runs',
+      [run('a', 'completed', true), run('b', 'completed', true)],
+      [row()],
+    ],
+    ['no rows for a run that started the model step', [run('a', 'cancelled', true)], []],
+    ['rows that no run accounts for', [run('a', 'cancelled', false)], [row()]],
+    [
+      'a row of another model',
+      [run('a', 'completed', true)],
+      [row('.anthropic-claude-5.5-sonnet-chat_completion')],
+    ],
+    ['unreadable steps', [run('a', 'cancelled', undefined, { stepsError: 'no steps' })], []],
+    ['unreadable runs', undefined, []],
+  ])('keeps the total unattributed with %s', async (_, runs, hits) => {
+    const { client } = esWith(hits);
+    const { summary, record } = await summarize(runs, client);
+    expect(summary.record.attributed).toBe(false);
+    expect(summary.sharedUsage).toBeUndefined();
+    expect(record.totals.cost_usd).toBe('unattributed');
+    expect(
+      record.segments.every((segment) => segment.cost_usd !== 0 || segment.no_model_call)
+    ).toBe(true);
+  });
+
+  it('records a failed rows read and keeps the total unattributed', async () => {
+    const { client, search } = esWith([]);
+    search.mockRejectedValue(new Error('boom'));
+    const { summary, record } = await summarize([run('a', 'cancelled', false)], client);
+    expect(summary.record).toMatchObject({ attributed: false, read_error: 'boom' });
+    expect(record.totals.cost_usd).toBe('unattributed');
+  });
+});
+
+describe('withSummarizeStep', () => {
+  const space = (stepIds: string[] | number) =>
+    ({
+      spaceId: 'sp',
+      headers: {},
+      apiClient: {
+        get: jest.fn().mockResolvedValue(
+          typeof stepIds === 'number'
+            ? { statusCode: stepIds, body: {} }
+            : {
+                statusCode: 200,
+                body: { total: stepIds.length, results: stepIds.map((stepId) => ({ stepId })) },
+              }
+        ),
+      },
+    }) as unknown as Parameters<typeof withSummarizeStep>[0];
+  const run = (status: string) => ({
+    ...node('a', 'system-alertzero-investigation-summary'),
+    status: status as ChainNode['status'],
+  });
+
+  it('marks a run cancelled in settle as having called no model', async () => {
+    const result = await withSummarizeStep(space(['settle']), run('cancelled'));
+    expect(result).toMatchObject({
+      summarizeStarted: false,
+      noModelCall: 'its summarize step never started',
+    });
+  });
+
+  it('does not mark a cancelled run that started the model step', async () => {
+    const result = await withSummarizeStep(space(['settle', 'summarize']), run('cancelled'));
+    expect(result.summarizeStarted).toBe(true);
+    expect(result.noModelCall).toBeUndefined();
+  });
+
+  it.each([
+    ['cannot be read', space(403), 'cancelled'],
+    ['of a completed run lack the model step', space(['settle']), 'completed'],
+  ])('reports steps that %s instead of pricing the run at 0', async (_, api, status) => {
+    const result = await withSummarizeStep(api, run(status));
+    expect(result.stepsError).toBeDefined();
+    expect(result.noModelCall).toBeUndefined();
   });
 });

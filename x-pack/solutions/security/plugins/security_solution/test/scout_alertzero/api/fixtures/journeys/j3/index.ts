@@ -9,7 +9,10 @@ import type { LlmProxy } from '@kbn/ftr-llm-proxy';
 import type { ToolingLog } from '@kbn/tooling-log';
 import type { EsClient } from '@kbn/scout-security';
 import {
+  cleanUpHunt,
   expectStatus,
+  HUNT_IOC_IP,
+  HUNT_REPORTS_INDEX as REPORTS_INDEX,
   poll,
   startScriptedModel,
   PUBLIC_API_HEADERS,
@@ -17,10 +20,8 @@ import {
   type SpaceArgs,
 } from '@kbn/alertzero-journey-harness';
 
-const REPORTS_INDEX = '.kibana-threat-reports';
+export { cleanUpHunt, HUNT_IOC_IP };
 
-/** Documentation-range address the malicious report names. */
-export const HUNT_IOC_IP = '203.0.113.77';
 const BENIGN_IP = '198.51.100.20';
 
 /** What the scripted model writes as the Investigation summary. */
@@ -116,22 +117,6 @@ export const readReportEvidence = async ({
     evidence?: Array<{ space_id: string; last_hunted_at?: string }>;
   }>({ index: REPORTS_INDEX, query: { ids: { values: [reportId] } } });
   return response.hits.hits[0]?._source?.evidence?.find(({ space_id: id }) => id === spaceId);
-};
-
-export const cleanUpHunt = async ({
-  esClient,
-  seed: { reportId, dataStream },
-}: {
-  esClient: EsClient;
-  seed: HuntSeed;
-}): Promise<void> => {
-  await esClient.deleteByQuery({
-    index: REPORTS_INDEX,
-    query: { ids: { values: [reportId] } },
-    refresh: true,
-    conflicts: 'proceed',
-  });
-  await esClient.indices.deleteDataStream({ name: dataStream }, { ignore: [404] });
 };
 
 /**

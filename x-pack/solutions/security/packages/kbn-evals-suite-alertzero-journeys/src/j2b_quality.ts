@@ -346,7 +346,8 @@ const proposalProblems = (
 };
 
 /** Each failed defend run has to be one an approval started, stopped by the missing agent. */
-const failedDefendProblems = (
+/** Why each failed defend run is not the expected failure of an approved one. */
+export const failedDefendProblems = (
   failedDefendRuns: readonly FailedRun[],
   approved: readonly J2bProposal[]
 ): string[] =>

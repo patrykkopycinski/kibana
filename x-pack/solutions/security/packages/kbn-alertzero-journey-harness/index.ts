@@ -130,3 +130,4 @@ export {
   FORENSICS_CLOSE_GATE_WORKFLOW_ID,
   CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID,
 } from './src/j2b';
+export { cleanUpHunt, HUNT_IOC_IP, HUNT_REPORTS_INDEX } from './src/j3';

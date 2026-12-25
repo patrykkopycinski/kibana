@@ -190,3 +190,45 @@ Limits:
 - Memory dump is unreachable: its category is `investigate` and the workflow asks only for `respond`.
 - Only a live run shows the model's verdict, which actions and inputs it picks, whether the actions
   list call is readable, whether the telemetry queries find the seed, and the cost and duration.
+
+## J3: Continuous Threat Hunt
+
+```sh
+node scripts/evals start --suite alertzero-journeys --model <connector-id> --judge <connector-id> --grep J3
+```
+
+`evals/j3_hunt.spec.ts` seeds one report and its telemetry, starts the hunt worker, approves the
+hunt's proposal (containment as in J2b) and writes the run record before any assertion.
+
+Scenario `reported_behavior_present` (`src/j3_seed.ts`): a report that quotes three command lines of
+one host (certutil download, encoded PowerShell, scheduled task) and an address; those events and
+three benign ones of the same programs on a second host. The report carries the address as an
+indicator, so Tier 1 matches without the model; that alone does not pass.
+
+Pass rule:
+
+- the `system-security-hunt-execute` output has `tier2_invoked: true` and at least one behavior whose
+  query ran (`tier2_invoked` alone is also true when Tier 2 failed),
+- at least one such query has `execution.hit` and names the seeded host in `affected_hosts`,
+- a proposal of the hunt's Investigation was approved,
+- the worker, find-or-create investigation, hunt, package report, proposal gate and create-proposal
+  workflows completed, every run ended, and the only failed runs are approved defend actions that
+  failed for lack of an enrolled agent,
+- the space has no run without a segment, and the summary runs that were not cancelled completed.
+
+A hunt status of `partial` or `retired_incomplete` does not fail by itself. Recorded under
+`quality`: `hunt` (status, headline, reason, `tier2Invoked`, coverage gaps and per behavior the
+technique id, quote, query, row count, hit and hosts), the two host names, `hunt_usage`, the
+decisions and the summary runs.
+
+Not covered:
+
+- Precision: a query that also matches the benign host, or matches everything, passes. Compare
+  `hosts` and `rowCount` in the record.
+- A query on the reported address alone passes: it is model-written and executed, but it finds no
+  more than Tier 1 does.
+- A correct query whose rows do not carry `host.name` fails, since no host can be read from them.
+- Whether the technique id is the right one, the Investigation's text and attachments, a second
+  scenario or a report about nothing present.
+- Only a live run shows what the model extracts, whether its queries run, whether containment is
+  offered, and the cost and duration.

@@ -5,11 +5,14 @@
  * 2.0.
  */
 
+import type { TokenMeasurement } from '@kbn/security-evals-workflow-traces';
 import type { Evaluator } from '@kbn/evals';
 import type { Classification } from './constants';
 
 /** What the batch task returns: one prediction per planned alert, in plan order. */
 export interface BatchOutput {
+  /** Token counts of the workflow run; read by the token scores. */
+  tokens?: TokenMeasurement;
   predictions: Array<{ classification?: Classification }>;
   executionStatus: string;
 }

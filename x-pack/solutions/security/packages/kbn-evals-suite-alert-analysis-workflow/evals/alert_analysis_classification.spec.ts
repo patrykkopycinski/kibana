@@ -47,8 +47,13 @@ import type { EsClient } from '@kbn/scout';
 import type { ToolingLog } from '@kbn/tooling-log';
 import { agentBuilderDefaultAgentId } from '@kbn/agent-builder-common';
 import { selectEvaluators, type EvaluationDataset, type Example } from '@kbn/evals';
+import { createTokenScoreEvaluators } from '@kbn/security-evals-workflow-traces';
 import { evaluate } from '../src/evaluate';
-import { runAlertAnalysisWorkflow, type ClassificationMethod } from '../src/workflow_task';
+import {
+  runAlertAnalysisWorkflow,
+  type AlertAnalysisVerdict,
+  type ClassificationMethod,
+} from '../src/workflow_task';
 import { configureAlertAnalysisWorkflow, ensureAlertsIndex } from '../src/space_config';
 import {
   classificationAccuracy,
@@ -149,6 +154,7 @@ evaluate.describe(
             // A prompt has no tools to call, so the zero-tool guardrail only applies to the agent.
             ...(method === 'agent' ? [createAlertAnalysisTrajectoryEvaluator()] : []),
             evaluators.criteria(RATIONALE_CRITERIA),
+            ...createTokenScoreEvaluators(({ tokens }: AlertAnalysisVerdict) => tokens),
           ]);
 
           await executorClient.runExperiment(

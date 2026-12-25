@@ -6,10 +6,12 @@
  */
 
 import type { EsClient } from '@kbn/scout';
-import { THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID } from '@kbn/workflows/managed';
 import { poll, type SpaceArgs } from './api';
 import { isTerminalRunStatus, type ChainNode } from './chain';
 import { listWorkflowRuns } from './space_runs';
+
+// A copy: importing `@kbn/workflows/managed` loads YAML, which Scout's Playwright cannot parse.
+const THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID = 'system-security-threat-intel-attribute-alerts';
 
 /** Where the hunt reads its threat reports. */
 export const HUNT_REPORTS_INDEX = '.kibana-threat-reports';

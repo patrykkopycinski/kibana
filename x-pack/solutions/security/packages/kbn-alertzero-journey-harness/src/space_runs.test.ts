@@ -6,6 +6,7 @@
  */
 
 import { ExecutionStatus } from '@kbn/workflows';
+import { THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID } from '@kbn/workflows/managed';
 import { mkdtemp } from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -230,7 +231,7 @@ describe('later ticks', () => {
 });
 
 describe('hunt supply runs', () => {
-  const supplyId = 'system-security-threat-intel-attribute-alerts-s1';
+  const supplyId = `${THREAT_INTEL_ATTRIBUTE_ALERTS_WORKFLOW_ID}-s1`;
   const spaceWith = (runs: Array<ReturnType<typeof run>>): SpaceArgs =>
     ({
       spaceId: 's1',

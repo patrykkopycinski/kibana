@@ -74,6 +74,7 @@ export {
 } from './src/run_record';
 export {
   readNestedGenerationRuns,
+  readLaterTicks,
   readSpaceRuns,
   checkCompleteness,
   compareRuns,

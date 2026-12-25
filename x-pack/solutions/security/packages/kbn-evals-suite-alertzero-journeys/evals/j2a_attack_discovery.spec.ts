@@ -33,6 +33,7 @@ import {
   withWorker,
   writeRunRecord,
   checkCompleteness,
+  readLaterTicks,
   isComplete,
   readNestedGenerationRuns,
   type ChainNode,
@@ -220,16 +221,22 @@ evaluate.describe(
             model: space.inferenceId,
             price: pricing.pricePerMTokens,
           });
+          let ticks: ChainNode[] = [];
+          try {
+            ticks = await readLaterTicks(space, followed, { timeoutMs: SUMMARY_TIMEOUT_MS });
+          } catch (error) {
+            readErrors.push(`later worker ticks: ${String(error)}`);
+          }
           let nestedRuns: ChainNode[] = [];
           try {
-            nestedRuns = await readNestedGenerationRuns(space, followed.nodes, {
+            nestedRuns = await readNestedGenerationRuns(space, [...followed.nodes, ...ticks], {
               since: milestones.seeded,
               timeoutMs: SUMMARY_TIMEOUT_MS,
             });
           } catch (error) {
             readErrors.push(`nested generation runs: ${String(error)}`);
           }
-          const nodes = [...generation.trace.nodes, ...nestedRuns, ...summary.nodes];
+          const nodes = [...generation.trace.nodes, ...ticks, ...nestedRuns, ...summary.nodes];
           const completeness = await checkCompleteness(space, nodes);
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord({ ...followed, nodes }, journey, {

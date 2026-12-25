@@ -54,6 +54,9 @@ segment under the batched generation run. All three cost 0: retrieval and valida
 step (`no_model_call`), and the generation run's tokens are counted on the batched generation run
 (`counted_on`).
 
+A scheduled worker ticks again while a journey runs, and no child route leads from the first tick
+to the later ones. Each later tick of the root's workflow gets a segment too, with what it started.
+
 Every record is compared with all runs of its space, read from
 `GET /api/workflows/workflow/executions`, and `quality.completeness` holds the result. A run without
 a segment, a segment the listing does not show or a failed read makes the total `unattributed`, and

@@ -9,7 +9,12 @@ import { poll, type SpaceArgs } from './api';
 import { isTerminalRunStatus, readExecution, type ChainNode, type ChainTrace } from './chain';
 import { SUMMARY_WORKFLOW_ID } from './j2a';
 import { writeRunRecord, type RunRecordInput } from './run_record';
-import { checkCompleteness, listWorkflowRuns, readNestedGenerationRuns } from './space_runs';
+import {
+  checkCompleteness,
+  listWorkflowRuns,
+  readLaterTicks,
+  readNestedGenerationRuns,
+} from './space_runs';
 import type { JourneyVerdict } from './verdict';
 
 /** The event-triggered summary runs of the space, once all of them ended. */
@@ -45,14 +50,15 @@ export const writeCompleteRunRecord = async (
   input: RunRecordInput & { dir: string },
   { timeoutMs = 3 * 60_000 }: { timeoutMs?: number } = {}
 ) => {
-  const nested = await readNestedGenerationRuns(space, trace.nodes, {
+  const chained = [...trace.nodes, ...(await readLaterTicks(space, trace, { timeoutMs }))];
+  const nested = await readNestedGenerationRuns(space, chained, {
     since: new Date(0).toISOString(),
     timeoutMs,
   });
   const summaries = await readEndedSummaryRuns(space, timeoutMs);
-  const recorded = new Set(trace.nodes.map(({ executionId }) => executionId));
+  const recorded = new Set(chained.map(({ executionId }) => executionId));
   const nodes = [
-    ...trace.nodes,
+    ...chained,
     ...[...nested, ...summaries].filter(({ executionId }) => !recorded.has(executionId)),
   ];
   const completeness = await checkCompleteness(space, nodes);

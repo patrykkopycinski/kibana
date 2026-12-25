@@ -20,6 +20,7 @@ import {
   NESTED_GENERATION_WORKFLOW_ID,
   NESTED_RETRIEVAL_WORKFLOW_ID,
   NESTED_VALIDATE_WORKFLOW_ID,
+  readLaterTicks,
   readNestedGenerationRuns,
 } from './space_runs';
 
@@ -45,8 +46,14 @@ const space = {
   apiClient: {
     get: async (url: string) => {
       const [pathname, query] = url.split('?');
+      if (pathname.endsWith('/children')) {
+        return { statusCode: 200, body: [] };
+      }
+      if (pathname.endsWith('/steps')) {
+        return { statusCode: 200, body: { results: [], total: 0 } };
+      }
       const perWorkflow = pathname.match(/workflow\/([^/]+)\/executions$/);
-      if (query) {
+      if (pathname.endsWith('/executions')) {
         const runs = SPACE_RUNS.filter(
           ({ workflowId }) => !perWorkflow || workflowId === perWorkflow[1]
         );
@@ -135,6 +142,16 @@ describe('completeness', () => {
       apiClient: { get: async () => ({ statusCode: 403, body: {} }) },
     } as unknown as SpaceArgs;
     expect((await checkCompleteness(failing, [])).read_error).toBeDefined();
+  });
+
+  it('reads the runs of the root workflow that the trace does not hold', async () => {
+    const earlier: ChainNode = { ...batched, executionId: 'first-tick' };
+    const ticks = await readLaterTicks(
+      space,
+      { rootExecutionId: 'first-tick', nodes: [earlier] },
+      { timeoutMs: 1000 }
+    );
+    expect(ticks.map(({ executionId }) => executionId)).toStrictEqual(['batched']);
   });
 
   it('adds the unlisted runs to a journey record', async () => {

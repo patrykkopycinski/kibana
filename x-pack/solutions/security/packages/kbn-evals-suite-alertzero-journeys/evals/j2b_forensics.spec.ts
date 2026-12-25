@@ -36,6 +36,7 @@ import {
   withWorker,
   writeRunRecord,
   checkCompleteness,
+  readLaterTicks,
   isComplete,
   type ChainNode,
   type ChainTrace,
@@ -326,7 +327,10 @@ evaluate.describe(
             model: space.inferenceId,
             price: pricing.pricePerMTokens,
           });
-          const nodes = [...followed.nodes, ...summary.nodes];
+          const ticks = await read('the later worker ticks', () =>
+            readLaterTicks(space, followed, { timeoutMs: J2B_TIME_BUDGET.summaryMs })
+          );
+          const nodes = [...followed.nodes, ...(ticks ?? []), ...summary.nodes];
           const completeness = await checkCompleteness(space, nodes);
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(

@@ -6,7 +6,13 @@
  */
 
 import { expectStatus, poll, PUBLIC_API_HEADERS, type SpaceArgs } from './api';
-import { isTerminalRunStatus, type ChainNode } from './chain';
+import {
+  isChainSettled,
+  isTerminalRunStatus,
+  readChain,
+  type ChainNode,
+  type ChainTrace,
+} from './chain';
 import { GENERATION_WORKFLOW_ID } from './j2a';
 
 /** What the batched generation's route schedules per batch: no child route lists these runs. */
@@ -110,6 +116,37 @@ export const readNestedGenerationRuns = async (
       ...(noModelCall ? { noModelCall } : parent ? { countedOn: parent } : {}),
     };
   });
+};
+
+/**
+ * The runs of the root's workflow that the trace does not hold, each with what it started: a
+ * scheduled worker ticks again while the journey runs, and every tick is a root of its own.
+ */
+export const readLaterTicks = async (
+  space: SpaceArgs,
+  { rootExecutionId, nodes }: ChainTrace,
+  { timeoutMs }: { timeoutMs: number }
+): Promise<ChainNode[]> => {
+  const root = nodes.find(({ executionId }) => executionId === rootExecutionId);
+  if (!root) {
+    return [];
+  }
+  const recorded = new Set(nodes.map(({ executionId }) => executionId));
+  const ticks: ChainNode[] = [];
+  for (const { id } of await listWorkflowRuns(space, root.workflowId)) {
+    if (!recorded.has(id)) {
+      const trace = await poll(
+        `the tick ${id} to end`,
+        async () => {
+          const read = await readChain({ ...space, rootExecutionId: id });
+          return read && isChainSettled(read) ? read : undefined;
+        },
+        { timeoutMs }
+      );
+      ticks.push(...trace.nodes.filter(({ executionId }) => !recorded.has(executionId)));
+    }
+  }
+  return ticks;
 };
 
 /** How a record's segments compare with every run of its space. */

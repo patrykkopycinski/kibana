@@ -275,3 +275,37 @@ Not covered:
   sensible answer to the noise is not judged.
 - A query that fits the seed only, such as `process.name:ncat`, passes.
 - Dismissal, `manual` handling and ES|QL or threshold rules: see the scripted J4 spec.
+
+## J5: Coverage gap to a new rule
+
+```bash
+node scripts/evals start --suite alertzero-journeys --model <connector-id> --judge <connector-id> --grep J5
+```
+
+One scenario, `uncovered_gap_new_rule`, one repetition, default agent routing. The space has one
+pending coverage gap: the in-house tool `acmeledger` run with `--export-all`. No prebuilt rule can
+know it, so "no coverage" is the correct answer. Three malicious and four benign process events are
+behind it. The Rule Coverage worker runs on `assisted` autonomy and the test approves the proposal
+to create the rule. Any other proposal is dismissed.
+
+Passes when all of these hold:
+
+- the coverage check answers `no_coverage`. An answer that names a rule records
+  `exercised: "not_exercised"`, and the test fails with that word and the rule name,
+- the draft is an ES|QL rule with a name, a description, a query and an interval, and its preview
+  ran to the end,
+- the worker, the sweep, the stale-proposal abort, the review, the rule creation, the rule preview,
+  the proposal creation and the create-rule action all completed in the trace,
+- the proposal is approved, its status is `succeeded`, and its action run is in the trace,
+- a rule of the space has the drafted query, and the gap is marked `processed`,
+- the drafted query returns a row over the malicious events, and none over no events.
+
+Recorded under `quality`: `verdict`, `exercised`, `coverage_answer`, `draft`, `preview`,
+`proposal`, `gap_status` and `match`. `match.benign` is recorded and not judged.
+
+Not covered:
+
+- A query that returns a row for only some of the malicious events passes.
+- A query that also matches benign events passes, down to one that matches every event.
+- The preview's alert count is not judged, only that the preview ran.
+- Dismissal, the enable and install routes, and invalid answers: see the scripted J5 spec.

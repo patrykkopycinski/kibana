@@ -146,3 +146,12 @@ export {
   readRuleDefaultExceptionItems,
   type BacktestOutcome,
 } from './src/j4';
+export {
+  GAP_INDICATOR_INDEX,
+  ELSER_DOWNLOAD_TIMEOUT_MS,
+  gapIndicatorId,
+  gapEventsIndex,
+  enableContextEngineInSpace,
+  writeCoverageGap,
+  readGapStatus,
+} from './src/j5';

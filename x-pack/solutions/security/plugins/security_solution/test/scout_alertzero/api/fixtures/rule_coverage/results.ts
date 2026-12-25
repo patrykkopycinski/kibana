@@ -5,7 +5,6 @@
  * 2.0.
  */
 
-import type { EsClient } from '@kbn/scout-security';
 import { createDetectionsApi } from '@kbn/security-solution-test-api-clients/scout';
 import type { Proposal } from '@kbn/proposals-common';
 import type { WorkflowExecutionDto } from '@kbn/workflows';
@@ -18,20 +17,10 @@ import {
   STEP_TIMEOUT_MS,
   type SpaceArgs,
 } from '../review_harness';
-import { GAP_INDICATOR_INDEX } from './common';
 
 export type ListedRule = FindRulesResponse['data'][number];
 
-export const readGapStatus = async (
-  esClient: EsClient,
-  indicatorId: string
-): Promise<string | undefined> => {
-  const { _source: source } = await esClient.get<{ attributes?: { status?: string } }>({
-    index: GAP_INDICATOR_INDEX,
-    id: indicatorId,
-  });
-  return source?.attributes?.status;
-};
+export { readGapStatus } from '@kbn/alertzero-journey-harness';
 
 export const listSpaceRules = async ({
   apiClient,

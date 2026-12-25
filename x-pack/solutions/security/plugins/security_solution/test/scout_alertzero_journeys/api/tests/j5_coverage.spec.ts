@@ -40,7 +40,7 @@ import {
   pinModelToProxy,
   runCleanupSteps,
   startReviewHarness,
-} from '../../fixtures';
+} from '../../../scout_alertzero/api/fixtures';
 import {
   AGENT_ANSWER_FIELD,
   coverageCleanUpSteps,
@@ -60,8 +60,8 @@ import {
   readSpaceProposals,
   seedCoverageGap,
   waitForSummaryRuns,
-} from '../../fixtures/journeys/j5';
-import { createSystemIndicesEsClient } from '../../../../scout/edr_response_actions/ui/fixtures/system_indices_es_client';
+} from '../../../scout_alertzero/api/fixtures/journeys/j5';
+import { createSystemIndicesEsClient } from '../../../scout/edr_response_actions/ui/fixtures/system_indices_es_client';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_DETECTION_RULE_COVERAGE_ID;
 // Inlined: Playwright's esbuild cannot load the managed YAML behind @kbn/workflows/managed.

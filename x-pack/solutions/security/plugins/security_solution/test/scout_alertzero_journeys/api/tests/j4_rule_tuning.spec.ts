@@ -10,12 +10,17 @@ import path from 'path';
 import { expect } from '@kbn/scout-security/api';
 import type { EsClient } from '@kbn/scout-security';
 import type { LlmProxy } from '@kbn/ftr-llm-proxy';
-import { ExecutionStatus, type WorkflowExecutionDto } from '@kbn/workflows';
+import {
+  ExecutionStatus,
+  type WorkflowExecutionDto,
+  type WorkflowExecutionListDto,
+} from '@kbn/workflows';
 import {
   assertJourney,
   decide,
   incidentTag,
   isChainSettled,
+  isTerminalRunStatus,
   poll,
   proposalsOfInvestigation,
   PUBLIC_API_HEADERS,
@@ -62,6 +67,7 @@ const ABORT_STALE_WORKFLOW_ID = 'system-security-rule-abort-stale-proposals';
 const RULE_PREVIEW_WORKFLOW_ID = 'system-security-rule-preview';
 const CREATE_PROPOSAL_WORKFLOW_ID = 'system-create-alertzero-proposal';
 const JOURNAL_NOTE_WORKFLOW_ID = 'system-alertzero-journal-note';
+const SUMMARY_WORKFLOW_ID = 'system-alertzero-investigation-summary';
 const EDIT_RULE_ACTION_WORKFLOW_ID = 'system-alertzero-action-edit-rule';
 const ADD_EXCEPTION_ACTION_WORKFLOW_ID = 'system-alertzero-action-add-rule-exception';
 
@@ -88,6 +94,8 @@ const SETTLE_TIMEOUT_MS = 120_000;
 const TEARDOWN_SETTLE_TIMEOUT_MS = 30_000;
 /** Between two reads of a chain while the review may be parking on its gate. */
 const GATE_POLL_INTERVAL_MS = 1_000;
+/** Between two reads of the summary runs. */
+const SUMMARY_POLL_INTERVAL_MS = 3_000;
 /** Where the run records go: `AZ_JOURNEY_RUN_RECORD_DIR`, or the tmp dir. */
 const RUN_RECORD_DIR =
   process.env.AZ_JOURNEY_RUN_RECORD_DIR ?? path.join(os.tmpdir(), 'az-journey-j4');
@@ -102,6 +110,32 @@ const readAlertTags = async (esClient: EsClient, spaceId: string): Promise<strin
   return tagged.hits.hits
     .flatMap(({ _source }) => _source?.['kibana.alert.workflow_tags'] ?? [])
     .filter((tag) => tag.startsWith('detection-watch:tuning-'));
+};
+
+/**
+ * Waits for the investigation summary runs of the space. A conversation update starts them outside
+ * the worker's chain, and they call the model, so the scripted model must outlive them.
+ */
+const waitForSummaryRuns = async (space: SpaceArgs, onPoll: () => void): Promise<void> => {
+  let quietReads = 0;
+  await poll(
+    `the runs of ${SUMMARY_WORKFLOW_ID} to end`,
+    async () => {
+      const response = await space.apiClient.get<WorkflowExecutionListDto>(
+        `/s/${space.spaceId}/api/workflows/workflow/${SUMMARY_WORKFLOW_ID}/executions`,
+        { headers: { ...space.headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
+      );
+      expect(response.statusCode, `List the runs of ${SUMMARY_WORKFLOW_ID}`).toBe(200);
+      const { results } = response.body;
+      const quiet =
+        results.length > 0 && results.every(({ status }) => isTerminalRunStatus(status));
+      // Two quiet reads in a row, so a run the last conversation update has only just started is
+      // seen.
+      quietReads = quiet ? quietReads + 1 : 0;
+      return quietReads >= 2 ? true : undefined;
+    },
+    { timeoutMs: SETTLE_TIMEOUT_MS, intervalMs: SUMMARY_POLL_INTERVAL_MS, onPoll }
+  );
 };
 
 /** The status text of every run of one workflow, for failure messages. */
@@ -373,6 +407,10 @@ apiTest.describe(
           }
         );
 
+        // No investigation, no summary: a case without a review has none to wait for.
+        if (outcome.conversationId) {
+          await waitForSummaryRuns(space, journey.onPoll);
+        }
         journey.verifyModelCalls();
         // The chain is read from the worker's first execution, so it is the trace's root.
         expect(outcome.trace.rootExecutionId).toBe(outcome.executionId);

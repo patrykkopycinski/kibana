@@ -51,8 +51,8 @@ export interface RunRecord {
 }
 
 /**
- * The workflows with a step that calls a model, so a run of one without token usage is missing
- * its usage, not free (design §2 of the alertzero-e2e-eval-coverage change).
+ * The workflows whose run calls a model, in a step or in a Kibana route that a step posts to, so
+ * a run of one without token usage is missing its usage, not free.
  */
 const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
   'system-security-attack-discovery-batched-generation',
@@ -60,6 +60,8 @@ const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
   'system-security-coverage-review',
   'system-security-floor-alert-analysis',
   'system-security-forensics-run-endpoint-analysis',
+  // No model step: the hunt_coordinator route it posts to makes the calls.
+  'system-security-hunt-execute',
   'system-security-rule-creation',
   'system-security-rule-tuning-review',
   'system-alertzero-investigation-summary',

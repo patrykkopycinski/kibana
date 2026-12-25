@@ -167,6 +167,15 @@ describe('run record', () => {
     expect(record.segments[0].cost_usd).toBeCloseTo(66);
   });
 
+  it('records a hunt-execute run without usage as unattributed: its route calls the model', () => {
+    const record = buildRunRecord(trace(run('system-security-hunt-execute')), verdict, {
+      ...input,
+      pricePerMTokens: { input: 1, output: 1 },
+    });
+    expect(record.segments[0].cost_usd).toBe('unattributed');
+    expect(record.totals).toMatchObject({ cost_usd: 'unattributed', unattributed_segments: 1 });
+  });
+
   it('leaves cached tokens without a cached price unattributed', () => {
     const record = buildRunRecord(trace(run(modelWorkflow, 100, 60)), verdict, {
       ...input,

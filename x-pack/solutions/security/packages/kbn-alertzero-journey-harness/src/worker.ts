@@ -494,7 +494,7 @@ export const withWorker = async <T>(
           headers,
           spaceId,
           started,
-          // After a failed run the test's own deadline is close: wait briefly, not 15 minutes.
+          // After a failed run the test's own deadline is close: wait briefly, not the full default.
           timeoutMs: runFailed
             ? Math.min(settleTimeoutMs ?? Infinity, FAILED_RUN_SETTLE_TIMEOUT_MS)
             : settleTimeoutMs,

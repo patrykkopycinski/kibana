@@ -150,7 +150,7 @@ export const waitForSummaryRuns = async ({
   onPoll,
 }: SpaceArgs & { onPoll: () => void }): Promise<void> => {
   let quietReads = 0;
-  await poll(
+  const runs = await poll(
     `the runs of ${SUMMARY_WORKFLOW_ID} to end`,
     async () => {
       const response = await apiClient.get<WorkflowExecutionListDto>(
@@ -163,8 +163,14 @@ export const waitForSummaryRuns = async ({
         results.length > 0 && results.every(({ status }) => isTerminalRunStatus(status));
       // Two quiet reads in a row, so a run the last note or decision only just started is seen.
       quietReads = quiet ? quietReads + 1 : 0;
-      return quietReads >= 2 ? true : undefined;
+      return quietReads >= 2 ? results : undefined;
     },
     { timeoutMs: SUMMARY_WAIT_TIMEOUT_MS, intervalMs: 3_000, onPoll }
   );
+  // A newer conversation update can cancel or skip a run; a failed one must not pass unnoticed.
+  const broken = runs.filter(({ status }) => status === 'failed' || status === 'timed_out');
+  if (broken.length > 0) {
+    const statuses = broken.map(({ id, status }) => `${id}: ${status}`).join(', ');
+    throw new Error(`Failed runs of ${SUMMARY_WORKFLOW_ID}: ${statuses}`);
+  }
 };

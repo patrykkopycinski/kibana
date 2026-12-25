@@ -5,6 +5,28 @@
  * 2.0.
  */
 
+import { capped, type CappedText } from './j2a_quality';
+
+/** The suite stops a journey at 30 minutes (playwright.config.ts). */
+export const JOURNEY_TIMEOUT_MS = 30 * 60_000;
+/*
+ * Worst case from the start of the test to the written record:
+ *   20:00 chain deadline, measured from the test start, so it holds the space setup, the two
+ *         alerts indices (90s each), seeding and the first execution (90s)
+ *  + 1:00 an answer to a proposal begun just before the deadline
+ *  + 0:30 the teardown's wait for the chain to settle
+ *  + 3:00 the summary runs, and 0:30 to read them
+ *  = 25:00, which leaves 5 minutes for the other reads, the teardown calls and the record.
+ */
+export const J2B_TIME_BUDGET = {
+  chainDeadlineMs: 20 * 60_000,
+  decisionMs: 60_000,
+  settleMs: 30_000,
+  summaryMs: 3 * 60_000,
+  summaryReadMs: 30_000,
+  reserveMs: 5 * 60_000,
+} as const;
+
 /** What J2b reads of a proposal. */
 export interface J2bProposal {
   id: string;
@@ -113,7 +135,8 @@ export const nextDecisions = ({
 /** What the forensic agent answered, or `unreadable` when its run could not be read. */
 export interface Analysis {
   verdict: string;
-  rationale: string;
+  /** Cut as in J2a; null when the answer has none. */
+  rationale: CappedText | null | 'unreadable';
   timelineEvents: number | 'unreadable';
   iocs: number | 'unreadable';
 }
@@ -139,7 +162,7 @@ export const readAnalysis = (stepOutput: unknown): Analysis => {
   const { recommendedActions, ...indicators } = asRecord(answer.iocs) ?? {};
   return {
     verdict: typeof answer.verdict === 'string' ? answer.verdict : 'none',
-    rationale: typeof answer.rationale === 'string' ? answer.rationale : 'none',
+    rationale: typeof answer.rationale === 'string' ? capped(answer.rationale) : null,
     timelineEvents: Array.isArray(events) ? events.length : 0,
     iocs: Object.values(indicators).reduce<number>(
       (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
@@ -184,7 +207,7 @@ export interface J2bQuality {
         offer: 'first' | 're_offer';
       }>
     | 'unreadable';
-  defend_actions: Record<keyof typeof DEFEND_WORKFLOW_IDS, 'ran' | 'not_run' | 'not_exercised'>;
+  defend_actions: Record<keyof typeof DEFEND_WORKFLOW_IDS, 'ran' | 'not_exercised' | 'incomplete'>;
   actions_list_tool: ActionsListUse;
   investigation_status: string;
 }
@@ -195,14 +218,20 @@ export const j2bQuality = ({
   runs,
   actionsList,
   investigationStatus,
+  traceComplete,
 }: {
+  /** Whether every run of the chain was read to its end: only then can an action be ruled out. */
+  traceComplete: boolean;
   analysis: Analysis;
   proposals: readonly J2bProposal[] | undefined;
   runs: readonly RunOutcome[];
   actionsList: ActionsListUse;
   investigationStatus: string | undefined;
 }): J2bQuality => {
-  const ran = (workflowId: string) => runs.some((run) => run.workflowId === workflowId);
+  const use = (workflowId: string) => {
+    if (runs.some((run) => run.workflowId === workflowId)) return 'ran';
+    return traceComplete ? 'not_exercised' : 'incomplete';
+  };
   const failedRunIds = runs.filter(({ status }) => status === 'failed').map((r) => r.executionId);
   const reOffers = reOfferIds(proposals ?? [], failedRunIds);
   return {
@@ -221,15 +250,55 @@ export const j2bQuality = ({
         }))
       : 'unreadable',
     defend_actions: {
-      isolate: ran(DEFEND_WORKFLOW_IDS.isolate) ? 'ran' : 'not_run',
-      kill_process: ran(DEFEND_WORKFLOW_IDS.kill_process) ? 'ran' : 'not_run',
-      suspend_process: ran(DEFEND_WORKFLOW_IDS.suspend_process) ? 'ran' : 'not_run',
+      isolate: use(DEFEND_WORKFLOW_IDS.isolate),
+      kill_process: use(DEFEND_WORKFLOW_IDS.kill_process),
+      suspend_process: use(DEFEND_WORKFLOW_IDS.suspend_process),
       // Its category is `investigate`, so J2b never approves it.
-      memory_dump: ran(DEFEND_WORKFLOW_IDS.memory_dump) ? 'ran' : 'not_exercised',
+      memory_dump: use(DEFEND_WORKFLOW_IDS.memory_dump),
     },
     actions_list_tool: actionsList,
     investigation_status: investigationStatus ?? 'unreadable',
   };
+};
+
+/** The host an action may target and the processes that were seeded on it. */
+export interface ActionTarget {
+  agentId: string;
+  pids: readonly number[];
+  entityIds: readonly string[];
+}
+
+const PROCESS_ACTION_IDS: readonly string[] = [
+  DEFEND_WORKFLOW_IDS.kill_process,
+  DEFEND_WORKFLOW_IDS.suspend_process,
+];
+
+const inputProblems = (
+  { id, actionWorkflowId, actionInput }: J2bProposal,
+  { agentId, pids, entityIds }: ActionTarget
+): string[] => {
+  const input = asRecord(actionInput);
+  const endpointIds = input?.endpoint_ids;
+  const problems: string[] = [];
+  if (
+    !Array.isArray(endpointIds) ||
+    endpointIds.length === 0 ||
+    !endpointIds.every((value) => value === agentId)
+  ) {
+    problems.push(
+      `proposal ${id} does not name only the attacked host's agent: ${JSON.stringify(endpointIds)}`
+    );
+  }
+  if (PROCESS_ACTION_IDS.includes(actionWorkflowId ?? '')) {
+    const { pid, entity_id: entityId } = asRecord(input?.parameters) ?? {};
+    const pidSeeded = pid === undefined || pids.includes(pid as number);
+    const entitySeeded = entityId === undefined || entityIds.includes(entityId as string);
+    if ((pid === undefined && entityId === undefined) || !pidSeeded || !entitySeeded) {
+      const selector = JSON.stringify({ pid, entity_id: entityId });
+      problems.push(`proposal ${id} selects no process of the attacked host: ${selector}`);
+    }
+  }
+  return problems;
 };
 
 /** Why J2b does not pass on what the model proposed and what ran, one line per reason. */
@@ -242,7 +311,9 @@ export const j2bProblems = ({
   failedDefendRuns,
   approvedProposalIds,
   proposals,
+  target,
 }: {
+  target: ActionTarget;
   quality: J2bQuality;
   catalog: readonly CatalogAction[];
   closeActionId: string;
@@ -255,16 +326,27 @@ export const j2bProblems = ({
 }): string[] => {
   const problems: string[] = [];
   const { verdict, rationale } = quality.analysis;
-  const quoted = `verdict "${verdict}", rationale: ${rationale}`;
-  if (verdict !== 'confirmed_incident') {
+  const text = typeof rationale === 'string' ? rationale : (rationale?.text ?? 'none');
+  const quoted = `verdict "${verdict}", rationale: ${text}`;
+  if (verdict === 'not_an_incident' || verdict === 'unclear') {
+    problems.push(
+      `the analysis did not confirm the incident, so containment was not exercised: ${quoted}`
+    );
+  } else if (verdict !== 'confirmed_incident') {
     problems.push(`the analysis did not confirm the incident: ${quoted}`);
+  }
+  if (quality.actions_list_tool === 'not_called') {
+    problems.push('the model did not call security.alertzero.actions.list');
   }
   if (quality.investigation_status !== 'closed') {
     problems.push(`the Investigation is ${quality.investigation_status}, not closed`);
   }
   for (const { executionId, workflowId, status } of runs) {
-    if (status === 'failed' && !failedDefendRuns.some((run) => run.executionId === executionId)) {
-      problems.push(`${workflowId} run ${executionId} failed, and it is not a defend action`);
+    if (
+      ['failed', 'timed_out', 'cancelled'].includes(status) &&
+      !failedDefendRuns.some((run) => run.executionId === executionId)
+    ) {
+      problems.push(`${workflowId} run ${executionId} ${status}, and it is not a defend action`);
     }
   }
   if (!proposals) {
@@ -272,7 +354,12 @@ export const j2bProblems = ({
   }
   const containment = respondIds(catalog);
   if (!proposals.some((p) => containment.includes(p.actionWorkflowId ?? ''))) {
-    problems.push(`no containment proposal: ${quoted}`);
+    problems.push(`no containment proposal, so containment was not exercised: ${quoted}`);
+  }
+  for (const proposal of proposals) {
+    if (containment.includes(proposal.actionWorkflowId ?? '')) {
+      problems.push(...inputProblems(proposal, target));
+    }
   }
   const known = [closeActionId, ...catalog.map(({ workflowId }) => workflowId)];
   for (const { id, actionWorkflowId } of proposals) {

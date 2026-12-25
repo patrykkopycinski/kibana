@@ -74,6 +74,42 @@ describe('j2bSeed', () => {
     }
   });
 
+  it('writes the fields the workflow reads the incident from', () => {
+    const { document } = seed.attackDiscoveryAlert('eval-j2b-1');
+    for (const field of ['title', 'summary_markdown', 'details_markdown']) {
+      expect(document[`kibana.alert.attack_discovery.${field}_with_replacements`]).toBeTruthy();
+    }
+  });
+
+  it('links each process to its parent by entity id, pid and command line', () => {
+    const own = new Map(
+      seed.events.map(({ document }) => [document['process.entity_id'], document])
+    );
+    const linked = seed.events.filter(({ document }) =>
+      own.has(document['process.parent.entity_id'])
+    );
+    expect(linked.map(({ document }) => document['process.name'])).toEqual(
+      expect.arrayContaining(['powershell.exe', 'AcroSvc.exe', 'rundll32.exe', 'git.exe'])
+    );
+    for (const { document } of seed.events) {
+      for (const field of ['name', 'executable', 'pid', 'command_line', 'entity_id']) {
+        expect(document[`process.parent.${field}`]).toBeTruthy();
+      }
+    }
+    for (const { document } of linked) {
+      expect(own.get(document['process.parent.entity_id'])).toMatchObject({
+        'process.pid': document['process.parent.pid'],
+        'process.command_line': document['process.parent.command_line'],
+        'host.name': document['host.name'],
+      });
+    }
+  });
+
+  it('offers only the attacked host to select processes from', () => {
+    expect(seed.attackProcesses.pids).toContain(7284);
+    expect(seed.attackProcesses.pids).not.toContain(5108);
+  });
+
   it('cites alerts that exist and hands off the Attack Discovery it seeded', () => {
     const discovery = seed.attackDiscoveryAlert('eval-j2b-1').document;
     expect(discovery['kibana.alert.attack_discovery.alert_ids']).toStrictEqual(

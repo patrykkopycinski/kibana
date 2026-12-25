@@ -81,7 +81,7 @@ export interface J2aQuality {
 
 export const MAX_TEXT_LENGTH = 2_000;
 
-const capped = (text: string): CappedText => ({
+export const capped = (text: string): CappedText => ({
   text: text.slice(0, MAX_TEXT_LENGTH),
   truncated: text.length > MAX_TEXT_LENGTH,
 });

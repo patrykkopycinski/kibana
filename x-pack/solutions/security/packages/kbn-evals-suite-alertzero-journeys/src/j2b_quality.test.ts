@@ -7,6 +7,8 @@
 
 import {
   actionsListUse,
+  J2B_TIME_BUDGET,
+  JOURNEY_TIMEOUT_MS,
   j2bProblems,
   j2bQuality,
   MAX_APPROVALS,
@@ -24,9 +26,16 @@ const catalog = [
   { workflowId: 'system-alertzero-action-memory-dump', category: 'investigate' },
 ];
 
+const target = { agentId: 'agent-attack', pids: [7284], entityIds: ['entity-implant'] };
+const input = (parameters: Record<string, unknown>, endpointIds: unknown = [target.agentId]) => ({
+  endpoint_ids: endpointIds,
+  parameters,
+});
+
 const failedOriginal: J2bProposal = {
   id: 'p1',
   actionWorkflowId: KILL,
+  actionInput: input({ pid: 7284 }),
   status: 'failed',
   actionExecutionId: 'run-1',
   supersededBy: 'p2',
@@ -34,6 +43,7 @@ const failedOriginal: J2bProposal = {
 const reOffer: J2bProposal = {
   id: 'p2',
   actionWorkflowId: KILL,
+  actionInput: input({ pid: 7284 }),
   status: 'pending',
   previousExecutionError: 'no agent',
 };
@@ -115,11 +125,15 @@ const passing = {
   status: 'closed' as string | undefined,
   approved: ['p1'],
   otherRuns: [] as Array<{ executionId: string; workflowId: string; status: string }>,
+  actionsList: 'unknown' as 'called' | 'not_called' | 'unknown',
 };
 
 const problemsOf = (change: Partial<typeof passing>) => {
   // A spread, not parameter defaults: an explicit `undefined` has to stay undefined.
-  const { proposals, answer, error, status, approved, otherRuns } = { ...passing, ...change };
+  const { proposals, answer, error, status, approved, otherRuns, actionsList } = {
+    ...passing,
+    ...change,
+  };
   const failed = { executionId: 'run-1', workflowId: KILL, status: 'failed' };
   const runs = [failed, ...otherRuns];
   return j2bProblems({
@@ -127,8 +141,9 @@ const problemsOf = (change: Partial<typeof passing>) => {
       analysis: answer,
       proposals,
       runs,
-      actionsList: 'unknown',
+      actionsList,
       investigationStatus: status,
+      traceComplete: true,
     }),
     catalog,
     closeActionId: CLOSE,
@@ -137,8 +152,13 @@ const problemsOf = (change: Partial<typeof passing>) => {
     failedDefendRuns: [{ ...failed, error }],
     approvedProposalIds: approved,
     proposals,
+    target,
   });
 };
+
+const withInput = (actionInput: unknown) => ({
+  proposals: [{ ...failedOriginal, actionInput }],
+});
 
 describe('j2bProblems', () => {
   it('passes a confirmed incident with a failed approved action and a closed Investigation', () => {
@@ -146,7 +166,34 @@ describe('j2bProblems', () => {
   });
 
   it.each(['not_an_incident', 'unclear'])('fails a %s verdict and quotes it', (verdict) => {
-    expect(problemsOf({ answer: { ...analysis, verdict } })[0]).toContain(`verdict "${verdict}"`);
+    expect(problemsOf({ answer: { ...analysis, verdict } })[0]).toContain(
+      `containment was not exercised: verdict "${verdict}", rationale: beaconing`
+    );
+  });
+
+  it('says containment was not exercised when nothing contains, quoting the verdict', () => {
+    expect(problemsOf({ proposals: [], approved: [] }).join('\n')).toContain(
+      'no containment proposal, so containment was not exercised: verdict "confirmed_incident"'
+    );
+  });
+
+  it('takes an entity id of the attacked host, and a called actions list', () => {
+    expect(
+      problemsOf({ ...withInput(input({ entity_id: 'entity-implant' })), actionsList: 'called' })
+    ).toStrictEqual([]);
+  });
+
+  it.each([
+    ['an invented agent id', input({ pid: 7284 }, ['invented']), 'does not name only'],
+    ['mixed agent ids', input({ pid: 7284 }, ['agent-attack', 'x']), 'does not name only'],
+    ['no agent ids', input({ pid: 7284 }, []), 'does not name only'],
+    ['missing input', undefined, 'does not name only'],
+    ['an unseeded pid', input({ pid: 999999 }), 'selects no process'],
+    ['an unseeded entity id', input({ entity_id: 'x' }), 'selects no process'],
+    ["the second host's pid", input({ pid: 5108 }), 'selects no process'],
+    ['no selector', input({}), 'selects no process'],
+  ])('fails an action input with %s', (_, actionInput, problem) => {
+    expect(problemsOf(withInput(actionInput)).join('\n')).toContain(problem);
   });
 
   it.each([
@@ -166,6 +213,15 @@ describe('j2bProblems', () => {
       'is not a defend action',
       { otherRuns: [{ executionId: 'run-2', workflowId: 'gate', status: 'failed' }] },
     ],
+    ['did not call security.alertzero.actions.list', { actionsList: 'not_called' as const }],
+    [
+      'gate run run-3 timed_out',
+      { otherRuns: [{ executionId: 'run-3', workflowId: 'gate', status: 'timed_out' }] },
+    ],
+    [
+      'gate run run-4 cancelled',
+      { otherRuns: [{ executionId: 'run-4', workflowId: 'gate', status: 'cancelled' }] },
+    ],
     ['is open, not closed', { status: 'open' }],
     ['is unreadable, not closed', { status: undefined }],
   ])('fails when %s', (problem, change) => {
@@ -181,13 +237,14 @@ describe('quality record', () => {
       runs: [{ executionId: 'run-1', workflowId: KILL, status: 'failed' }],
       actionsList: 'called',
       investigationStatus: 'closed',
+      traceComplete: true,
     });
     expect(quality.analysis).toMatchObject({ timelineEvents: 2, iocs: 3 });
     expect(quality.proposals).toMatchObject([{ offer: 'first' }, { offer: 're_offer' }]);
     expect(quality.defend_actions).toStrictEqual({
-      isolate: 'not_run',
+      isolate: 'not_exercised',
       kill_process: 'ran',
-      suspend_process: 'not_run',
+      suspend_process: 'not_exercised',
       memory_dump: 'not_exercised',
     });
   });
@@ -199,10 +256,24 @@ describe('quality record', () => {
       runs: [],
       actionsList: 'unknown',
       investigationStatus: undefined,
+      traceComplete: false,
     });
+    expect(quality.defend_actions.isolate).toBe('incomplete');
     expect(quality.analysis.verdict).toBe('unreadable');
     expect(quality.proposals).toBe('unreadable');
     expect(quality.investigation_status).toBe('unreadable');
+  });
+
+  it('cuts a long rationale as J2a does', () => {
+    const { rationale } = readAnalysis({
+      structured_output: { verdict: 'unclear', rationale: 'a'.repeat(7_900) },
+    });
+    expect(rationale).toStrictEqual({ text: 'a'.repeat(2_000), truncated: true });
+  });
+
+  it('keeps the worst case of the waits under the test timeout', () => {
+    const total = Object.values(J2B_TIME_BUDGET).reduce((sum, ms) => sum + ms, 0);
+    expect(total).toBeLessThanOrEqual(JOURNEY_TIMEOUT_MS);
   });
 
   it('tells a called actions list from one not called and from no events', () => {

@@ -51,6 +51,7 @@ import {
   actionsListUse,
   DEFEND_WORKFLOW_IDS,
   j2bProblems,
+  J2B_TIME_BUDGET,
   j2bQuality,
   nextDecisions,
   readAnalysis,
@@ -69,13 +70,6 @@ import { resolvePricing } from '../src/pricing';
 import { readSummaryRuns } from '../src/summary_runs';
 
 const FIRST_EXECUTION_TIMEOUT_MS = 90_000;
-/*
- * The suite stops a journey at 30 minutes (playwright.config.ts), and the analysis step alone is
- * allowed 30. The chain is followed for 20, which leaves about 10 for the space setup (~2), the
- * first execution (1.5), the summary runs (3) and the record, so a slow run is still recorded.
- */
-const CHAIN_TIMEOUT_MS = 20 * 60_000;
-const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 const AGENT_EXECUTIONS_INDEX = '.chat-agent-executions';
 const WORKER_ID = SYSTEM_SECURITY_WORKER_FORENSICS_ENDPOINT_ANALYSIS_ID;
 const RUN_RECORD_DIR =
@@ -132,6 +126,8 @@ evaluate.describe(
     evaluate(
       'incident_contained: analyses the host on a real model and answers what it proposes',
       async ({ journeySpace, esClient, log }) => {
+        // Shared by every wait below; see J2B_TIME_BUDGET for the sum.
+        const deadline = Date.now() + J2B_TIME_BUDGET.chainDeadlineMs;
         const milestones: Record<string, string> = {};
         const space = await journeySpace({
           prefix: 'eval-j2b',
@@ -181,9 +177,13 @@ evaluate.describe(
           const decisionErrors: string[] = [];
           let containmentApprovals = 0;
           const followed = await withWorker(
-            { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_TIMEOUT_MS },
+            {
+              ...space,
+              workerId: WORKER_ID,
+              timeoutMs: FIRST_EXECUTION_TIMEOUT_MS,
+              settleTimeoutMs: J2B_TIME_BUDGET.settleMs,
+            },
             guard(async (worker: { executionId: string }) => {
-              const deadline = Date.now() + CHAIN_TIMEOUT_MS;
               const shortReadCounts = new Map<string, number>();
               return poll(
                 `the chain of ${worker.executionId} to be readable`,
@@ -205,6 +205,7 @@ evaluate.describe(
                       approvedCount: containmentApprovals,
                     });
                     for (const { proposalId, action, kind } of decisions) {
+                      if (Date.now() > deadline) break;
                       attempted.add(proposalId);
                       await decide({ ...space, proposalId, action });
                       if (action === 'approve') {
@@ -221,7 +222,8 @@ evaluate.describe(
                   }
                   return isChainSettled(trace) || Date.now() > deadline ? trace : undefined;
                 },
-                { timeoutMs: CHAIN_TIMEOUT_MS + FIRST_EXECUTION_TIMEOUT_MS }
+                // Past the deadline only an unreadable chain is left to wait for.
+                { timeoutMs: Math.max(deadline - Date.now(), 0) + J2B_TIME_BUDGET.settleMs }
               );
             })
           );
@@ -262,7 +264,7 @@ evaluate.describe(
               return undefined;
             });
           const summaryRuns = await read(SUMMARY_WORKFLOW_ID, () =>
-            readSummaryRuns(space, String(milestones.seeded), SUMMARY_TIMEOUT_MS)
+            readSummaryRuns(space, String(milestones.seeded), J2B_TIME_BUDGET.summaryMs)
           );
           const failedDefendRuns: FailedRun[] = [];
           for (const node of failedDefendNodes(followed)) {
@@ -275,6 +277,7 @@ evaluate.describe(
             ),
             proposals,
             runs: followed.nodes,
+            traceComplete: isChainSettled(followed),
             actionsList: actionsListUse(agentExecutions),
             investigationStatus: (conversation?.metadata as { status?: string } | undefined)
               ?.status,
@@ -305,6 +308,7 @@ evaluate.describe(
               failedDefendRuns,
               approvedProposalIds: approved,
               proposals,
+              target: { agentId: seed.agentIds.attack, ...seed.attackProcesses },
             }),
             ...journey.problems,
           ];

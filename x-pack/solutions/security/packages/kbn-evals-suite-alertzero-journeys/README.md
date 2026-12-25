@@ -128,17 +128,32 @@ answer. The scripted J2b spec keeps its own data.
 
 Asserted:
 
-- the analysis verdict is `confirmed_incident`,
+- the analysis verdict is `confirmed_incident` (`not_an_incident` and `unclear` fail as "containment
+  was not exercised"),
 - the worker, `run-endpoint-analysis`, proposal gate, close gate, create-proposal and close action
-  completed, and every run ended,
+  completed, every run ended, and none failed, timed out or was cancelled except the defend actions,
 - at least one containment proposal was made, every proposed action is in the catalog that
-  `/internal/alertzero/actions` serves, and none names the second host,
+  `/internal/alertzero/actions` serves, each containment input names only the attacked host's agent
+  id, kill and suspend select a seeded pid or entity id of that host, and nothing names the second,
+- the model called `security.alertzero.actions.list`, when that can be read: from
+  `.chat-agent-executions`, `events[].data.tool_id`. `unknown` is recorded and does not fail,
 - the only failed runs are approved defend actions, and each failed for lack of an enrolled agent,
 - the Investigation is closed, and the `investigation_summary` runs that were not cancelled
   completed.
 
-Recorded under `quality`: `analysis` (verdict, rationale, timeline event and IoC counts),
-`proposals` (action, input, confidence, status, first offer or re-offer), `defend_actions`
-(`memory_dump` is `not_exercised`, as its category is `investigate`), `actions_list_tool` (`called`,
-`not_called` or `unknown`), `investigation_status`, `proposals_approved`, `proposals_dismissed`,
-`decision_errors`, `read_errors` and `summary_runs`. A value that could not be read is `unreadable`.
+Recorded under `quality`: `analysis` (verdict, rationale cut at 2000 characters, timeline event and
+IoC counts), `proposals` (action, input, confidence, status, first offer or re-offer),
+`defend_actions` (`ran`, `not_exercised`, or `incomplete` when the chain was not read to its end),
+`actions_list_tool` (`called`, `not_called` or `unknown`), `investigation_status`,
+`proposals_approved`, `proposals_dismissed`, `decision_errors`, `read_errors` and `summary_runs`. A
+value that could not be read is `unreadable`.
+
+Limits:
+
+- Time: the chain is followed until 20 minutes after the test started, though the analysis step
+  alone is allowed 30, so a slower run fails and is recorded. Worst case: 20 (setup and chain) + 1
+  (an answer in flight) + 0.5 (settle) + 3.5 (summary runs) = 25 of the 30 minutes.
+- No agent is enrolled: containment is proposed, approved and dispatched, never carried out.
+- Memory dump is unreachable: its category is `investigate` and the workflow asks only for `respond`.
+- Only a live run shows the model's verdict, which actions and inputs it picks, whether the actions
+  list call is readable, whether the telemetry queries find the seed, and the cost and duration.

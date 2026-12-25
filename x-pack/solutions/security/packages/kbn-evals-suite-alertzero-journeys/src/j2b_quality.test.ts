@@ -6,7 +6,14 @@
  */
 
 import {
+  ALERTZERO_ACTION_CLOSE_ATTACK_DISCOVERY_INVESTIGATION_WORKFLOW,
+  ALERTZERO_ACTION_KILL_PROCESS_WORKFLOW,
+  ALERTZERO_ACTION_MEMORY_DUMP_WORKFLOW,
+} from '@kbn/workflows/managed/definitions/alertzero';
+import { parse } from 'yaml';
+import {
   actionsListUse,
+  containmentActionIds,
   J2B_TIME_BUDGET,
   JOURNEY_TIMEOUT_MS,
   j2bProblems,
@@ -15,16 +22,21 @@ import {
   nextDecisions,
   NO_AGENT_ERROR,
   readAnalysis,
-  respondIds,
   type J2bProposal,
 } from './j2b_quality';
 
-const KILL = 'system-alertzero-action-kill-process';
-const CLOSE = 'system-alertzero-action-close-attack-discovery-investigation';
+// Ids and categories as the product declares them, so the fixture cannot drift from it.
+const declared = ({ id, yaml }: { id: string; yaml: string }) => ({
+  workflowId: id,
+  category: String(parse(yaml).consts?.actionMetadata?.category),
+});
 const catalog = [
-  { workflowId: KILL, category: 'respond' },
-  { workflowId: 'system-alertzero-action-memory-dump', category: 'investigate' },
+  declared(ALERTZERO_ACTION_KILL_PROCESS_WORKFLOW),
+  declared(ALERTZERO_ACTION_MEMORY_DUMP_WORKFLOW),
+  declared(ALERTZERO_ACTION_CLOSE_ATTACK_DISCOVERY_INVESTIGATION_WORKFLOW),
 ];
+const KILL = ALERTZERO_ACTION_KILL_PROCESS_WORKFLOW.id;
+const CLOSE = ALERTZERO_ACTION_CLOSE_ATTACK_DISCOVERY_INVESTIGATION_WORKFLOW.id;
 
 const target = { agentId: 'agent-attack', pids: [7284], entityIds: ['entity-implant'] };
 const input = (parameters: Record<string, unknown>, endpointIds: unknown = [target.agentId]) => ({
@@ -55,7 +67,7 @@ const decide = (
   nextDecisions({
     proposals,
     failedRunIds: ['run-1'],
-    containmentIds: respondIds(catalog),
+    containmentIds: containmentActionIds(catalog, CLOSE),
     closeActionId: CLOSE,
     attempted: new Set(),
     approvedCount: 0,
@@ -118,8 +130,21 @@ const analysis = readAnalysis({
   },
 });
 
+// The input the close gate proposes: it names the Investigation and no target.
+const closeProposal: J2bProposal = {
+  id: 'c1',
+  actionWorkflowId: CLOSE,
+  actionInput: {
+    investigation_id: 'investigation-1',
+    attack_discovery_id: 'attack-1',
+    close_reason: 'true_positive',
+  },
+  status: 'succeeded',
+  actionExecutionId: 'run-close',
+};
+
 const passing = {
-  proposals: [failedOriginal, { ...reOffer, status: 'no_action' }] as J2bProposal[],
+  proposals: [failedOriginal, { ...reOffer, status: 'no_action' }, closeProposal] as J2bProposal[],
   answer: analysis,
   error: `HTTP 400: ${NO_AGENT_ERROR}` as string | undefined,
   status: 'closed' as string | undefined,
@@ -173,6 +198,17 @@ describe('j2bProblems', () => {
 
   it('says containment was not exercised when nothing contains, quoting the verdict', () => {
     expect(problemsOf({ proposals: [], approved: [] }).join('\n')).toContain(
+      'no containment proposal, so containment was not exercised: verdict "confirmed_incident"'
+    );
+  });
+
+  it('does not count the close proposal as containment', () => {
+    expect(catalog.map(({ category }) => category)).toStrictEqual([
+      'respond',
+      'investigate',
+      'respond',
+    ]);
+    expect(problemsOf({ proposals: [closeProposal], approved: ['c1'] }).join('\n')).toContain(
       'no containment proposal, so containment was not exercised: verdict "confirmed_incident"'
     );
   });

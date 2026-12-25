@@ -72,9 +72,17 @@ export const DEFEND_WORKFLOW_IDS = {
   memory_dump: 'system-alertzero-action-memory-dump',
 } as const;
 
-/** The containment actions of the catalog: its `respond` category. */
-export const respondIds = (catalog: readonly CatalogAction[]): string[] =>
-  catalog.filter(({ category }) => category === 'respond').map(({ workflowId }) => workflowId);
+/**
+ * The containment actions of the catalog: its `respond` category without the close action, which
+ * the product also files there.
+ */
+export const containmentActionIds = (
+  catalog: readonly CatalogAction[],
+  closeActionId: string
+): string[] =>
+  catalog
+    .filter(({ workflowId, category }) => category === 'respond' && workflowId !== closeActionId)
+    .map(({ workflowId }) => workflowId);
 
 /**
  * The proposals that re-offer a failed action. The re-offer's own `actionExecutionId` is cleared,
@@ -301,6 +309,60 @@ const inputProblems = (
   return problems;
 };
 
+const proposalProblems = (
+  proposals: readonly J2bProposal[],
+  {
+    catalog,
+    closeActionId,
+    otherHost,
+    target,
+    quoted,
+  }: {
+    catalog: readonly CatalogAction[];
+    closeActionId: string;
+    otherHost: readonly string[];
+    target: ActionTarget;
+    quoted: string;
+  }
+): string[] => {
+  const problems: string[] = [];
+  const containment = containmentActionIds(catalog, closeActionId);
+  const contained = proposals.filter((p) => containment.includes(p.actionWorkflowId ?? ''));
+  if (contained.length === 0) {
+    problems.push(`no containment proposal, so containment was not exercised: ${quoted}`);
+  }
+  problems.push(...contained.flatMap((proposal) => inputProblems(proposal, target)));
+  const known = [closeActionId, ...catalog.map(({ workflowId }) => workflowId)];
+  for (const { id, actionWorkflowId } of proposals) {
+    if (actionWorkflowId !== undefined && !known.includes(actionWorkflowId)) {
+      problems.push(`proposal ${id} names ${actionWorkflowId}, which the catalog does not have`);
+    }
+  }
+  const named = JSON.stringify(proposals).toLowerCase();
+  if (otherHost.some((value) => named.includes(value.toLowerCase()))) {
+    problems.push('a proposal names the host with ordinary activity');
+  }
+  return problems;
+};
+
+/** Each failed defend run has to be one an approval started, stopped by the missing agent. */
+const failedDefendProblems = (
+  failedDefendRuns: readonly FailedRun[],
+  approved: readonly J2bProposal[]
+): string[] =>
+  failedDefendRuns.flatMap((run) => {
+    const problems: string[] = [];
+    if (!approved.some(({ actionExecutionId }) => actionExecutionId === run.executionId)) {
+      problems.push(`${run.workflowId} failed, and no approved proposal ran it`);
+    }
+    if (run.error === undefined) {
+      problems.push(`${run.workflowId} run ${run.executionId} is unreadable`);
+    } else if (!run.error.includes(NO_AGENT_ERROR)) {
+      problems.push(`${run.workflowId} failed for another reason: ${run.error.slice(0, 300)}`);
+    }
+    return problems;
+  });
+
 /** Why J2b does not pass on what the model proposed and what ran, one line per reason. */
 export const j2bProblems = ({
   quality,
@@ -352,35 +414,10 @@ export const j2bProblems = ({
   if (!proposals) {
     return [...problems, 'the proposals are unreadable'];
   }
-  const containment = respondIds(catalog);
-  if (!proposals.some((p) => containment.includes(p.actionWorkflowId ?? ''))) {
-    problems.push(`no containment proposal, so containment was not exercised: ${quoted}`);
-  }
-  for (const proposal of proposals) {
-    if (containment.includes(proposal.actionWorkflowId ?? '')) {
-      problems.push(...inputProblems(proposal, target));
-    }
-  }
-  const known = [closeActionId, ...catalog.map(({ workflowId }) => workflowId)];
-  for (const { id, actionWorkflowId } of proposals) {
-    if (actionWorkflowId !== undefined && !known.includes(actionWorkflowId)) {
-      problems.push(`proposal ${id} names ${actionWorkflowId}, which the catalog does not have`);
-    }
-  }
-  const named = JSON.stringify(proposals).toLowerCase();
-  if (otherHost.some((value) => named.includes(value.toLowerCase()))) {
-    problems.push('a proposal names the host with ordinary activity');
-  }
   const approved = proposals.filter(({ id }) => approvedProposalIds.includes(id));
-  for (const run of failedDefendRuns) {
-    if (!approved.some(({ actionExecutionId }) => actionExecutionId === run.executionId)) {
-      problems.push(`${run.workflowId} failed, and no approved proposal ran it`);
-    }
-    if (run.error === undefined) {
-      problems.push(`${run.workflowId} run ${run.executionId} is unreadable`);
-    } else if (!run.error.includes(NO_AGENT_ERROR)) {
-      problems.push(`${run.workflowId} failed for another reason: ${run.error.slice(0, 300)}`);
-    }
-  }
-  return problems;
+  return [
+    ...problems,
+    ...proposalProblems(proposals, { catalog, closeActionId, otherHost, target, quoted }),
+    ...failedDefendProblems(failedDefendRuns, approved),
+  ];
 };

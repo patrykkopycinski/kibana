@@ -55,7 +55,7 @@ import {
   j2bQuality,
   nextDecisions,
   readAnalysis,
-  respondIds,
+  containmentActionIds,
   type FailedRun,
 } from '../src/j2b_quality';
 import {
@@ -199,7 +199,10 @@ evaluate.describe(
                     const decisions = nextDecisions({
                       proposals: (await proposalsOfInvestigation(investigation)) ?? [],
                       failedRunIds: failedDefendNodes(trace).map((node) => node.executionId),
-                      containmentIds: respondIds(catalog),
+                      containmentIds: containmentActionIds(
+                        catalog,
+                        CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID
+                      ),
                       closeActionId: CLOSE_INVESTIGATION_ACTION_WORKFLOW_ID,
                       attempted,
                       approvedCount: containmentApprovals,

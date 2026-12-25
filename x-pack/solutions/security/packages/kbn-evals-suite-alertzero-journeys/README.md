@@ -41,7 +41,9 @@ total once. The total is `unattributed`, never 0, with fewer rows than completed
 rows for a run that started `summarize`, rows that no run accounts for, another model, a run that
 reports its own usage, or an unreadable run, step list or log. Rows do not prove completeness: a
 run that did not complete may have spent tokens that no row shows (`caveat`), and a late row
-beyond one per completed run is not detected.
+beyond one per completed run is not detected. A `summarize` step can also finish without a model call
+(for example an investigation with no proposal). Its output is not read, so such a run counts as a
+completed model run and can leave the total `unattributed`.
 
 The workflow engine's usage has no cache-write tokens, so cache writes in a workflow segment are
 priced as plain input. Cache writes cost more, so such a cost can be too low.

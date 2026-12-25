@@ -32,6 +32,8 @@ export const servers: ScoutServerConfig = {
       // The same two flags as the `alertzero` config set.
       '--xpack.security.serviceAccounts.enabled=true',
       '--server.restrictInternalApis=true',
+      // The hunt calls the model from a route: only the token usage log has its tokens.
+      '--uiSettings.overrides.genAiSettings:tokenUsageTracking=true',
     ],
   },
 };

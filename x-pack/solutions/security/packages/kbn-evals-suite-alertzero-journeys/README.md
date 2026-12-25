@@ -20,8 +20,19 @@ with `eis-`.
 
 One JSON file per run, `<journey>-<run_id>.json`, in `$ALERTZERO_JOURNEY_RUN_RECORD_DIR`
 (default `<os tmpdir>/az-journeys`). The test log prints the path. It is written before the
-assertions, so a failed run has one too. Cost is `unattributed` for every model call, because the
-suite sets no price table.
+assertions, so a failed run has one too. Each segment's cost is its tokens at the
+EIS list price of the model in `@kbn/eis-model-pricing`; `quality.pricing` has the prices and the
+price table version. It is `unattributed`, never 0, for a model the table does not list, for a
+model call without usage, and for a segment whose input is above the long-context boundary.
+
+The workflow engine's usage has no cache-write tokens, so cache writes in a workflow segment are
+priced as plain input. Cache writes cost more, so such a cost can be too low.
+
+`system-security-hunt-execute` calls the model from a Kibana route. Its tokens come from the
+`.kibana-inference-token-usage` rows of the run (feature `alertzero_hunt_sweep`, the run's space,
+from the seed on), which the `alertzero_real_llm` config set turns on; `quality.hunt_usage` says
+how many rows there were. It stays `unattributed` with no rows, with a row of another model, or
+with more than one hunt run in the trace, since a row names no run.
 
 ## Seed
 

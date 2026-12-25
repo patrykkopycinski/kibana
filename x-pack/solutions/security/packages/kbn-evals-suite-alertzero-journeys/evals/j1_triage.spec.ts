@@ -36,8 +36,10 @@ import {
 } from '@kbn/alertzero-common';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
+import { addHuntUsage } from '../src/hunt_usage';
 import { j1Quality } from '../src/j1_quality';
 import { l4AlertDocuments } from '../src/l4_seed';
+import { resolvePricing } from '../src/pricing';
 import {
   closeHalfOf,
   collectVerdicts,
@@ -204,8 +206,17 @@ evaluate.describe(
           ),
         });
 
+        const pricing = resolvePricing(space.inferenceId);
+        const hunt = await addHuntUsage({
+          esClient,
+          trace,
+          spaceId,
+          since: milestones.seeded,
+          model: space.inferenceId,
+        });
+
         // Written before any assertion, so a failed journey still leaves its record.
-        const { file } = await writeRunRecord(trace, journey, {
+        const { file } = await writeRunRecord(hunt.trace, journey, {
           dir: RUN_RECORD_DIR,
           journey: 'j1_triage',
           scenarioId: 'fp_approved_closed',
@@ -215,7 +226,10 @@ evaluate.describe(
             execSync('git rev-parse HEAD', { cwd: __dirname }).toString().trim(),
           modelPins: { ...model.pins, feature: ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID },
           milestones,
+          pricePerMTokens: pricing.pricePerMTokens,
           quality: {
+            pricing: pricing.record,
+            hunt_usage: hunt.record,
             workflow_statuses: statusesOf(trace),
             proposals: approved,
             verdicts: verdicts ?? 'unreadable',

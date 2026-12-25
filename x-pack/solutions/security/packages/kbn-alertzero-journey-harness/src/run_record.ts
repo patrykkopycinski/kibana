@@ -21,10 +21,17 @@ export interface RunRecordInput {
   milestones: Record<string, string>;
   quality?: Record<string, unknown>;
   /**
-   * USD per million tokens. Without it, or without `cached` for a segment that read from the
-   * cache, the cost of a segment that called a model is recorded as `unattributed`.
+   * USD per million tokens. A segment that called a model is recorded as `unattributed` without
+   * it, without the price of the cache reads or writes it made, or above `maxInputTokens`.
    */
-  pricePerMTokens?: { input: number; output: number; cached?: number };
+  pricePerMTokens?: {
+    input: number;
+    output: number;
+    cached?: number;
+    cacheWrite?: number;
+    /** The largest input these prices hold for. A segment above it cannot be priced. */
+    maxInputTokens?: number;
+  };
 }
 
 /** A cost in USD, or `unattributed` for a model call that cannot be priced: never 0. */
@@ -44,7 +51,13 @@ export interface RunRecord {
     workflow_id: string;
     /** How the run ended, so the record alone is the workflow id → execution id → status table. */
     status: ChainNode['status'];
-    tokens: { input: number; output: number; cached: number; total: number };
+    tokens: {
+      input: number;
+      output: number;
+      cached: number;
+      cache_write?: number;
+      total: number;
+    };
     cost_usd: Cost;
   }>;
   quality: Record<string, unknown> & { verdict: JourneyVerdict };
@@ -69,7 +82,7 @@ const MODEL_CALLING_WORKFLOW_IDS: ReadonlySet<string> = new Set([
   'system-alertzero-investigation-summary',
 ]);
 
-/** `inputTokens` counts every input token, so the cached ones are a part of it, not on top. */
+/** `inputTokens` counts every input token: cache reads and writes are parts of it, not on top. */
 const segmentCost = (
   workflowId: string,
   usage: ChainNode['usage'],
@@ -79,12 +92,20 @@ const segmentCost = (
     return MODEL_CALLING_WORKFLOW_IDS.has(workflowId) ? 'unattributed' : 0;
   }
   const cached = usage.cachedTokens ?? 0;
-  if (!price || (cached > 0 && price.cached === undefined)) {
+  const written = usage.cacheWriteTokens ?? 0;
+  if (
+    !price ||
+    (cached > 0 && price.cached === undefined) ||
+    (written > 0 && price.cacheWrite === undefined) ||
+    cached + written > usage.inputTokens ||
+    usage.inputTokens > (price.maxInputTokens ?? Infinity)
+  ) {
     return 'unattributed';
   }
   return (
-    ((usage.inputTokens - cached) * price.input +
+    ((usage.inputTokens - cached - written) * price.input +
       cached * (price.cached ?? 0) +
+      written * (price.cacheWrite ?? 0) +
       usage.outputTokens * price.output) /
     1_000_000
   );
@@ -104,6 +125,7 @@ export const buildRunRecord = (
       input: usage?.inputTokens ?? 0,
       output: usage?.outputTokens ?? 0,
       cached: usage?.cachedTokens ?? 0,
+      ...(usage?.cacheWriteTokens === undefined ? {} : { cache_write: usage.cacheWriteTokens }),
       total: usage?.totalTokens ?? 0,
     },
     cost_usd: segmentCost(workflowId, usage, input.pricePerMTokens),

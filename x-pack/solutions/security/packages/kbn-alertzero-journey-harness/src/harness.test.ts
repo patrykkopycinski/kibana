@@ -184,6 +184,43 @@ describe('run record', () => {
     expect(record.segments[0].cost_usd).toBe('unattributed');
   });
 
+  const withCacheWrite = (): ChainNode => ({
+    ...run(modelWorkflow, 100, 60),
+    usage: {
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedTokens: 60,
+      cacheWriteTokens: 30,
+      totalTokens: 110,
+    },
+  });
+
+  it('prices cache writes, also a subset of the input tokens, at the cache-write price', () => {
+    const record = buildRunRecord(trace(withCacheWrite()), verdict, {
+      ...input,
+      pricePerMTokens: { ...price, cacheWrite: 3_000_000 },
+    });
+    // 10 fresh input + 10 output * 2 + 60 cached * 0.1 + 30 written * 3
+    expect(record.segments[0].cost_usd).toBeCloseTo(126);
+    expect(record.segments[0].tokens.cache_write).toBe(30);
+  });
+
+  it('leaves cache writes without a cache-write price unattributed', () => {
+    const record = buildRunRecord(trace(withCacheWrite()), verdict, {
+      ...input,
+      pricePerMTokens: price,
+    });
+    expect(record.segments[0].cost_usd).toBe('unattributed');
+  });
+
+  it('leaves usage above the long-context boundary unattributed', () => {
+    const record = buildRunRecord(trace(run(modelWorkflow, 101)), verdict, {
+      ...input,
+      pricePerMTokens: { ...price, maxInputTokens: 100 },
+    });
+    expect(record.segments[0].cost_usd).toBe('unattributed');
+  });
+
   it('writes the record to <dir>/<journey>-<run_id>.json', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'az-journey-'));
     const { record, file } = await writeRunRecord(

@@ -34,7 +34,14 @@ export interface ChainNode {
   /** Set on every run but the root: through `workflow.execute` (waits for the child) or `workflow.executeAsync`. */
   invocation?: ChildInvocation;
   startedAt?: string;
-  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number; totalTokens: number };
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens?: number;
+    /** Only token usage log rows carry it: the engine's execution usage has no cache writes. */
+    cacheWriteTokens?: number;
+    totalTokens: number;
+  };
 }
 
 /** The root run and every run it started through `workflow.execute` or `workflow.executeAsync`, at any depth. */

@@ -10,6 +10,7 @@
     "@kbn/evals",
     "@kbn/scout",
     "@kbn/alertzero-common",
-    "@kbn/alertzero-journey-harness"
+    "@kbn/alertzero-journey-harness",
+    "@kbn/eis-model-pricing"
   ]
 }

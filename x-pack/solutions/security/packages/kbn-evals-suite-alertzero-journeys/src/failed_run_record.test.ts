@@ -11,11 +11,18 @@ import path from 'path';
 import type { ChainTrace } from '@kbn/alertzero-journey-harness';
 import { recordingFailedRun, type JourneyTrace } from './failed_run_record';
 
+type Status = ChainTrace['nodes'][number]['status'];
+
 const trace: ChainTrace = {
   rootExecutionId: 'root',
   nodes: [
-    { executionId: 'root', workflowId: 'worker-space', status: 'completed' },
-    { executionId: 'child', workflowId: 'wf', status: 'running', parentExecutionId: 'root' },
+    { executionId: 'root', workflowId: 'worker-space', status: 'completed' as Status },
+    {
+      executionId: 'child',
+      workflowId: 'wf',
+      status: 'running' as Status,
+      parentExecutionId: 'root',
+    },
   ],
 };
 

@@ -5,8 +5,14 @@
  * 2.0.
  */
 
-import { buildRunRecord, type ChainNode, type ChainTrace } from '@kbn/alertzero-journey-harness';
+import {
+  buildRunRecord,
+  usageCost,
+  type ChainNode,
+  type ChainTrace,
+} from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
+import { resolvePricing } from './pricing';
 import { withSummarizeStep, type SummaryRun } from './summary_runs';
 import { addSummaryUsage, addTokenUsage, GENERATION_USAGE, HUNT_USAGE } from './token_usage';
 
@@ -227,9 +233,11 @@ describe('reasoning tokens', () => {
         _source: {
           token_usage: {
             prompt_tokens: 5787,
-            completion_tokens: 859,
+            completion_tokens: 1256,
             thinking_tokens: 397,
-            total_tokens: 7043 + 397,
+            total_tokens: 7440,
+            // Inferred from the run's recorded cost: all the input at the cache write price.
+            cache_write_tokens: 5787,
           },
           inference: { connector_id: args.model },
         },
@@ -241,7 +249,9 @@ describe('reasoning tokens', () => {
       trace: trace(node('gen', 'system-security-attack-discovery-batched-generation')),
       source: GENERATION_USAGE,
     });
-    expect(priced.nodes[0].usage).toMatchObject({ inputTokens: 5787, outputTokens: 1256 });
+    const [{ usage }] = priced.nodes;
+    expect(usage).toMatchObject({ inputTokens: 5787, outputTokens: 1653 });
+    expect(usageCost(usage!, resolvePricing(args.model).pricePerMTokens)).toBeCloseTo(0.04484, 5);
   });
 });
 

@@ -54,6 +54,7 @@ import {
   seedHunt,
   startHuntModel,
 } from '../../../scout_alertzero/api/fixtures/journeys/j3';
+import { waitForSemanticInference } from '../../../scout_alertzero/api/fixtures/journeys/j2b';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_HUNT_CONTINUOUS_THREAT_HUNT_ID;
 const FIND_INVESTIGATION_ID = 'system-security-hunt-find-or-create-investigation';
@@ -69,6 +70,7 @@ const PROPOSED = [...SWEEP, GATE_ID, CREATE_PROPOSAL_ID];
 
 const TEST_TIMEOUT_MS = 600_000;
 const CHAIN_TIMEOUT_MS = 240_000;
+const INFERENCE_READY_TIMEOUT_MS = 600_000;
 const RUN_RECORD_DIR =
   process.env.AZ_JOURNEY_RUN_RECORD_DIR ?? path.join(os.tmpdir(), 'az-journey-j3');
 
@@ -93,7 +95,10 @@ apiTest.describe(
     let llmProxy: LlmProxy | undefined;
     let stopHarness: (() => void) | undefined;
 
-    apiTest.beforeAll(async ({ samlAuth, log }) => {
+    apiTest.beforeAll(async ({ samlAuth, esClient, log }) => {
+      // The seeded report has semantic_text fields, which a fresh cluster rejects until ELSER is up.
+      apiTest.setTimeout(INFERENCE_READY_TIMEOUT_MS + 60_000);
+      await waitForSemanticInference(esClient, { timeoutMs: INFERENCE_READY_TIMEOUT_MS });
       const harness = await startReviewHarness({ samlAuth, log });
       adminHeaders = withHuntHeaders(harness.adminHeaders);
       llmProxy = harness.proxy;

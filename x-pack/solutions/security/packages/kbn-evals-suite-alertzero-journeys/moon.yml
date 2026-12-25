@@ -22,6 +22,7 @@ dependsOn:
   - '@kbn/alertzero-common'
   - '@kbn/alertzero-journey-harness'
   - '@kbn/eis-model-pricing'
+  - '@kbn/workflows'
 tags:
   - functional-tests
   - package

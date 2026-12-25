@@ -7,7 +7,8 @@
 
 import type { SpaceArgs } from './api';
 import { poll } from './api';
-import { decide } from './decide';
+import { followChain } from './chain';
+import { decide, proposalsOfInvestigation } from './decide';
 import { proposalsFor } from './incident';
 import { startWorker, withWorker } from './worker';
 
@@ -206,6 +207,100 @@ describe('poll', () => {
       })
     ).rejects.toThrow('the run failed');
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('followChain', () => {
+  /** An apiClient answering one completed root run without children, sync or async. */
+  const chainClient = (onRead: (url: string) => void): ApiClient =>
+    ({
+      get: async (url: string): Promise<Response> => {
+        onRead(url);
+        if (url.includes('/children')) {
+          return { statusCode: 200, body: [] };
+        }
+        if (url.includes('/steps')) {
+          return { statusCode: 200, body: { results: [], total: 0 } };
+        }
+        return { statusCode: 200, body: { id: 'root-1', status: 'completed' } };
+      },
+    }) as unknown as ApiClient;
+
+  it('runs onPoll before each read, and fails the wait when it throws', async () => {
+    const order: string[] = [];
+    await followChain({
+      ...SPACE,
+      apiClient: chainClient((url) => order.push(`read ${url}`)),
+      rootExecutionId: 'root-1',
+      timeoutMs: 1_000,
+      intervalMs: 1,
+      onPoll: () => {
+        order.push('onPoll');
+      },
+    });
+    expect(order[0]).toBe('onPoll');
+    expect(order.length).toBeGreaterThan(1);
+
+    const reads: string[] = [];
+    await expect(
+      followChain({
+        ...SPACE,
+        apiClient: chainClient((url) => reads.push(url)),
+        rootExecutionId: 'root-1',
+        timeoutMs: 1_000,
+        intervalMs: 1,
+        onPoll: () => {
+          throw new Error('the model was not answered');
+        },
+      })
+    ).rejects.toThrow('the model was not answered');
+    expect(reads).toHaveLength(0);
+  });
+});
+
+describe('proposalsOfInvestigation', () => {
+  const listingClient = (statuses: number[], got: string[]) =>
+    ({
+      get: async (url: string) => {
+        got.push(url);
+        const statusCode = statuses.shift() ?? 200;
+        return { statusCode, body: statusCode === 200 ? { proposals: [{ id: 'p-1' }] } : {} };
+      },
+    }) as unknown as ApiClient;
+
+  it('filters by the conversation, and lists the whole space without one', async () => {
+    const got: string[] = [];
+    const client = listingClient([200, 200], got);
+    await expect(
+      proposalsOfInvestigation({ ...SPACE, apiClient: client, conversationId: 'c 1' })
+    ).resolves.toHaveLength(1);
+    await expect(proposalsOfInvestigation({ ...SPACE, apiClient: client })).resolves.toHaveLength(
+      1
+    );
+    expect(got).toEqual([
+      '/s/space-a/internal/proposals?conversationId=c%201',
+      '/s/space-a/internal/proposals',
+    ]);
+  });
+
+  it('reads as undefined on a transient status, so a wait polls on', async () => {
+    await expect(
+      proposalsOfInvestigation({
+        ...SPACE,
+        apiClient: listingClient([503], []),
+        conversationId: 'c-1',
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('fails on a status that is neither transient nor 200', async () => {
+    await expect(
+      proposalsOfInvestigation({
+        ...SPACE,
+        apiClient: listingClient([403], []),
+        conversationId: 'c-1',
+      })
+    ).rejects.toThrow(/List the proposals: status 403/);
   });
 });
 

@@ -51,7 +51,7 @@ export {
   type ChainTrace,
   type ChildInvocation,
 } from './src/chain';
-export { decide } from './src/decide';
+export { decide, proposalsOfInvestigation } from './src/decide';
 export {
   J1_WORKFLOWS,
   J1_ALERT_COUNT,

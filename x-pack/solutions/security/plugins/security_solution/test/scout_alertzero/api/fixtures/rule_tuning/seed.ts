@@ -56,10 +56,16 @@ export const seedRuleWithFalsePositives = async ({
   esClient,
   name,
   query,
+  alertTags = [],
+  falsePositiveCount = FP_ALERT_COUNT,
 }: SpaceArgs & {
   esClient: EsClient;
   name: string;
   query: string;
+  /** Added to the workflow tags of every seeded false positive, e.g. the journey's incident tag. */
+  alertTags?: readonly string[];
+  /** How many closed false positives to seed. The default is the worker's minimum. */
+  falsePositiveCount?: number;
 }): Promise<SeededRule> => {
   const ruleId = reviewRuleId(name);
   const eventsIndex = reviewEventsIndex(name);
@@ -128,7 +134,7 @@ export const seedRuleWithFalsePositives = async ({
     throw new Error(`Seeding the source events failed: ${JSON.stringify(failed)}`);
   }
 
-  const operations = Array.from({ length: FP_ALERT_COUNT }, (_, i) => {
+  const operations = Array.from({ length: falsePositiveCount }, (_, i) => {
     const uuid = randomUUID();
     const timestamp = new Date(newestAlertAt - i * HISTORY_SPACING_MS).toISOString();
     return [
@@ -149,7 +155,7 @@ export const seedRuleWithFalsePositives = async ({
         'kibana.alert.status': 'active',
         'kibana.alert.workflow_status': 'closed',
         'kibana.alert.workflow_reason': 'false_positive',
-        'kibana.alert.workflow_tags': [],
+        'kibana.alert.workflow_tags': [...alertTags],
         'kibana.alert.severity': 'medium',
         'kibana.alert.risk_score': 40,
         'host.name': `web-${i}`,

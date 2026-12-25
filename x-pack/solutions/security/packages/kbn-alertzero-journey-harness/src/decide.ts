@@ -9,8 +9,40 @@ import {
   PROPOSALS_INTERNAL_URL,
   type ApproveProposalRequest,
   type DismissProposalRequest,
+  type ListProposalsResponse,
+  type Proposal,
 } from '@kbn/proposals-common';
-import { expectStatus, INTERNAL_V1_HEADERS, poll, spaceUrl, type SpaceArgs } from './api';
+import {
+  expectStatus,
+  INTERNAL_V1_HEADERS,
+  isTransientStatus,
+  poll,
+  spaceUrl,
+  type SpaceArgs,
+} from './api';
+
+/**
+ * Every proposal of an investigation, or of the whole space without a conversation, or undefined
+ * while the route answers a transient status. The review raises its proposal on the investigation
+ * it opened, not on the alerts, so this is how a journey finds it.
+ */
+export const proposalsOfInvestigation = async ({
+  apiClient,
+  headers,
+  spaceId,
+  conversationId,
+}: SpaceArgs & { conversationId?: string }): Promise<Proposal[] | undefined> => {
+  const filter = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+  const listed = await apiClient.get<ListProposalsResponse>(
+    spaceUrl(`${PROPOSALS_INTERNAL_URL}${filter}`, spaceId),
+    { headers: { ...headers, ...INTERNAL_V1_HEADERS }, responseType: 'json' }
+  );
+  if (isTransientStatus(listed.statusCode)) {
+    return undefined;
+  }
+  expectStatus('List the proposals', listed);
+  return listed.body.proposals;
+};
 
 /**
  * Approves or dismisses a proposal. The route answers 404 until the proposal index refreshes

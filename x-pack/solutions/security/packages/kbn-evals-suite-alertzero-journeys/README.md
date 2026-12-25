@@ -298,14 +298,17 @@ Passes when all of these hold:
   the proposal creation and the create-rule action all completed in the trace,
 - the proposal is approved, its status is `succeeded`, and its action run is in the trace,
 - a rule of the space has the drafted query, and the gap is marked `processed`,
-- the drafted query returns a row over the malicious events, and none over no events.
+- the drafted query returns no row over no events. A query without `STATS` must return a row for
+  each of the three malicious events on its own; the missed ids are named. A query with `STATS` must
+  return a row over the three together.
 
 Recorded under `quality`: `verdict`, `exercised`, `coverage_answer`, `draft`, `preview`,
 `proposal`, `gap_status` and `match`. `match.benign` is recorded and not judged.
 
 Not covered:
 
-- A query that returns a row for only some of the malicious events passes.
+- An aggregating query that returns a row for only some of the malicious events passes.
+- A correct threshold query that needs more than the three seeded events fails.
 - A query that also matches benign events passes, down to one that matches every event.
 - The preview's alert count is not judged, only that the preview ran.
 - Dismissal, the enable and install routes, and invalid answers: see the scripted J5 spec.

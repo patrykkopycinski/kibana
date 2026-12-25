@@ -8,6 +8,7 @@
 import { assertJourney, type ChainTrace } from '@kbn/alertzero-journey-harness';
 import {
   CREATE_RULE_ACTION_ID,
+  isAggregating,
   J5_TEST_TIMEOUT_MS,
   J5_TIME_BUDGET,
   j5Problems,
@@ -33,6 +34,10 @@ const proposal = {
   actionExecutionId: 'action-run',
 };
 
+function perId(...rows: number[]) {
+  return Object.fromEntries(rows.map((count, i) => [`bad-${i}`, { rows: count }]));
+}
+
 const resultOf = (overrides: Partial<J5Result> = {}): J5Result => ({
   verdict: { verdict: 'no_coverage', rule_id: '', rule_name: '' },
   draft: { rule },
@@ -45,6 +50,7 @@ const resultOf = (overrides: Partial<J5Result> = {}): J5Result => ({
     seeded: 3,
     expected: 3,
     malicious: { rows: 3 },
+    perId: perId(1, 1, 1),
     none: { rows: 0 },
     benign: { rows: 0 },
   },
@@ -62,7 +68,8 @@ describe('j5Problems', () => {
     const match = {
       seeded: 3,
       expected: 3,
-      malicious: { rows: 1 },
+      malicious: { rows: 3 },
+      perId: perId(1, 1, 1),
       none: { rows: 0 },
       benign: { rows: 4 },
     };
@@ -134,6 +141,48 @@ describe('j5Problems', () => {
   it('fails when the gap is still pending', () => {
     expect(problemsOf({ gapStatus: 'pending' })).toStrictEqual([
       expect.stringContaining('the gap is not marked processed: pending'),
+    ]);
+  });
+
+  const found = (rows: number, alone?: number[]) => ({
+    seeded: 3,
+    expected: 3,
+    malicious: { rows },
+    none: { rows: 0 },
+    ...(alone && { perId: perId(...alone) }),
+  });
+
+  it('fails a query without STATS that finds 1 of 3, naming the missed events', () => {
+    expect(problemsOf({ match: found(1, [1, 0, 0]) })).toStrictEqual([
+      `the drafted query misses the malicious events bad-1, bad-2; the model drafted ${JSON.stringify(
+        { rule }
+      )}`,
+    ]);
+  });
+
+  it('passes a query without STATS that finds all 3', () => {
+    expect(problemsOf({ match: found(3, [1, 1, 1]) })).toStrictEqual([]);
+  });
+
+  it.each(['STATS', 'INLINE STATS', 'inlinestats'])(
+    'judges a query with %s over all events together',
+    (command) => {
+      const aggregate = `${query}\n| ${command} total = COUNT(*) BY user.name`;
+      const match = found(1, [0, 0, 0]);
+      const rules = [{ rule_id: 'r', name: rule.name, query: aggregate, enabled: true }];
+      expect(
+        problemsOf({ draft: { rule: { ...rule, query: aggregate } }, rules, match })
+      ).toStrictEqual([]);
+    }
+  );
+
+  it('does not take STATS in a string or a comment for an aggregation', () => {
+    expect(isAggregating(`${query} AND process.args == "| stats" // | STATS x`)).toBe(false);
+  });
+
+  it('fails when the events were not run one by one', () => {
+    expect(problemsOf({ match: found(3) })).toStrictEqual([
+      expect.stringContaining('ran alone over 0 of 3'),
     ]);
   });
 

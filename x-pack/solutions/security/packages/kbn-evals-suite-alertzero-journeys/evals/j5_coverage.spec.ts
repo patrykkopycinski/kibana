@@ -230,6 +230,10 @@ evaluate.describe(
             match = { seeded: count ?? 0, expected: maliciousIds.length };
             try {
               match.malicious = await matchQuery(esClient, query, maliciousIds);
+              match.perId = {};
+              for (const id of maliciousIds) {
+                match.perId[id] = await matchQuery(esClient, query, [id]);
+              }
               match.none = await matchQuery(esClient, query, ['no-such-event']);
               match.benign = await matchQuery(
                 esClient,
@@ -312,25 +316,41 @@ evaluate.describe(
             journeyRun
           );
         } finally {
+          // A failing step is logged: it must not skip the others or hide the journey's own error.
+          const cleanUp = async (what: string, fn: () => Promise<unknown>) => {
+            try {
+              await fn();
+            } catch (error) {
+              log.warning(`Cleanup of ${what} failed: ${String(error)}`);
+            }
+          };
           // The space cleanup removes a rule's saved object, but not its task or API key.
-          for (const { rule_id: ruleId } of await readSpaceRules(space)) {
-            await deleteRule(space, ruleId);
-          }
-          await esClient.delete(
-            { index: GAP_INDICATOR_INDEX, id: indicatorId, refresh: 'wait_for' },
-            { ignore: [404] }
+          await cleanUp('the rules', async () => {
+            for (const { rule_id: ruleId } of await readSpaceRules(space)) {
+              await cleanUp(`the rule ${ruleId}`, () => deleteRule(space, ruleId));
+            }
+          });
+          await cleanUp('the gap indicator', () =>
+            esClient.delete(
+              { index: GAP_INDICATOR_INDEX, id: indicatorId, refresh: 'wait_for' },
+              { ignore: [404] }
+            )
           );
-          await esClient.indices.deleteDataStream({ name: eventsIndex }, { ignore: [404] });
-          // Resolved by name: wildcard deletes are refused by default.
-          const preview = Object.keys(
-            await esClient.indices.get({
-              index: `.preview.alerts-security.alerts-${spaceId}`,
-              ignore_unavailable: true,
-            })
+          await cleanUp('the events data stream', () =>
+            esClient.indices.deleteDataStream({ name: eventsIndex }, { ignore: [404] })
           );
-          if (preview.length > 0) {
-            await esClient.indices.delete({ index: preview });
-          }
+          await cleanUp('the preview alerts', async () => {
+            // Resolved by name: wildcard deletes are refused by default.
+            const preview = Object.keys(
+              await esClient.indices.get({
+                index: `.preview.alerts-security.alerts-${spaceId}`,
+                ignore_unavailable: true,
+              })
+            );
+            if (preview.length > 0) {
+              await esClient.indices.delete({ index: preview });
+            }
+          });
         }
       }
     );

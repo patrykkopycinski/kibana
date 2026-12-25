@@ -59,6 +59,8 @@ export interface MatchCheck {
   seeded: number;
   expected: number;
   malicious?: QueryMatch;
+  /** The query over each malicious event alone, by id. */
+  perId?: Record<string, QueryMatch>;
   /** Over no events: a row here means a row does not stand for a match. */
   none?: QueryMatch;
   /** Only recorded. */
@@ -154,7 +156,13 @@ const ruleProblems = ({ rules, draft }: J5Result): string[] => {
     : [`no rule of the space has the drafted query: ${quote(rules)}`];
 };
 
-const matchProblems = ({ match }: J5Result): string[] => {
+/** Whether the query has a STATS command, so one row may need several events. */
+export const isAggregating = (query: string): boolean =>
+  /\|\s*(inline\s*)?stats\b/i.test(
+    query.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, ' ')
+  );
+
+const matchProblems = ({ match, draft }: J5Result): string[] => {
   if (!match || match.expected === 0 || match.seeded !== match.expected) {
     return [
       `the match check was not exercised: ${match?.seeded} of ${match?.expected} malicious events are searchable`,
@@ -166,7 +174,22 @@ const matchProblems = ({ match }: J5Result): string[] => {
   if (match.none.rows > 0) {
     return ['the drafted query returns a row when no event matches'];
   }
-  return match.malicious.rows > 0 ? [] : ['the drafted query matches none of the malicious events'];
+  if (match.malicious.rows === 0) {
+    return ['the drafted query matches none of the malicious events'];
+  }
+  if (isAggregating(draftedQueryOf(draft))) {
+    return [];
+  }
+  const perId = Object.entries(match.perId ?? {});
+  if (perId.length !== match.expected) {
+    return [
+      `the match check was not exercised: the drafted query ran alone over ${perId.length} of ${match.expected} malicious events: ${match.error}`,
+    ];
+  }
+  const missed = perId.filter(([, { rows }]) => rows === 0).map(([id]) => id);
+  return missed.length === 0
+    ? []
+    : [`the drafted query misses the malicious events ${missed.join(', ')}`];
 };
 
 /** Why J5 does not pass, one line per reason, each followed by what the model answered. */

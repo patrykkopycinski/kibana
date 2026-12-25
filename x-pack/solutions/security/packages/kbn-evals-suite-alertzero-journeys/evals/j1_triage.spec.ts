@@ -190,16 +190,15 @@ evaluate.describe(
         const model = realModel({ connectorId: space.connectorId, modelId: space.inferenceId });
 
         const readErrors: string[] = [];
-        const verdicts = collectVerdicts(
-          seeded.alertIds,
-          await readRuns(space, trace, J1_WORKFLOWS.analysis, readErrors)
-        );
+        const analysisRuns = await readRuns(space, trace, J1_WORKFLOWS.analysis, readErrors);
+        const verdicts = collectVerdicts(seeded.alertIds, analysisRuns);
         const confidenceFloor = confidenceFloorOf(
           await readRuns(space, trace, J1_WORKFLOWS.batch, readErrors)
         );
         const closeHalf = closeHalfOf({
           verdicts,
           confidenceFloor,
+          analysisRunUnread: analysisRuns.length < runsOf(trace, J1_WORKFLOWS.analysis).length,
           closeHalfCompleted: CLOSE_HALF_WORKFLOWS.every((workflowId) =>
             runsOf(trace, workflowId).some(({ status }) => status === 'completed')
           ),

@@ -78,19 +78,24 @@ export type CloseHalf = 'not_exercised' | 'broken' | 'exercised';
 
 /**
  * Tells a run with nothing to close from a chain that broke. A candidate is a false positive at
- * or above the floor. Without readable verdicts or a floor, no run is called `not_exercised`.
+ * or above the floor. Without readable verdicts or a floor, or with an unread analysis run, no
+ * run is called `not_exercised`.
  */
 export const closeHalfOf = ({
   verdicts,
   confidenceFloor,
   closeHalfCompleted,
+  analysisRunUnread,
 }: {
   verdicts: readonly AlertVerdict[] | undefined;
   confidenceFloor: number | undefined;
   /** Whether each of the four close-half workflows has a completed run. */
   closeHalfCompleted: boolean;
+  /** An alert of an unread analysis run could be a candidate. */
+  analysisRunUnread: boolean;
 }): CloseHalf => {
   const nothingToClose =
+    !analysisRunUnread &&
     verdicts !== undefined &&
     confidenceFloor !== undefined &&
     !verdicts.some(

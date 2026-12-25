@@ -24,6 +24,7 @@ const decide = (verdicts: unknown[], closeHalfCompleted: boolean) =>
     verdicts: collectVerdicts(IDS, [analysisRun(...verdicts)]),
     confidenceFloor: FLOOR,
     closeHalfCompleted,
+    analysisRunUnread: false,
   });
 
 describe('closeHalfOf', () => {
@@ -50,17 +51,28 @@ describe('closeHalfOf', () => {
     expect(decide([verdict('fp-1', 'false_positive', FLOOR - 0.001)], false)).toBe('not_exercised');
   });
 
+  it('does not claim there was nothing to close when an analysis run could not be read', () => {
+    const run = {
+      verdicts: collectVerdicts(IDS, [analysisRun(verdict('fp-1', 'inconclusive', 0.99))]),
+      confidenceFloor: FLOOR,
+      analysisRunUnread: true,
+    };
+    expect(closeHalfOf({ ...run, closeHalfCompleted: false })).toBe('broken');
+    expect(closeHalfOf({ ...run, closeHalfCompleted: true })).toBe('exercised');
+  });
+
   it('does not take a missing verdict for a candidate', () => {
     expect(decide([], false)).toBe('not_exercised');
   });
 
   it('does not claim there was nothing to close without verdicts or a floor', () => {
-    const unread = { verdicts: undefined, confidenceFloor: FLOOR };
+    const unread = { verdicts: undefined, confidenceFloor: FLOOR, analysisRunUnread: false };
     expect(closeHalfOf({ ...unread, closeHalfCompleted: false })).toBe('broken');
     expect(closeHalfOf({ ...unread, closeHalfCompleted: true })).toBe('exercised');
     const noFloor = {
       verdicts: collectVerdicts(IDS, [analysisRun(candidate)]),
       confidenceFloor: undefined,
+      analysisRunUnread: false,
     };
     expect(closeHalfOf({ ...noFloor, closeHalfCompleted: false })).toBe('broken');
   });

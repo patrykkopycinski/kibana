@@ -41,7 +41,7 @@ import {
   setupHuntPrerequisites,
   startReviewHarness,
   withHuntHeaders,
-} from '../../fixtures';
+} from '../../../scout_alertzero/api/fixtures';
 import {
   cleanUpHunt,
   huntSeedNames,
@@ -53,7 +53,7 @@ import {
   readReportEvidence,
   seedHunt,
   startHuntModel,
-} from '../../fixtures/journeys/j3';
+} from '../../../scout_alertzero/api/fixtures/journeys/j3';
 
 const WORKER_ID = SYSTEM_SECURITY_WORKER_HUNT_CONTINUOUS_THREAT_HUNT_ID;
 const FIND_INVESTIGATION_ID = 'system-security-hunt-find-or-create-investigation';

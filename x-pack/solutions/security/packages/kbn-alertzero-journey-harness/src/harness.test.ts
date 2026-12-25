@@ -12,6 +12,7 @@ import { SYSTEM_SECURITY_WORKER_IDS } from '@kbn/alertzero-common';
 import type { ChainNode, ChainTrace } from './chain';
 import {
   CHILD_NOT_FOUND_POLLS,
+  SHORT_STEP_READ_POLLS,
   ChildNotFoundError,
   descendsFromRoot,
   descendantsOfRoot,
@@ -91,6 +92,23 @@ describe('assertJourney', () => {
 });
 
 describe('run record', () => {
+  it('does not put a total cost on a partial trace, even an empty one', () => {
+    const record = buildRunRecord(
+      { rootExecutionId: 'unread', nodes: [] },
+      { workflows: {}, problems: [], passed: false },
+      {
+        journey: 'j',
+        scenarioId: 's',
+        incidentId: 'i',
+        gitSha: 'sha',
+        modelPins: {},
+        milestones: {},
+        partialTrace: true,
+      }
+    );
+    expect(record.totals.cost_usd).toBe('unattributed');
+  });
+
   const verdict = assertJourney(trace(node('a', ExecutionStatus.COMPLETED, 100)), {
     reached: ['a'],
   });
@@ -297,9 +315,30 @@ interface ChainApiFailures {
   stepsPageSize?: number;
   /** The execution route answers 404 for this run. */
   missingExecution?: string;
+  /**
+   * The next `reads` walks of the steps of `of` find no document for its last step: the real route
+   * leaves it out of `results` and still counts its id in `total`.
+   */
+  shortSteps?: { of: string; reads: number };
 }
 
 type ChainApiClient = Parameters<typeof readChain>[0]['apiClient'] & { stepRequests: string[] };
+
+/** The page as the route gives it while the document of the `last` step is missing. */
+const leaveOutLast = <T>(
+  page: T[],
+  { last, shortSteps }: { last: T; shortSteps?: { reads: number } }
+): T[] => {
+  if (!shortSteps || shortSteps.reads <= 0) {
+    return page;
+  }
+  const results = page.filter((step) => step !== last);
+  // The walk ends on the first page that holds nothing.
+  if (results.length === 0) {
+    shortSteps.reads -= 1;
+  }
+  return results;
+};
 
 /**
  * An apiClient that answers the workflow routes the chain reads with what each route really
@@ -311,7 +350,14 @@ type ChainApiClient = Parameters<typeof readChain>[0]['apiClient'] & { stepReque
  */
 const chainApiClient = (
   executions: Record<string, FakeExecution>,
-  { failChildrenOf, failStepsOf, failStep, stepsPageSize, missingExecution }: ChainApiFailures = {}
+  {
+    failChildrenOf,
+    failStepsOf,
+    failStep,
+    stepsPageSize,
+    missingExecution,
+    shortSteps,
+  }: ChainApiFailures = {}
 ): ChainApiClient => {
   const asyncSteps: FakeAsyncStep[] = Object.entries(executions).flatMap(([parent, execution]) =>
     (execution.asyncChildren ?? []).map((childId, index) => ({
@@ -358,7 +404,10 @@ const chainApiClient = (
         const own = asyncSteps.filter(({ parent }) => parent === executionId);
         const page = Number(new URLSearchParams(query).get('page') ?? 1);
         const size = stepsPageSize ?? own.length;
-        const results = own.slice((page - 1) * size, page * size);
+        const results = leaveOutLast(own.slice((page - 1) * size, page * size), {
+          last: own[own.length - 1],
+          shortSteps: shortSteps?.of === executionId ? shortSteps : undefined,
+        });
         return {
           statusCode: 200,
           body: {
@@ -534,6 +583,59 @@ describe('chain reads', () => {
     ).rejects.toThrow('Read the steps of execution root: page 1 holds no step with 5 expected');
   });
 
+  describe('a short step read', () => {
+    const executions = {
+      root: {
+        workflowId: 'wf-root',
+        status: ExecutionStatus.COMPLETED,
+        asyncChildren: ['a', 'b'],
+      },
+      a: { workflowId: 'wf', status: ExecutionStatus.COMPLETED },
+      b: { workflowId: 'wf', status: ExecutionStatus.COMPLETED },
+    };
+    const args = { headers: {}, spaceId: 'space', rootExecutionId: 'root' };
+    const short = 'page 2 holds no step with 2 expected and 1 read';
+
+    it('is waited out, and the next full read gives the full trace', async () => {
+      const apiClient = chainApiClient(executions, { shortSteps: { of: 'root', reads: 1 } });
+      const shortReadCounts = new Map<string, number>();
+      await expect(readChain({ ...args, apiClient, shortReadCounts })).resolves.toBeUndefined();
+      const read = await readChain({ ...args, apiClient, shortReadCounts });
+      expect(read?.nodes.map(({ executionId }) => executionId)).toEqual(['root', 'a', 'b']);
+    });
+
+    it('is waited out by followChain', async () => {
+      const apiClient = chainApiClient(executions, { shortSteps: { of: 'root', reads: 1 } });
+      const followed = await followChain({ ...args, apiClient, timeoutMs: 2_000, intervalMs: 1 });
+      expect(followed.nodes).toHaveLength(3);
+    });
+
+    it('fails once it lasted SHORT_STEP_READ_POLLS polls', async () => {
+      const apiClient = chainApiClient(executions, { shortSteps: { of: 'root', reads: 100 } });
+      const shortReadCounts = new Map<string, number>();
+      for (let index = 1; index < SHORT_STEP_READ_POLLS; index++) {
+        await expect(readChain({ ...args, apiClient, shortReadCounts })).resolves.toBeUndefined();
+      }
+      await expect(readChain({ ...args, apiClient, shortReadCounts })).rejects.toThrow(short);
+      await expect(
+        followChain({ ...args, apiClient, timeoutMs: 2_000, intervalMs: 1 })
+      ).rejects.toThrow(short);
+    });
+
+    it('is counted anew after a full read', async () => {
+      const shortSteps = { of: 'root', reads: 0 };
+      const apiClient = chainApiClient(executions, { shortSteps });
+      const shortReadCounts = new Map<string, number>();
+      for (let round = 0; round < 2; round++) {
+        shortSteps.reads = SHORT_STEP_READ_POLLS - 1;
+        for (let index = 1; index < SHORT_STEP_READ_POLLS; index++) {
+          await expect(readChain({ ...args, apiClient, shortReadCounts })).resolves.toBeUndefined();
+        }
+        await expect(readChain({ ...args, apiClient, shortReadCounts })).resolves.toBeDefined();
+      }
+    });
+  });
+
   it('stops waiting for a child that keeps answering 404, and names it', async () => {
     const executions = {
       root: {
@@ -626,9 +728,10 @@ describe('withWorker settle wait', () => {
    */
   const workerApiClient = (
     executions: Record<string, FakeExecution>,
-    firstExecutionId = 'exec-1'
+    firstExecutionId = 'exec-1',
+    failures: ChainApiFailures = {}
   ) => {
-    const chain = chainApiClient(executions);
+    const chain = chainApiClient(executions, failures);
     const requests: string[] = [];
     const apiClient = {
       get: (url: string) => {
@@ -715,6 +818,35 @@ describe('withWorker settle wait', () => {
     expect(requests.lastIndexOf(order[0])).toBeGreaterThan(
       requests.lastIndexOf(batchReads()[batchReads().length - 1])
     );
+  });
+
+  it('waits out a short step read in the settle wait', async () => {
+    const shortSteps = { of: 'exec-1', reads: 1 };
+    const { apiClient, requests } = workerApiClient(
+      {
+        'exec-1': {
+          workflowId: WORKFLOW_ID,
+          status: ExecutionStatus.COMPLETED,
+          asyncChildren: ['batch'],
+        },
+        batch: { workflowId: 'batch', status: ExecutionStatus.COMPLETED },
+      },
+      'exec-1',
+      { shortSteps }
+    );
+    await withWorker(
+      {
+        apiClient,
+        headers: {},
+        spaceId: 'space',
+        workerId: WORKER_ID,
+        timeoutMs: 1_000,
+        settleIntervalMs: 1,
+      },
+      async () => undefined
+    );
+    expect(shortSteps.reads).toBe(0);
+    expect(teardown(requests)[1]).toContain('DELETE /internal/security/service_account/sa-1');
   });
 
   it('tears down anyway after the settle timeout, naming the runs still open', async () => {

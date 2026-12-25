@@ -20,6 +20,8 @@ export interface RunRecordInput {
   /** Milestone name to the time it was reached, as an ISO string. */
   milestones: Record<string, string>;
   quality?: Record<string, unknown>;
+  /** The trace may miss runs or usage, as after a failed run: the total cost is `unattributed`. */
+  partialTrace?: boolean;
   /**
    * USD per million tokens. A segment that called a model is recorded as `unattributed` without
    * it, without the price of the cache reads or writes it made, or above `maxInputTokens`.
@@ -61,7 +63,7 @@ export interface RunRecord {
     cost_usd: Cost;
   }>;
   quality: Record<string, unknown> & { verdict: JourneyVerdict };
-  /** `cost_usd` is `unattributed` as soon as one segment is. */
+  /** `cost_usd` is `unattributed` as soon as one segment is, and for a partial trace. */
   totals: { tokens: number; cost_usd: Cost; segments: number; unattributed_segments: number };
 }
 
@@ -144,7 +146,10 @@ export const buildRunRecord = (
     quality: { ...input.quality, verdict },
     totals: {
       tokens: segments.reduce((sum, { tokens }) => sum + tokens.total, 0),
-      cost_usd: unattributed > 0 ? 'unattributed' : priced.reduce((sum, cost) => sum + cost, 0),
+      cost_usd:
+        input.partialTrace || unattributed > 0
+          ? 'unattributed'
+          : priced.reduce((sum, cost) => sum + cost, 0),
       segments: segments.length,
       unattributed_segments: unattributed,
     },

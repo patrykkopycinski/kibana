@@ -398,6 +398,7 @@ export const waitForChainToSettle = async ({
 }): Promise<void> => {
   let last: ChainTrace | undefined;
   const notFoundCounts = new Map<string, number>();
+  const shortReadCounts = new Map<string, number>();
   try {
     // The run itself is gone (its space deleted, its history purged): nothing below it is readable.
     if (await isExecutionMissing({ ...args, executionId: args.started.executionId })) {
@@ -410,6 +411,7 @@ export const waitForChainToSettle = async ({
           ...args,
           rootExecutionId: args.started.executionId,
           notFoundCounts,
+          shortReadCounts,
         });
         return last && isChainSettled(last) ? last : undefined;
       },

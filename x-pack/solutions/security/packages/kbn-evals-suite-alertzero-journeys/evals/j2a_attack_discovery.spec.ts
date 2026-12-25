@@ -40,6 +40,7 @@ import {
 } from '@kbn/alertzero-journey-harness';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
+import { recordingFailedRun, type JourneyTrace } from '../src/failed_run_record';
 import {
   hasHandoffBehindGate,
   hasSecondReviewFromAttach,
@@ -129,10 +130,28 @@ evaluate.describe(
         await prepareGeneration({ ...space, esClient });
         const seed = j2aSeed(randomUUID());
         let secondReview = false;
+        let incidentId = 'not_seeded';
+        const gitSha =
+          process.env.BUILDKITE_COMMIT ??
+          execSync('git rev-parse HEAD', { cwd: __dirname }).toString().trim();
+        const model = realModel({ connectorId: space.connectorId, modelId: space.inferenceId });
+        const pricing = resolvePricing(space.inferenceId);
+        const recordInput = () => ({
+          dir: RUN_RECORD_DIR,
+          journey: 'j2a_attack_discovery',
+          scenarioId: 'tp_approved_handoff',
+          incidentId,
+          gitSha,
+          modelPins: { ...model.pins, features: J2A_FEATURE_IDS.join(',') },
+          milestones,
+          pricePerMTokens: pricing.pricePerMTokens,
+          quality: { pricing: pricing.record },
+        });
 
-        const journeyRun = async () => {
+        const journeyRun = async ({ keep, guard, recorded }: JourneyTrace) => {
           await indexEvents(esClient, seed.events);
           const seeded = await seedIncident({ esClient, spaceId, alerts: seed.alerts });
+          incidentId = seeded.incidentId;
           milestones.seeded = new Date().toISOString();
 
           const approved: string[] = [];
@@ -140,15 +159,21 @@ evaluate.describe(
           const attempted = new Set<string>();
           const followed = await withWorker(
             { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_TIMEOUT_MS },
-            async (worker) => {
+            guard(async (worker: { executionId: string }) => {
               const deadline = Date.now() + CHAIN_TIMEOUT_MS;
               // Approves each proposal as it shows up. No reply is held back, so an attach may
               // find the Investigation already closed and start a second review: it is recorded.
+              const shortReadCounts = new Map<string, number>();
               return poll(
                 `the chain of ${worker.executionId} to be readable`,
                 async () => {
-                  const trace = await readChain({ ...space, rootExecutionId: worker.executionId });
+                  const trace = await readChain({
+                    ...space,
+                    rootExecutionId: worker.executionId,
+                    shortReadCounts,
+                  });
                   if (!trace) return undefined;
+                  keep(trace);
                   secondReview = hasSecondReviewFromAttach(trace);
                   if (runsOf(trace, REVIEW_WORKFLOW_ID).length > 0) {
                     try {
@@ -168,7 +193,7 @@ evaluate.describe(
                 },
                 { timeoutMs: CHAIN_TIMEOUT_MS + FIRST_EXECUTION_TIMEOUT_MS }
               );
-            }
+            })
           );
           milestones.chain_followed = new Date().toISOString();
 
@@ -217,23 +242,12 @@ evaluate.describe(
               ANALYSIS_WORKFLOW_ID,
             ],
           });
-          const model = realModel({ connectorId: space.connectorId, modelId: space.inferenceId });
-          const pricing = resolvePricing(space.inferenceId);
           // The summary runs cost money too, so the record holds them; the verdict does not.
           const { file } = await writeRunRecord(
             { ...followed, nodes: [...followed.nodes, ...(summaryRuns ?? [])] },
             journey,
             {
-              dir: RUN_RECORD_DIR,
-              journey: 'j2a_attack_discovery',
-              scenarioId: 'tp_approved_handoff',
-              incidentId: seeded.incidentId,
-              gitSha:
-                process.env.BUILDKITE_COMMIT ??
-                execSync('git rev-parse HEAD', { cwd: __dirname }).toString().trim(),
-              modelPins: { ...model.pins, features: J2A_FEATURE_IDS.join(',') },
-              milestones,
-              pricePerMTokens: pricing.pricePerMTokens,
+              ...recordInput(),
               quality: {
                 ...quality,
                 pricing: pricing.record,
@@ -245,6 +259,7 @@ evaluate.describe(
               },
             }
           );
+          recorded();
           log.info(`Run record: ${file}`);
 
           expect(followed.nodes.filter(({ status }) => status === 'failed')).toStrictEqual([]);
@@ -261,7 +276,10 @@ evaluate.describe(
         };
 
         try {
-          await namingSecondReview(() => secondReview, journeyRun);
+          await namingSecondReview(
+            () => secondReview,
+            () => recordingFailedRun({ input: recordInput, log }, journeyRun)
+          );
         } finally {
           await esClient.deleteByQuery({
             index: [...new Set(seed.events.map(({ index }) => index))],

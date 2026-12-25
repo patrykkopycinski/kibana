@@ -129,18 +129,28 @@ const readChildren = async ({
 /** Steps per page of the `/steps` route: its default and its maximum, so a run needs the fewest pages. */
 export const STEPS_PAGE_SIZE = 1_000;
 
+/** How many consecutive polls may read fewer steps than the route counts before the walk fails. */
+export const SHORT_STEP_READ_POLLS = 5;
+
 /**
  * Every step of the execution, through every page of `/steps`: the route pages its answer and
  * caps the page size, so one read of a longer run would miss its last steps. Returns `undefined`
- * while a page answers a transient status. A page that adds nothing before `total` is reached
- * fails the read: the route and this walk would otherwise loop forever.
+ * while a page answers a transient status. A page that adds nothing before `total` is reached is a
+ * short read: the route counts the step ids of the execution and leaves out the ids whose document
+ * it cannot find, and a running execution writes both in parallel. With `shortReadCounts` it also
+ * returns `undefined`, until `SHORT_STEP_READ_POLLS` consecutive short reads of the execution.
+ * Without it the first short read fails, as nothing would bound the wait.
  */
 const readAllSteps = async ({
   apiClient,
   headers,
   spaceId,
   executionId,
-}: SpaceArgs & { executionId: string }): Promise<EsWorkflowStepExecution[] | undefined> => {
+  shortReadCounts,
+}: SpaceArgs & {
+  executionId: string;
+  shortReadCounts?: Map<string, number>;
+}): Promise<EsWorkflowStepExecution[] | undefined> => {
   const steps: EsWorkflowStepExecution[] = [];
   for (let page = 1; ; page++) {
     const response = await apiClient.get<WorkflowStepExecutionListDto>(
@@ -156,9 +166,15 @@ const readAllSteps = async ({
     expectStatus(`Read page ${page} of the steps of execution ${executionId}`, response);
     const { total } = response.body;
     if (steps.length + response.body.results.length >= total) {
+      shortReadCounts?.delete(executionId);
       return [...steps, ...response.body.results];
     }
     if (response.body.results.length === 0) {
+      const count = (shortReadCounts?.get(executionId) ?? 0) + 1;
+      shortReadCounts?.set(executionId, count);
+      if (shortReadCounts && count < SHORT_STEP_READ_POLLS) {
+        return undefined;
+      }
       throw new Error(
         `Read the steps of execution ${executionId}: page ${page} holds no step with ${total} expected and ${steps.length} read`
       );
@@ -177,8 +193,12 @@ const readAsyncChildren = async ({
   headers,
   spaceId,
   executionId,
-}: SpaceArgs & { executionId: string }): Promise<string[] | undefined> => {
-  const steps = await readAllSteps({ apiClient, headers, spaceId, executionId });
+  shortReadCounts,
+}: SpaceArgs & {
+  executionId: string;
+  shortReadCounts?: Map<string, number>;
+}): Promise<string[] | undefined> => {
+  const steps = await readAllSteps({ apiClient, headers, spaceId, executionId, shortReadCounts });
   if (!steps) {
     return undefined;
   }
@@ -241,15 +261,18 @@ const readChainExecution = async ({
 
 /**
  * Walks the tree below `rootExecutionId` once, breadth first. Each execution is read once.
- * Returns `undefined` when a read got a transient status, as the trace would then miss runs
- * and could look settled.
+ * Returns `undefined` when a read got a transient status or a short step list, as the trace would
+ * then miss runs and could look settled.
  */
 export const readChain = async ({
   rootExecutionId,
   notFoundCounts,
+  shortReadCounts,
   ...space
 }: SpaceArgs & {
   rootExecutionId: string;
+  /** Counts, per run, its consecutive short step reads (`SHORT_STEP_READ_POLLS`); a poll passes it. */
+  shortReadCounts?: Map<string, number>;
   /**
    * Counts, per run below the root, in how many consecutive walks the execution route answered
    * 404 for it. A child that was just started is not readable yet, so the first 404s are waited
@@ -288,7 +311,7 @@ export const readChain = async ({
       });
       const children = await readChildren({ ...space, executionId: next.executionId });
       const asyncChildren = children
-        ? await readAsyncChildren({ ...space, executionId: next.executionId })
+        ? await readAsyncChildren({ ...space, executionId: next.executionId, shortReadCounts })
         : undefined;
       if (!children || !asyncChildren) {
         return undefined;
@@ -343,11 +366,12 @@ export const followChain = async ({
   intervalMs?: number;
   /** Runs before each poll of the wait, e.g. to answer the scripted model's pending call. */
   onPoll?: () => void | Promise<void>;
-}): Promise<ChainTrace> =>
-  poll(
+}): Promise<ChainTrace> => {
+  const shortReadCounts = new Map<string, number>();
+  return poll(
     `the chain of ${rootExecutionId} to settle`,
     async () => {
-      const trace = await readChain({ ...space, rootExecutionId });
+      const trace = await readChain({ ...space, rootExecutionId, shortReadCounts });
       if (!trace) {
         return undefined;
       }
@@ -356,6 +380,7 @@ export const followChain = async ({
     },
     { timeoutMs, intervalMs, onPoll }
   );
+};
 
 /**
  * Whether `node` is the root of `trace` or was started, through any number of runs, by a run

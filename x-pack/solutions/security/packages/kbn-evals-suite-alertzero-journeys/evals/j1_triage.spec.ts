@@ -36,6 +36,7 @@ import {
 } from '@kbn/alertzero-common';
 import type { EsClient } from '@kbn/scout';
 import { evaluate, tags } from '../src/evaluate';
+import { recordingFailedRun } from '../src/failed_run_record';
 import { addHuntUsage } from '../src/hunt_usage';
 import { j1Quality } from '../src/j1_quality';
 import { l4AlertDocuments } from '../src/l4_seed';
@@ -130,129 +131,147 @@ evaluate.describe(
           indexPatterns: [ALERTS_INDEX_PATTERN],
         });
         const { spaceId } = space;
-        const seeded = await seedIncident({
-          esClient,
-          spaceId,
-          alerts: l4AlertDocuments(spaceId, randomUUID()),
-          labels: { outcome: 'fp-and-tp' },
-        });
-        milestones.seeded = new Date().toISOString();
-
-        const approved: IncidentProposal[] = [];
-        const followed = await withWorker(
-          { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_TIMEOUT_MS },
-          async (worker) => {
-            const deadline = Date.now() + CHAIN_TIMEOUT_MS;
-            // Approves each proposal as it shows up, as an analyst would, until every run ended.
-            // The model decides whether there is one. At the deadline the open trace is returned,
-            // so the run record is written and the verdict names the runs still open.
-            return poll(
-              `the chain of ${worker.executionId} to be readable`,
-              async () => {
-                const trace = await readChain({ ...space, rootExecutionId: worker.executionId });
-                if (!trace) {
-                  return undefined;
-                }
-                if (runsOf(trace, J1_WORKFLOWS.review).length > 0) {
-                  const proposals = await proposalsFor({
-                    esClient,
-                    spaceId,
-                    incidentId: seeded.incidentId,
-                  });
-                  for (const proposal of proposals) {
-                    if (!approved.some(({ proposalId }) => proposalId === proposal.proposalId)) {
-                      await decide({
-                        ...space,
-                        proposalId: proposal.proposalId,
-                        action: 'approve',
-                      });
-                      approved.push(proposal);
-                      milestones.decided = new Date().toISOString();
-                    }
-                  }
-                }
-                return isChainSettled(trace) || Date.now() > deadline ? trace : undefined;
-              },
-              { timeoutMs: CHAIN_TIMEOUT_MS + FIRST_EXECUTION_TIMEOUT_MS }
-            );
-          }
-        );
-        milestones.chain_settled = new Date().toISOString();
-
-        // The worker installs its workflow per space, so the root run is named `<worker>-<space>`.
-        const trace: ChainTrace = {
-          ...followed,
-          nodes: followed.nodes.map((node) =>
-            node.executionId === followed.rootExecutionId
-              ? { ...node, workflowId: WORKER_ID }
-              : node
-          ),
-        };
-        const journey = assertJourney(trace, { reached: Object.values(J1_WORKFLOWS) });
+        let incidentId = 'not_seeded';
+        const gitSha =
+          process.env.BUILDKITE_COMMIT ??
+          execSync('git rev-parse HEAD', { cwd: __dirname }).toString().trim();
         const model = realModel({ connectorId: space.connectorId, modelId: space.inferenceId });
-
-        const readErrors: string[] = [];
-        const analysisRuns = await readRuns(space, trace, J1_WORKFLOWS.analysis, readErrors);
-        const verdicts = collectVerdicts(seeded.alertIds, analysisRuns);
-        const confidenceFloor = confidenceFloorOf(
-          await readRuns(space, trace, J1_WORKFLOWS.batch, readErrors)
-        );
-        const closeHalf = closeHalfOf({
-          verdicts,
-          confidenceFloor,
-          analysisRunUnread: analysisRuns.length < runsOf(trace, J1_WORKFLOWS.analysis).length,
-          closeHalfCompleted: CLOSE_HALF_WORKFLOWS.every((workflowId) =>
-            runsOf(trace, workflowId).some(({ status }) => status === 'completed')
-          ),
-        });
-
         const pricing = resolvePricing(space.inferenceId);
-        const hunt = await addHuntUsage({
-          esClient,
-          trace,
-          spaceId,
-          since: milestones.seeded,
-          model: space.inferenceId,
-        });
-
-        // Written before any assertion, so a failed journey still leaves its record.
-        const { file } = await writeRunRecord(hunt.trace, journey, {
+        const recordInput = () => ({
           dir: RUN_RECORD_DIR,
           journey: 'j1_triage',
           scenarioId: 'fp_approved_closed',
-          incidentId: seeded.incidentId,
-          gitSha:
-            process.env.BUILDKITE_COMMIT ??
-            execSync('git rev-parse HEAD', { cwd: __dirname }).toString().trim(),
+          incidentId,
+          gitSha,
           modelPins: { ...model.pins, feature: ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID },
           milestones,
           pricePerMTokens: pricing.pricePerMTokens,
-          quality: {
-            pricing: pricing.record,
-            hunt_usage: hunt.record,
-            workflow_statuses: statusesOf(trace),
-            proposals: approved,
-            verdicts: verdicts ?? 'unreadable',
-            confidence_floor: confidenceFloor ?? 'unreadable',
-            verdict_read_errors: readErrors,
-            close_half: closeHalf,
-            ...j1Quality(await readAlertStates(esClient, spaceId, seeded.alertIds)),
-          },
+          quality: { pricing: pricing.record },
         });
-        log.info(`Run record: ${file}`);
+        const failedRun = { input: recordInput, rootWorkflowId: WORKER_ID, log };
 
-        // A failed run first: an analysis that failed also leaves nothing to close.
-        expect(trace.nodes.filter(({ status }) => status === 'failed')).toStrictEqual([]);
-        if (closeHalf === 'not_exercised' && verdicts && confidenceFloor !== undefined) {
-          throw new Error(notExercisedMessage(verdicts, confidenceFloor));
-        }
-        expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);
-        for (const closeRun of runsOf(trace, J1_WORKFLOWS.closeFp)) {
-          const parent = trace.nodes.find(
-            ({ executionId }) => executionId === closeRun.parentExecutionId
+        await recordingFailedRun(failedRun, async ({ keep, guard, recorded }) => {
+          const seeded = await seedIncident({
+            esClient,
+            spaceId,
+            alerts: l4AlertDocuments(spaceId, randomUUID()),
+            labels: { outcome: 'fp-and-tp' },
+          });
+          incidentId = seeded.incidentId;
+          milestones.seeded = new Date().toISOString();
+
+          const approved: IncidentProposal[] = [];
+          const followed = await withWorker(
+            { ...space, workerId: WORKER_ID, timeoutMs: FIRST_EXECUTION_TIMEOUT_MS },
+            guard(async (worker: { executionId: string }) => {
+              const deadline = Date.now() + CHAIN_TIMEOUT_MS;
+              // Approves each proposal as it shows up, as an analyst would, until every run ended.
+              // The model decides whether there is one. At the deadline the open trace is returned,
+              // so the run record is written and the verdict names the runs still open.
+              const shortReadCounts = new Map<string, number>();
+              return poll(
+                `the chain of ${worker.executionId} to be readable`,
+                async () => {
+                  const trace = await readChain({
+                    ...space,
+                    rootExecutionId: worker.executionId,
+                    shortReadCounts,
+                  });
+                  if (!trace) {
+                    return undefined;
+                  }
+                  keep(trace);
+                  if (runsOf(trace, J1_WORKFLOWS.review).length > 0) {
+                    const proposals = await proposalsFor({
+                      esClient,
+                      spaceId,
+                      incidentId: seeded.incidentId,
+                    });
+                    for (const proposal of proposals) {
+                      if (!approved.some(({ proposalId }) => proposalId === proposal.proposalId)) {
+                        await decide({
+                          ...space,
+                          proposalId: proposal.proposalId,
+                          action: 'approve',
+                        });
+                        approved.push(proposal);
+                        milestones.decided = new Date().toISOString();
+                      }
+                    }
+                  }
+                  return isChainSettled(trace) || Date.now() > deadline ? trace : undefined;
+                },
+                { timeoutMs: CHAIN_TIMEOUT_MS + FIRST_EXECUTION_TIMEOUT_MS }
+              );
+            })
           );
-          expect(parent?.workflowId).toBe(J1_WORKFLOWS.resolve);
-        }
+          milestones.chain_settled = new Date().toISOString();
+
+          // The worker installs its workflow per space, so the root run is named `<worker>-<space>`.
+          const trace: ChainTrace = {
+            ...followed,
+            nodes: followed.nodes.map((node) =>
+              node.executionId === followed.rootExecutionId
+                ? { ...node, workflowId: WORKER_ID }
+                : node
+            ),
+          };
+          const journey = assertJourney(trace, { reached: Object.values(J1_WORKFLOWS) });
+
+          const readErrors: string[] = [];
+          const analysisRuns = await readRuns(space, trace, J1_WORKFLOWS.analysis, readErrors);
+          const verdicts = collectVerdicts(seeded.alertIds, analysisRuns);
+          const confidenceFloor = confidenceFloorOf(
+            await readRuns(space, trace, J1_WORKFLOWS.batch, readErrors)
+          );
+          const closeHalf = closeHalfOf({
+            verdicts,
+            confidenceFloor,
+            analysisRunUnread: analysisRuns.length < runsOf(trace, J1_WORKFLOWS.analysis).length,
+            closeHalfCompleted: CLOSE_HALF_WORKFLOWS.every((workflowId) =>
+              runsOf(trace, workflowId).some(({ status }) => status === 'completed')
+            ),
+          });
+
+          const hunt = await addHuntUsage({
+            esClient,
+            trace,
+            spaceId,
+            since: milestones.seeded,
+            model: space.inferenceId,
+          });
+
+          // Written before any assertion, so a failed journey still leaves its record.
+          const { file } = await writeRunRecord(hunt.trace, journey, {
+            ...recordInput(),
+            quality: {
+              pricing: pricing.record,
+              hunt_usage: hunt.record,
+              workflow_statuses: statusesOf(trace),
+              proposals: approved,
+              verdicts: verdicts ?? 'unreadable',
+              confidence_floor: confidenceFloor ?? 'unreadable',
+              verdict_read_errors: readErrors,
+              close_half: closeHalf,
+              ...j1Quality(await readAlertStates(esClient, spaceId, seeded.alertIds)),
+            },
+          });
+          recorded();
+          log.info(`Run record: ${file}`);
+
+          // A failed run first: an analysis that failed also leaves nothing to close.
+          expect(trace.nodes.filter(({ status }) => status === 'failed')).toStrictEqual([]);
+          if (closeHalf === 'not_exercised' && verdicts && confidenceFloor !== undefined) {
+            throw new Error(notExercisedMessage(verdicts, confidenceFloor));
+          }
+          expect(journey.problems, JSON.stringify(statusesOf(trace))).toStrictEqual([]);
+          for (const closeRun of runsOf(trace, J1_WORKFLOWS.closeFp)) {
+            const parent = trace.nodes.find(
+              ({ executionId }) => executionId === closeRun.parentExecutionId
+            );
+            expect(parent?.workflowId).toBe(J1_WORKFLOWS.resolve);
+          }
+        });
       }
     );
   }

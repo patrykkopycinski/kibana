@@ -20,7 +20,11 @@ with `eis-`.
 
 One JSON file per run, `<journey>-<run_id>.json`, in `$ALERTZERO_JOURNEY_RUN_RECORD_DIR`
 (default `<os tmpdir>/az-journeys`). The test log prints the path. It is written before the
-assertions, so a failed run has one too. Each segment's cost is its tokens at the
+assertions, so a failed run has one too. A run that throws before that (the chain cannot be
+followed, a proposal cannot be decided, a later read fails) still writes one from the last readable
+trace: `quality.run_error` has the error, `quality.trace` is `last_readable` or `never_read`, the
+verdict covers no workflow and the total cost is `unattributed`. A Playwright test timeout or a
+killed process writes none. Each segment's cost is its tokens at the
 EIS list price of the model in `@kbn/eis-model-pricing`; `quality.pricing` has the prices and the
 price table version. It is `unattributed`, never 0, for a model the table does not list, for a
 model call without usage, and for a segment whose input is above the long-context boundary.

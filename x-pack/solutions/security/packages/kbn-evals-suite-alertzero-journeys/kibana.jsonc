@@ -1,0 +1,7 @@
+{
+  "type": "functional-tests",
+  "id": "@kbn/evals-suite-alertzero-journeys",
+  "owner": "@elastic/alertzero-common-layer",
+  "group": "security",
+  "visibility": "private"
+}

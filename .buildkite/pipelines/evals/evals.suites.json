@@ -722,6 +722,21 @@
       "serverConfigSet": "evals_hunt_watch"
     },
     {
+      "id": "alertzero-journeys",
+      "name": "AlertZero Journeys",
+      "slackChannel": "#security-generative-ai-evals",
+      "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-alertzero-journeys/playwright.config.ts",
+      "tags": [
+        "security",
+        "alertzero"
+      ],
+      "ciLabels": [
+        "evals:alertzero-journeys"
+      ],
+      "serverConfigSet": "alertzero_real_llm",
+      "excludeFromEvalsAll": true
+    },
+    {
       "id": "security-attack-discovery-fp-tp",
       "name": "Attack Discovery FP/TP Analysis",
       "slackChannel": "#security-generative-ai-evals",

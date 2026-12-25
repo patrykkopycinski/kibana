@@ -140,8 +140,8 @@ export const readExecution = async ({
 };
 
 /**
- * Waits for the investigation summaries, which run outside the worker's chain, so their model
- * calls are answered before the scripted model stops.
+ * Waits for the investigation summary runs of a space with an investigation. They start outside
+ * the worker's chain and call the model, so the scripted model must outlive them.
  */
 export const waitForSummaryRuns = async ({
   apiClient,
@@ -149,6 +149,7 @@ export const waitForSummaryRuns = async ({
   spaceId,
   onPoll,
 }: SpaceArgs & { onPoll: () => void }): Promise<void> => {
+  let quietReads = 0;
   await poll(
     `the runs of ${SUMMARY_WORKFLOW_ID} to end`,
     async () => {
@@ -157,10 +158,13 @@ export const waitForSummaryRuns = async ({
         { headers: { ...headers, ...PUBLIC_API_HEADERS }, responseType: 'json' }
       );
       expectStatus(`List the runs of ${SUMMARY_WORKFLOW_ID}`, response);
-      return response.body.results.every(({ status }) => isTerminalRunStatus(status))
-        ? true
-        : undefined;
+      const { results } = response.body;
+      const quiet =
+        results.length > 0 && results.every(({ status }) => isTerminalRunStatus(status));
+      // Two quiet reads in a row, so a run the last note or decision only just started is seen.
+      quietReads = quiet ? quietReads + 1 : 0;
+      return quietReads >= 2 ? true : undefined;
     },
-    { timeoutMs: SUMMARY_WAIT_TIMEOUT_MS, onPoll }
+    { timeoutMs: SUMMARY_WAIT_TIMEOUT_MS, intervalMs: 3_000, onPoll }
   );
 };

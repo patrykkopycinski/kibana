@@ -289,7 +289,10 @@ apiTest.describe(
               timeoutMs: decision ? SETTLE_TIMEOUT_MS : GATE_TIMEOUT_MS,
               onPoll: journey.onPoll,
             });
-            await waitForSummaryRuns({ ...space, onPoll: journey.onPoll });
+            // A review opens an investigation, whose notes start summary runs.
+            if (!skipped.includes(REVIEW_WORKFLOW_ID)) {
+              await waitForSummaryRuns({ ...space, onPoll: journey.onPoll });
+            }
             milestone('chain_settled');
 
             const verdict = assertJourney(trace, { reached, skipped, failedClosed });

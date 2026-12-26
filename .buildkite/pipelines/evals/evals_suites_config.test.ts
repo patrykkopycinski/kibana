@@ -268,31 +268,6 @@ describe('evals.suites.json weeklyEisModelGroups', () => {
   });
 });
 
-describe('evals.suites.json weekly coverage', () => {
-  const alertzeroSuites = suites.filter(({ tags = [] }) => tags.includes('alertzero'));
-
-  it('runs every `alertzero` suite weekly, or says why not', () => {
-    expect(alertzeroSuites.length).toBeGreaterThan(0);
-
-    const problems = alertzeroSuites
-      .filter(
-        ({ id, excludeFromWeekly }) =>
-          !weeklyModelGroupsBySuite.get(id)?.size && !excludeFromWeekly?.trim()
-      )
-      .map(({ id }) => `${id}: add a step with models to llm_evals.yml, or excludeFromWeekly`);
-
-    expect(problems).toEqual([]);
-  });
-
-  it('has no weekly step for a suite with `excludeFromWeekly`', () => {
-    const problems = suites
-      .filter(({ id, excludeFromWeekly }) => excludeFromWeekly && weeklyModelGroupsBySuite.has(id))
-      .map(({ id }) => id);
-
-    expect(problems).toEqual([]);
-  });
-});
-
 describe('evals.suites.json evals decision', () => {
   const decisionSuites = suites.filter((suite) => suite.requireDecisionOnPaths !== undefined);
   const gatedSuites = suites.filter((suite) => suite.regressionGate !== undefined);
@@ -443,6 +418,31 @@ describe('evals.suites.json evals decision', () => {
         (suite) => suite.regressionGate && (suite.pinnedBaseline || suite.regressionReportGates)
       )
       .map(({ id }) => `${id}: regressionGate and the pinned report are mutually exclusive`);
+
+    expect(problems).toEqual([]);
+  });
+});
+
+describe('evals.suites.json weekly coverage', () => {
+  const alertzeroSuites = suites.filter(({ tags = [] }) => tags.includes('alertzero'));
+
+  it('runs every `alertzero` suite weekly, or says why not', () => {
+    expect(alertzeroSuites.length).toBeGreaterThan(0);
+
+    const problems = alertzeroSuites
+      .filter(
+        ({ id, excludeFromWeekly }) =>
+          !weeklyModelGroupsBySuite.get(id)?.size && !excludeFromWeekly?.trim()
+      )
+      .map(({ id }) => `${id}: add a step with models to llm_evals.yml, or excludeFromWeekly`);
+
+    expect(problems).toEqual([]);
+  });
+
+  it('has no weekly step for a suite with `excludeFromWeekly`', () => {
+    const problems = suites
+      .filter(({ id, excludeFromWeekly }) => excludeFromWeekly && weeklyModelGroupsBySuite.has(id))
+      .map(({ id }) => id);
 
     expect(problems).toEqual([]);
   });

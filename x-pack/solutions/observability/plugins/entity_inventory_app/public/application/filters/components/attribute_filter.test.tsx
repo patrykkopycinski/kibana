@@ -221,14 +221,23 @@ describe('AttributeFilter', () => {
     });
 
     it('shows the loading state from the first keystroke, until the results of the text arrive', async () => {
-      cut();
-      renderAttributeFilter();
-      await openList();
+      jest.useFakeTimers();
+      try {
+        const fakeTimersUserEvent = baseUserEvent.setup({
+          pointerEventsCheck: 0,
+          advanceTimers: jest.advanceTimersByTime,
+        });
+        cut();
+        renderAttributeFilter();
+        await fakeTimersUserEvent.click(screen.getByTestId(FILTER));
 
-      await userEvent.type(screen.getByPlaceholderText('Search'), 'a');
+        await fakeTimersUserEvent.type(screen.getByPlaceholderText('Search'), 'a');
 
-      expect(screen.queryByTestId(`${FILTER}Hint`)).not.toBeInTheDocument();
-      await waitFor(() => expect(screen.getByTestId(`${FILTER}Hint`)).toBeInTheDocument());
+        expect(screen.queryByTestId(`${FILTER}Hint`)).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId(`${FILTER}Hint`)).toBeInTheDocument());
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 

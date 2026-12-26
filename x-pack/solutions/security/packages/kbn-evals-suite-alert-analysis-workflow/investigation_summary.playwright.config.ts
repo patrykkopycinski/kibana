@@ -10,6 +10,10 @@ import { createPlaywrightEvalsConfig } from '@kbn/evals';
 /** The investigation summary spec only; it needs AlertZero's managed workflows. */
 export default createPlaywrightEvalsConfig({
   testDir: `${__dirname}/evals`,
-  testMatch: ['**/alert_analysis_investigation_summary.spec.ts'],
+  testIgnore: [
+    '**/alert_analysis_classification.spec.ts',
+    '**/alert_analysis_batch.spec.ts',
+    '**/alert_analysis_behavior.spec.ts',
+  ],
   timeout: 15 * 60_000,
 });

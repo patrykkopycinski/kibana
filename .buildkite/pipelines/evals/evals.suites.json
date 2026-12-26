@@ -502,6 +502,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-threat-intel-enrichment/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "threat-intel-enrichment"
       ],
       "ciLabels": [
@@ -649,7 +650,8 @@
       "ciLabels": [
         "evals:security-alert-analysis-workflow-batch"
       ],
-      "stepTimeoutInMinutes": 120
+      "stepTimeoutInMinutes": 120,
+      "excludeFromWeekly": "Runs the library Alert Analysis workflow on 50-alert batches, not the AlertZero copy; tens of minutes per model, so it runs on request."
     },
     {
       "id": "security-alert-analysis-workflow-behavior",
@@ -663,7 +665,8 @@
       "ciLabels": [
         "evals:security-alert-analysis-workflow-behavior"
       ],
-      "stepTimeoutInMinutes": 120
+      "stepTimeoutInMinutes": 120,
+      "excludeFromWeekly": "Baseline of the library Alert Analysis workflow; the weekly security-alert-analysis-floor-behavior suite runs the same Worker scenarios on the AlertZero copy."
     },
     {
       "id": "security-alert-analysis-floor-behavior",
@@ -672,6 +675,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-alert-analysis-workflow/behavior_floor.playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "alert-analysis"
       ],
       "ciLabels": [
@@ -686,6 +690,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-detection-watch-rule-creation/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "detection-engineering"
       ],
       "ciLabels": [
@@ -700,6 +705,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-detection-watch-rule-coverage/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "detection-engineering"
       ],
       "ciLabels": [
@@ -714,6 +720,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-hunt-watch/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "hunt-watch"
       ],
       "ciLabels": [
@@ -728,6 +735,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-attack-discovery-fp-tp/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "attack-discovery"
       ],
       "ciLabels": [
@@ -742,6 +750,7 @@
       "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-attack-discovery-worker/playwright.config.ts",
       "tags": [
         "security",
+        "alertzero",
         "attack-discovery"
       ],
       "ciLabels": [

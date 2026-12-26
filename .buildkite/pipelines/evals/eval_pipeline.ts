@@ -69,6 +69,8 @@ export interface EvalsSuiteMetadataEntry {
   pinnedBaseline?: boolean;
   /** `evals:all` leaves the suite out; only its own label selects it (for costly multi-model defaults). */
   excludeFromEvalsAll?: boolean;
+  /** Why the suite has no step in `llm_evals.yml`. Required for an `alertzero` suite without one. */
+  excludeFromWeekly?: string;
   /** Thresholds for the pinned-baseline regression report (`evals compare --report-gates`). */
   regressionReportGates?: EvalsRegressionReportGates;
 }

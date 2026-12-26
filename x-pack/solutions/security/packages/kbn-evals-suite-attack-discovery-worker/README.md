@@ -302,8 +302,8 @@ AD_WORKER_EVAL_COHORT=whole \
   timeouts fire, losing every score. `src/ci_step_timeout.test.ts` fails if the step timeout drops
   below the Playwright timeout (for example when a dataset row is added).
 
-This suite has no entry in the weekly CI pipeline; it is cohort-driven and run on demand
-(`evals:security-attack-discovery-worker` label). `"excludeFromEvalsAll": true` keeps a bare
+The weekly evals pipeline runs this suite on its three default models. On a PR, add the
+`evals:security-attack-discovery-worker` label. `"excludeFromEvalsAll": true` keeps a bare
 `evals:all` from running it, since its defaults are three Frontier models with a 300 min step.
 
 ## Provenance

@@ -112,4 +112,5 @@ node scripts/evals start --suite detection-watch-rule-coverage \
   --model <connector> --judge <connector> --grep "rationale judge fails bad answers"
 ```
 
-On CI, add the label `evals:detection-watch-rule-coverage` to a PR. The suite has no weekly run.
+On CI, add the label `evals:detection-watch-rule-coverage` to a PR. It also runs in the weekly evals
+pipeline.

@@ -59,6 +59,43 @@ there is nothing to wait for.
 `/steps` is read page by page (`page`, `size` 1000) until the steps read reach `total`; a page
 that adds no step before that fails the read instead of looping.
 
+## Where the incident id survives
+
+The incident tag `az:incident:<id>` stays on the seeded alerts through the whole chain. No other
+document of the chain holds the incident id, so everything after the alerts is found through
+another id. `kept` means the target document holds the incident id; `joined by fallback` means it
+does not, and names the id that links the two.
+
+| Journey | Hop | Incident id | Join |
+|---|---|---|---|
+| J1 | alert, seeded to triaged and closed | kept | `kibana.alert.workflow_tags`; triage adds its own tags and leaves this one |
+| J1 | alert to proposal | joined by fallback | `az:proposal:<id>` on the alert (`proposalsFor`), only on alerts a proposal is about |
+| J1 | proposal to close action | joined by fallback | the alert ids in the proposal's `actionInput` |
+| J2a | alert, seeded to correlated | kept | `kibana.alert.workflow_tags` |
+| J2a | alert to attack discovery | joined by fallback | `kibana.alert.attack_ids` on the alert, `kibana.alert.attack_discovery.alert_ids` on the attack |
+| J2a | attack discovery to proposal | joined by fallback | the attack id in the proposal's `actionInput` |
+| J2a | attack discovery to forensics knowledge item | joined by fallback | `attributes.attack_discovery_alert_id` (`readPendingIndicators`) |
+
+In J2a no alert gets an `az:proposal:<id>` tag, so `proposalsFor` returns nothing there: go through
+the attack discovery instead.
+
+Read on Dec 26 2026 at `d3f4ff2aef08` from one run of each journey with the scripted model, over the
+stored documents and the input and output of every run in the chain. A made-up id searched the same
+way matched nothing. The hops from the knowledge item on (J2b) were not read. Execution ids:
+
+| Journey | Workflow | Execution id |
+|---|---|---|
+| J1 | `system-security-floor-alert-triage` (first run) | `530b12a3-a040-4878-921a-6abd004ac08f` |
+| J1 | `system-security-floor-alert-triage-batch` | `bdf2fc46-d14d-4fc0-acdd-ccb57111ad3a` |
+| J1 | `system-security-floor-alert-triage-review` | `e6058e40-3fd0-4147-b498-3065c9fccd5c` |
+| J1 | `system-create-proposal` | `ecf95b25-71a7-4ad8-8636-16a7744a0e02` |
+| J1 | `system-alertzero-action-close-alerts-fp` | `b04faef4-1719-4b38-a05e-497d8ca93854` |
+| J2a | `system-security-floor-attack-discovery` (first run) | `bdbb2aa6-4ed4-4251-9f74-1844d0d34df2` |
+| J2a | `system-security-attack-discovery-review` | `293b70fa-d689-44dd-9ee2-e5a986a3874b` |
+| J2a | `system-security-attack-discovery-attach` | `a7f58ff1-61f5-4390-8f59-aceec90c7d1c` |
+| J2a | `system-create-proposal` | `ba18b76c-12ba-4d07-88d0-e0cd9280d747` |
+| J2a | `system-alertzero-action-handoff-to-forensics` | `1ca95e92-e3b2-43bc-b224-495d2d3c44ea` |
+
 ## Worker start probe
 
 `startWorker` sends `{ enabled: true, settings: { serviceAccountId, autonomy, scheduleInterval } }`.

@@ -14,13 +14,14 @@
  * Run by `investigation_summary.playwright.config.ts`.
  */
 
+import { ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID } from '@kbn/alertzero-common';
 import { tags } from '@kbn/scout';
 import { selectEvaluators, type EvaluationDataset, type Example } from '@kbn/evals';
 import { evaluate } from '../src/evaluate';
 import { overrideInferenceFeature } from '../src/inference_override';
 import {
-  EFFICIENT_INFERENCE_FEATURE_ID,
   SUMMARY_SCENARIOS,
+  addNotes,
   createEscalation,
   deleteConversation,
   runInvestigationSummary,
@@ -45,7 +46,7 @@ evaluate.describe(
       async ({ executorClient, fetch, log, connector }) => {
         const restoreModel = await overrideInferenceFeature({
           fetch,
-          featureId: EFFICIENT_INFERENCE_FEATURE_ID,
+          featureId: ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID,
           endpointId: connector.id,
         });
         try {
@@ -73,6 +74,7 @@ evaluate.describe(
                 }
                 const conversationId = await createEscalation(fetch, scenario);
                 try {
+                  await addNotes(fetch, conversationId, scenario);
                   return await runInvestigationSummary({ fetch, log, conversationId });
                 } finally {
                   await deleteConversation(fetch, conversationId).catch((error) =>

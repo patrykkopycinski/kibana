@@ -18,9 +18,6 @@ import { WORKFLOWS_API_VERSION } from './constants';
 /** Managed workflow that runs the `alertzero.investigation.summarize` step. */
 export const INVESTIGATION_SUMMARY_WORKFLOW_ID = 'system-alertzero-investigation-summary';
 
-/** The model the summary step uses (`ALERTZERO_EFFICIENT_INFERENCE_FEATURE_ID` in @kbn/alertzero-common). */
-export const EFFICIENT_INFERENCE_FEATURE_ID = 'alertzero_efficient';
-
 const AGENT_BUILDER_VERSION = '2023-10-31';
 const AGENT_BUILDER_HEADERS = { 'elastic-api-version': AGENT_BUILDER_VERSION };
 const SUMMARY_MAX_WORDS = 120;
@@ -89,7 +86,7 @@ export const findSummaryViolations = (summary: string, entities: string[]): stri
     violations.push('says something is pending, awaiting or waiting');
   }
   for (const entity of entities) {
-    if (summary.includes(entity) && !summary.includes(`\`${entity}\``)) {
+    if (summary.replaceAll(`\`${entity}\``, '').includes(entity)) {
       violations.push(`${entity} is not wrapped in backticks`);
     }
   }
@@ -147,10 +144,10 @@ export const summaryWritten: Evaluator = {
   },
 };
 
-/** Creates an escalation with the scenario's notes as its timeline. Returns the conversation id. */
+/** Creates an empty escalation. Returns the conversation id. */
 export const createEscalation = async (
   fetch: HttpHandler,
-  { title, notes }: SummaryScenario
+  { title }: SummaryScenario
 ): Promise<string> => {
   const { id } = (await fetch('/api/agent_builder/conversations', {
     method: 'POST',
@@ -162,6 +159,15 @@ export const createEscalation = async (
       access_control: { access_mode: 'public' },
     }),
   })) as { id: string };
+  return id;
+};
+
+/** Adds the scenario's notes to the escalation's timeline. */
+export const addNotes = async (
+  fetch: HttpHandler,
+  id: string,
+  { notes }: SummaryScenario
+): Promise<void> => {
   await fetch(`/api/agent_builder/conversations/${id}/_add_events`, {
     method: 'POST',
     version: AGENT_BUILDER_VERSION,
@@ -170,7 +176,6 @@ export const createEscalation = async (
       events: notes.map((text) => ({ type: 'text_note', data: { text } })),
     }),
   });
-  return id;
 };
 
 export const deleteConversation = async (fetch: HttpHandler, id: string): Promise<void> => {
@@ -184,7 +189,8 @@ export const deleteConversation = async (fetch: HttpHandler, id: string): Promis
 /**
  * Runs the managed summary workflow on the conversation and reads the summary it wrote to
  * `metadata.summary`. The run is started directly, so it does not depend on the 10 second quiet
- * period of the `ai.conversation.updated` trigger.
+ * period of the `ai.conversation.updated` trigger. Throws when the run does not finish in time, so
+ * a slow stack is not scored as a missing summary.
  */
 export const runInvestigationSummary = async ({
   fetch,
@@ -224,8 +230,12 @@ export const runInvestigationSummary = async ({
     }
     await sleep(pollIntervalMs);
   }
-  if (!execution) {
-    throw new Error(`No execution returned for ${workflowExecutionId}`);
+  if (!execution || !TerminalExecutionStatuses.includes(execution.status)) {
+    throw new Error(
+      `Execution ${workflowExecutionId} did not finish in ${maxWaitMs} ms (status: ${
+        execution?.status ?? 'unknown'
+      })`
+    );
   }
 
   const step = execution.stepExecutions.find(({ stepId }) => stepId === 'summarize');

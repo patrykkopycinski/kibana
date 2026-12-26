@@ -5,7 +5,9 @@
  * 2.0.
  */
 
-import { findSummaryViolations } from './investigation_summary';
+import type { HttpHandler } from '@kbn/core/public';
+import { ToolingLog } from '@kbn/tooling-log';
+import { findSummaryViolations, runInvestigationSummary } from './investigation_summary';
 
 describe('findSummaryViolations', () => {
   const entities = ['web-01', 'jdoe'];
@@ -26,6 +28,12 @@ describe('findSummaryViolations', () => {
     ]);
   });
 
+  it('flags an entity that is wrapped once and bare elsewhere', () => {
+    expect(findSummaryViolations('`web-01` was hit. Later web-01 was isolated.', entities)).toEqual(
+      ['web-01 is not wrapped in backticks']
+    );
+  });
+
   it('flags pending language, lists and headings', () => {
     const violations = findSummaryViolations('# Title\n- the proposal is pending', []);
     expect(violations).toEqual([
@@ -38,5 +46,31 @@ describe('findSummaryViolations', () => {
     expect(findSummaryViolations(Array(121).fill('word').join(' '), [])).toEqual([
       '121 words, the limit is 120',
     ]);
+  });
+});
+
+describe('runInvestigationSummary', () => {
+  const fetchWithStatus = (status: string) =>
+    jest.fn(async (path: string) => {
+      if (path.endsWith('/run')) return { workflowExecutionId: 'exec-1' };
+      if (path.startsWith('/api/workflows/executions/')) return { status, stepExecutions: [] };
+      return { metadata: { summary: 'A summary.' } };
+    }) as unknown as HttpHandler;
+
+  const run = (status: string) =>
+    runInvestigationSummary({
+      fetch: fetchWithStatus(status),
+      log: new ToolingLog(),
+      conversationId: 'conv-1',
+      maxWaitMs: 20,
+      pollIntervalMs: 5,
+    });
+
+  it('throws when the execution does not finish in time', async () => {
+    await expect(run('running')).rejects.toThrow('exec-1 did not finish in 20 ms (status: running)');
+  });
+
+  it('returns a failed execution instead of throwing', async () => {
+    await expect(run('failed')).resolves.toMatchObject({ executionStatus: 'failed' });
   });
 });

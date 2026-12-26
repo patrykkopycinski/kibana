@@ -93,13 +93,14 @@ export const evaluate = base.extend<{}, WorkerFixtures>({
   ],
   reportDisplayOptions: [
     async ({ evaluators }, use) => {
-      const { inputTokens, outputTokens, cachedTokens, toolCalls, latency } =
+      const { inputTokens, outputTokens, cachedTokens, estimatedCost, toolCalls, latency } =
         evaluators.traceBasedEvaluators;
 
       const evaluatorDisplayOptions: ReportDisplayOptions['evaluatorDisplayOptions'] = new Map([
         [inputTokens.name, { decimalPlaces: 1, statsToInclude: ['mean', 'median'] }],
         [outputTokens.name, { decimalPlaces: 1, statsToInclude: ['mean', 'median'] }],
         [cachedTokens.name, { decimalPlaces: 1, statsToInclude: ['mean', 'median'] }],
+        [estimatedCost.name, { decimalPlaces: 4, statsToInclude: ['mean', 'median'] }],
         [toolCalls.name, { decimalPlaces: 1, statsToInclude: ['mean', 'median'] }],
         [latency.name, { unitSuffix: 's', statsToInclude: ['mean', 'median'] }],
         ['Lookup Join Presence', { statsToInclude: ['mean'] }],

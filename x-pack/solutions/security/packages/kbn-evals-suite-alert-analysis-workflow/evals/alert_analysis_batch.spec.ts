@@ -27,6 +27,7 @@ import { tags } from '@kbn/scout';
 import type { EsClient } from '@kbn/scout';
 import { agentBuilderDefaultAgentId } from '@kbn/agent-builder-common';
 import { selectEvaluators, type EvaluationDataset, type Example } from '@kbn/evals';
+import { createTokenScoreEvaluators, unmeasuredTokens } from '@kbn/security-evals-workflow-traces';
 import { evaluate } from '../src/evaluate';
 import { runAlertAnalysisBatch } from '../src/workflow_task';
 import { configureAlertAnalysisWorkflow, ensureAlertsIndex } from '../src/space_config';
@@ -150,7 +151,7 @@ evaluate.describe(
               }
 
               try {
-                const { verdicts, executionStatus } = await runAlertAnalysisBatch({
+                const { verdicts, executionStatus, tokens } = await runAlertAnalysisBatch({
                   fetch,
                   log,
                   alertIds: docs.map(({ id }) => id),
@@ -161,6 +162,7 @@ evaluate.describe(
                     classification: verdicts[id]?.classification,
                   })),
                   executionStatus,
+                  tokens,
                 };
               } finally {
                 await esClient
@@ -177,7 +179,12 @@ evaluate.describe(
               }
             },
           },
-          selectEvaluators(batchEvaluators)
+          selectEvaluators([
+            ...batchEvaluators,
+            ...createTokenScoreEvaluators(
+              ({ tokens }: BatchOutput) => tokens ?? unmeasuredTokens('the run recorded no usage')
+            ),
+          ])
         );
       }
     );

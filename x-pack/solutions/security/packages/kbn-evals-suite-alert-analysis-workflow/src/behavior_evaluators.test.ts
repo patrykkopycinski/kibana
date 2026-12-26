@@ -37,6 +37,7 @@ const run = ({
   path: 'standalone',
   settings: runSettings,
   verdict: {
+    tokens: { inputTokens: null, outputTokens: null, cachedTokens: null },
     classification,
     confidenceScore,
     executionId: 'e1',

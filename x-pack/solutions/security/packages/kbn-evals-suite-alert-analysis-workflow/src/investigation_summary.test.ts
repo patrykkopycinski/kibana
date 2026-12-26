@@ -7,7 +7,13 @@
 
 import type { HttpHandler } from '@kbn/core/public';
 import { ToolingLog } from '@kbn/tooling-log';
-import { findSummaryViolations, runInvestigationSummary } from './investigation_summary';
+import {
+  findSummaryViolations,
+  runInvestigationSummary,
+  summaryFormatFollowed,
+  summaryMentionsEntities,
+  summaryWritten,
+} from './investigation_summary';
 
 describe('findSummaryViolations', () => {
   const entities = ['web-01', 'jdoe'];
@@ -49,6 +55,31 @@ describe('findSummaryViolations', () => {
   });
 });
 
+describe('evaluators', () => {
+  const grade = (summary?: string) => {
+    const params = {
+      input: {},
+      output: { summary, executionStatus: summary ? 'completed' : 'failed' },
+      expected: { entities: ['web-01'] },
+      metadata: {},
+    };
+    return Promise.all(
+      [summaryWritten, summaryFormatFollowed, summaryMentionsEntities].map(
+        async ({ evaluate }) => (await evaluate(params)).score
+      )
+    );
+  };
+
+  it('counts a missing summary once', async () => {
+    expect(await grade()).toEqual([0, null, null]);
+  });
+
+  it('grades a written summary on every metric', async () => {
+    expect(await grade('Triage isolated `web-01`.')).toEqual([1, 1, 1]);
+    expect(await grade('Triage found nothing.')).toEqual([1, 1, 0]);
+  });
+});
+
 describe('runInvestigationSummary', () => {
   const fetchWithStatus = (status: string) =>
     jest.fn(async (path: string) => {
@@ -67,7 +98,9 @@ describe('runInvestigationSummary', () => {
     });
 
   it('throws when the execution does not finish in time', async () => {
-    await expect(run('running')).rejects.toThrow('exec-1 did not finish in 20 ms (status: running)');
+    await expect(run('running')).rejects.toThrow(
+      'exec-1 did not finish in 20 ms (status: running)'
+    );
   });
 
   it('returns a failed execution instead of throwing', async () => {

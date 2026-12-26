@@ -93,12 +93,18 @@ export const findSummaryViolations = (summary: string, entities: string[]): stri
   return violations;
 };
 
+/** Without a summary there is nothing to grade: `summaryWritten` alone carries that failure. */
+const NOT_GRADED = { score: null, label: 'N/A', explanation: 'no summary was written' };
+
 export const summaryFormatFollowed: Evaluator<Example<Record<string, unknown>, SummaryExpected>> = {
   name: 'SummaryFormatFollowed',
   kind: 'CODE',
   direction: 'maximize',
   evaluate: async ({ output, expected }) => {
-    const { summary = '' } = output as SummaryOutput;
+    const { summary } = output as SummaryOutput;
+    if (!summary?.trim()) {
+      return NOT_GRADED;
+    }
     const violations = findSummaryViolations(summary, expected?.entities ?? []);
     return {
       score: violations.length === 0 ? 1 : 0,
@@ -115,7 +121,10 @@ export const summaryMentionsEntities: Evaluator<Example<Record<string, unknown>,
     kind: 'CODE',
     direction: 'maximize',
     evaluate: async ({ output, expected }) => {
-      const { summary = '' } = output as SummaryOutput;
+      const { summary } = output as SummaryOutput;
+      if (!summary?.trim()) {
+        return NOT_GRADED;
+      }
       const entities = expected?.entities ?? [];
       const found = entities.filter((entity) => summary.includes(entity));
       return {

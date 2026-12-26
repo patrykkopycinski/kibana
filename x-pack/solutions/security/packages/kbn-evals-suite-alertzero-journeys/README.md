@@ -2,7 +2,7 @@
 
 The AlertZero journeys of `@kbn/alertzero-journey-harness`, run on a real model (level L4). The
 Scout specs under `security_solution/test/scout_alertzero` run the same journeys on a scripted
-model for free; this suite costs money on every run and is not triggered by any PR.
+model for free; this suite costs money on every run. No PR triggers it; it runs weekly on one model.
 
 ## Run one journey against one connector
 

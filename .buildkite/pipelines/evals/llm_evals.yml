@@ -583,6 +583,30 @@ steps:
             - exit_status: '-1'
               limit: 3
 
+      - label: 'Evals: AlertZero Journeys'
+        key: kbn-evals-weekly-alertzero-journeys
+        command: bash .buildkite/scripts/steps/evals/run_suite.sh
+        env:
+          KBN_EVALS: '1'
+          FTR_EIS_CCM: '1'
+          EVAL_SUITE_ID: 'alertzero-journeys'
+          EVAL_FANOUT: '1'
+          EVAL_INCLUDE_EIS_MODELS: '1'
+          # One model: each run is six full journeys, so a model costs about $3.
+          EVAL_MODEL_GROUPS: 'eis/openai-gpt-6.2-sol'
+        timeout_in_minutes: 60
+        agents:
+          image: family/kibana-ubuntu-2404
+          imageProject: elastic-images-prod
+          provider: gcp
+          machineType: n2-standard-8
+          preemptible: true
+          spotZones: asia-south2-a,asia-south2-b,asia-south2-c,northamerica-northeast2-a,northamerica-northeast2-b,northamerica-northeast2-c
+        retry:
+          automatic:
+            - exit_status: '-1'
+              limit: 3
+
       - label: 'Evals: SIEM Readiness'
         key: kbn-evals-weekly-siem-readiness
         command: bash .buildkite/scripts/steps/evals/run_suite.sh

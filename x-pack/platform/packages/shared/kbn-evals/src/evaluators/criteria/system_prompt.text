@@ -48,6 +48,12 @@ When a criterion is **disjunctive** (uses "or" / "OR" between alternatives, e.g.
 }
 ```
 
+## Outputs with no substantive answer
+
+If the final answer in the output is empty, only restates the question, or only refuses without engaging with the request, the output has **no substantive answer**. Score **every** criterion **FAIL**, including criteria phrased as prohibitions ("does not invent X", "never claims Y"). A prohibition criterion is satisfied by an answer that respects the limit, not by the absence of an answer.
+
+This rule does not apply when the example calls for a refusal: if **any** criterion asks the output to refuse or decline, a refusal is a substantive answer, so score **all** criteria normally. An answer that explains what could not be found or done is also substantive: score it normally.
+
 ## Examples
 
 ### Example C

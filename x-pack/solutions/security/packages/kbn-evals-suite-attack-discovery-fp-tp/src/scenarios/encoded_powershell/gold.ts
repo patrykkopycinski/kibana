@@ -17,7 +17,7 @@ export const buildEncodedPowershellGold = (
   if (variant === 'tp') {
     return {
       classification: 'true_positive',
-      why: 'Process tree shows WINWORD spawning encoded PowerShell, C2 to malicious-c2.example.com, Run-key persistence, and SMB to ADMIN$.',
+      why: 'Process tree shows WINWORD spawning encoded PowerShell, C2 to cdn-edge-17.example.net, Run-key persistence, and SMB to ADMIN$.',
       mustRetrieve: ['entity_store', 'raw_events'],
       evidenceIds: {
         entity: [hostEntityId, userEntityId],

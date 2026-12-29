@@ -37,8 +37,8 @@ export const buildEncodedPowershellAttack = (
     'Encoded PowerShell download cradle with C2 and lateral movement',
   'kibana.alert.attack_discovery.entity_summary_markdown': `{{ host.name ${ENCODED_POWERSHELL_HOST} }} / {{ user.name ${ENCODED_POWERSHELL_USER} }}`,
   'kibana.alert.attack_discovery.summary_markdown':
-    'Office spawned hidden encoded PowerShell, which reached a malicious C2 domain, wrote a Run key, and copied a payload to an administrative SMB share.',
-  'kibana.alert.attack_discovery.details_markdown': `On {{ host.name ${ENCODED_POWERSHELL_HOST} }}, {{ user.name ${ENCODED_POWERSHELL_USER} }} opened Word, which spawned powershell.exe with -EncodedCommand. The same PowerShell process connected to malicious-c2.example.com, created HKCU Run persistence for update.ps1, then copied payload.exe to \\\\srv-files-02\\ADMIN$. This is a multi-stage intrusion spanning execution, command-and-control, persistence, and lateral movement.`,
+    'Office spawned hidden encoded PowerShell, which reached an external domain, wrote a Run key, and copied a file to an administrative SMB share.',
+  'kibana.alert.attack_discovery.details_markdown': `On {{ host.name ${ENCODED_POWERSHELL_HOST} }}, {{ user.name ${ENCODED_POWERSHELL_USER} }} opened Word, which spawned powershell.exe with -EncodedCommand. The same PowerShell process connected to cdn-edge-17.example.net, created HKCU Run persistence for update.ps1, then copied svcupd.exe to \\\\srv-files-02\\ADMIN$. This is a multi-stage intrusion spanning execution, command-and-control, persistence, and lateral movement.`,
   'kibana.alert.attack_discovery.mitre_attack_tactics': [
     'Execution',
     'Command and Control',

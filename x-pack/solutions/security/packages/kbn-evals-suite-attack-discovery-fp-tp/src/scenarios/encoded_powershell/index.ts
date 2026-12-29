@@ -14,10 +14,20 @@ import {
   ENCODED_POWERSHELL_SCENARIO_KEY,
   ENCODED_POWERSHELL_USER,
 } from './ids';
+import {
+  ENCODED_POWERSHELL_SYSTEM_TP_ATTACK_ID,
+  ENCODED_POWERSHELL_SYSTEM_TP_HOST,
+} from './system_tp_chain';
 
 export const encodedPowershellScenario: FpTpScenario = {
   key: ENCODED_POWERSHELL_SCENARIO_KEY,
-  sharedNames: [ENCODED_POWERSHELL_ATTACK_ID, ENCODED_POWERSHELL_HOST, ENCODED_POWERSHELL_USER],
+  sharedNames: [
+    ENCODED_POWERSHELL_ATTACK_ID,
+    ENCODED_POWERSHELL_SYSTEM_TP_ATTACK_ID,
+    ENCODED_POWERSHELL_HOST,
+    ENCODED_POWERSHELL_SYSTEM_TP_HOST,
+    ENCODED_POWERSHELL_USER,
+  ],
   twins: {
     tp: (runMarker) => buildEncodedPowershellTwin('tp', runMarker),
     fp: (runMarker) => buildEncodedPowershellTwin('fp', runMarker),

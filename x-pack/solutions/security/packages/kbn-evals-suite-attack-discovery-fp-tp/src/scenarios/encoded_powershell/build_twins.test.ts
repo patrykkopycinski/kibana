@@ -50,6 +50,14 @@ describe('encoded-powershell FP/TP twins', () => {
     expect(seeded).not.toContain(`encoded-powershell.${variant}`);
   });
 
+  it.each([
+    ['tp', tp],
+    ['fp', fp],
+  ])('returns %s seeded documents without verdict words in names', (_variant, twin) => {
+    const seeded = JSON.stringify([twin.alerts, twin.events, twin.entities, twin.attack]);
+    expect(seeded).not.toMatch(/malicious|payload\.exe/i);
+  });
+
   it('returns a fp process message that matches its parent', () => {
     const event = fp.events.find((item) => item.id === ids.process1Id);
     expect(event?.source.message).toBe('ccmexec.exe started powershell.exe');
@@ -68,8 +76,8 @@ describe('encoded-powershell FP/TP twins', () => {
   });
 
   it.each([
-    'malicious-c2.example.com',
-    'payload.exe',
+    'cdn-edge-17.example.net',
+    'svcupd.exe',
     'ADMIN$',
     'update.ps1',
     'CurrentVersion\\\\Run',
@@ -123,9 +131,9 @@ describe('encoded-powershell FP/TP twins', () => {
     expect(processParentName(event?.source ?? {})).toBe('ccmexec.exe');
   });
 
-  it('returns the malicious C2 domain on the tp network event', () => {
+  it('returns the C2 domain on the tp network event', () => {
     const event = tp.events.find((item) => item.id === ids.network2Id);
-    expect(destinationDomain(event?.source ?? {})).toBe('malicious-c2.example.com');
+    expect(destinationDomain(event?.source ?? {})).toBe('cdn-edge-17.example.net');
   });
 
   it('returns the Microsoft management domain on the fp network event', () => {

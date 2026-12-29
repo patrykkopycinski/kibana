@@ -423,6 +423,31 @@ describe('evals.suites.json evals decision', () => {
   });
 });
 
+describe('evals.suites.json weekly coverage', () => {
+  const alertzeroSuites = suites.filter(({ tags = [] }) => tags.includes('alertzero'));
+
+  it('runs every `alertzero` suite weekly, or says why not', () => {
+    expect(alertzeroSuites.length).toBeGreaterThan(0);
+
+    const problems = alertzeroSuites
+      .filter(
+        ({ id, excludeFromWeekly }) =>
+          !weeklyModelGroupsBySuite.get(id)?.size && !excludeFromWeekly?.trim()
+      )
+      .map(({ id }) => `${id}: add a step with models to llm_evals.yml, or excludeFromWeekly`);
+
+    expect(problems).toEqual([]);
+  });
+
+  it('has no weekly step for a suite with `excludeFromWeekly`', () => {
+    const problems = suites
+      .filter(({ id, excludeFromWeekly }) => excludeFromWeekly && weeklyModelGroupsBySuite.has(id))
+      .map(({ id }) => id);
+
+    expect(problems).toEqual([]);
+  });
+});
+
 describe('Nightshift CI coverage', () => {
   it('runs the Customer-0 stored datasets alongside isolated ORCA and reinforcement specs', () => {
     const suite = suites.find(({ id }) => id === 'nightshift-investigations');

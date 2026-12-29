@@ -5,11 +5,12 @@
  * 2.0.
  */
 
-import type {
-  DefaultEvaluators,
-  Evaluator,
-  EvaluationDataset,
-  EvalsExecutorClient,
+import {
+  selectEvaluators,
+  type DefaultEvaluators,
+  type Evaluator,
+  type EvaluationDataset,
+  type EvalsExecutorClient,
 } from '@kbn/evals';
 import type { ToolingLog } from '@kbn/tooling-log';
 import type { RuleExample, RuleInput } from '../../datasets/rules/types';
@@ -107,6 +108,11 @@ export function createRuleEvaluateDataset({
     createUnsupportedPatternDetectionEvaluator(),
     createTranslationResultEvaluator(),
     createHallucinationDetectionEvaluator(evaluators),
+    // Read from the task's own trace: the migration's model calls all land there.
+    evaluators.traceBasedEvaluators.inputTokens,
+    evaluators.traceBasedEvaluators.outputTokens,
+    evaluators.traceBasedEvaluators.cachedTokens,
+    evaluators.traceBasedEvaluators.estimatedCost,
   ];
 
   const qradarEvaluators: Array<Evaluator<RuleExample, RuleMigrationResult>> = [
@@ -154,7 +160,7 @@ export function createRuleEvaluateDataset({
           }
         },
       },
-      allEvaluators
+      selectEvaluators(allEvaluators)
     );
 
     ruleDatasetSummaries.set(dataset.name, {

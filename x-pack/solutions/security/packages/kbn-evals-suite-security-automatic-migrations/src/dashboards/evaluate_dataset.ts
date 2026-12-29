@@ -5,11 +5,12 @@
  * 2.0.
  */
 
-import type {
-  DefaultEvaluators,
-  Evaluator,
-  EvaluationDataset,
-  EvalsExecutorClient,
+import {
+  selectEvaluators,
+  type DefaultEvaluators,
+  type Evaluator,
+  type EvaluationDataset,
+  type EvalsExecutorClient,
 } from '@kbn/evals';
 import type { ToolingLog } from '@kbn/tooling-log';
 import type { DashboardExample } from '../../datasets/dashboards/types';
@@ -105,6 +106,11 @@ export function createEvaluateDataset({
     createTranslationCompletenessEvaluator(),
     createIndexPatternValidityEvaluator(),
     createTranslationFidelityEvaluator(evaluators),
+    // Read from the task's own trace: the migration's model calls all land there.
+    evaluators.traceBasedEvaluators.inputTokens,
+    evaluators.traceBasedEvaluators.outputTokens,
+    evaluators.traceBasedEvaluators.cachedTokens,
+    evaluators.traceBasedEvaluators.estimatedCost,
   ];
 
   return async function evaluateDataset({
@@ -145,7 +151,7 @@ export function createEvaluateDataset({
           }
         },
       },
-      allEvaluators
+      selectEvaluators(allEvaluators)
     );
 
     datasetSkipSummaries.set(dataset.name, {

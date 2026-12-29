@@ -6,8 +6,15 @@
  */
 
 import { extractAgentConversationIds } from '@kbn/security-evals-workflow-traces';
+import type { HttpHandler } from '@kbn/core/public';
+import { ToolingLog } from '@kbn/tooling-log';
 import type { WorkflowStepExecutionDto } from '@kbn/workflows';
-import { readVerdict, readVerdicts } from './workflow_task';
+import {
+  readVerdict,
+  readVerdicts,
+  runAlertAnalysisBatch,
+  runAlertAnalysisWorkflow,
+} from './workflow_task';
 
 const step = (overrides: Partial<WorkflowStepExecutionDto>): WorkflowStepExecutionDto =>
   ({
@@ -197,5 +204,64 @@ describe('readVerdicts', () => {
     ];
 
     expect([...readVerdicts(steps).keys()]).toEqual(['a1', 'b2']);
+  });
+});
+
+describe('token counts of a workflow run', () => {
+  const usage = { inputTokens: 3258, outputTokens: 559, cachedTokens: 0, totalTokens: 3817 };
+  const log = new ToolingLog();
+
+  const fetchRun = (stepType: string, runUsage?: typeof usage) =>
+    jest
+      .fn()
+      .mockResolvedValueOnce({ workflowExecutionId: 'run-1' })
+      .mockResolvedValue({
+        status: 'completed',
+        usage: runUsage,
+        stepExecutions: [
+          {
+            stepId: 'classify',
+            stepType,
+            status: 'completed',
+            scopeStack: [],
+            output: null,
+            usage: runUsage,
+          },
+        ],
+      }) as unknown as HttpHandler;
+
+  const run = (classificationMethod: 'agent' | 'prompt', fetch: HttpHandler) =>
+    runAlertAnalysisWorkflow({
+      fetch,
+      log,
+      alertId: 'a',
+      alertIndex: 'alerts',
+      classificationMethod,
+    });
+
+  it.each([
+    ['agent', 'ai.agent'],
+    ['prompt', 'ai.prompt'],
+  ] as const)('come from the engine usage with the %s method', async (method, stepType) => {
+    const { tokens } = await run(method, fetchRun(stepType, usage));
+
+    expect(tokens).toMatchObject({ inputTokens: 3258, outputTokens: 559, cachedTokens: null });
+  });
+
+  it('are null for a run without usage', async () => {
+    const { tokens } = await run('prompt', fetchRun('ai.prompt'));
+
+    expect(tokens).toMatchObject({ inputTokens: null, outputTokens: null, cachedTokens: null });
+  });
+
+  it('come with the batch result', async () => {
+    const { tokens } = await runAlertAnalysisBatch({
+      fetch: fetchRun('ai.prompt', usage),
+      log,
+      alertIds: ['a'],
+      alertIndex: 'alerts',
+    });
+
+    expect(tokens).toMatchObject({ inputTokens: 3258, outputTokens: 559 });
   });
 });

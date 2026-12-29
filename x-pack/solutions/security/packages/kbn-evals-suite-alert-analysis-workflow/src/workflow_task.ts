@@ -11,6 +11,8 @@ import type { ToolingLog } from '@kbn/tooling-log';
 import {
   extractAgentConversationIds,
   readAgentToolCallsFromTraces,
+  readWorkflowTokenUsage,
+  type TokenMeasurement,
 } from '@kbn/security-evals-workflow-traces';
 import {
   TerminalExecutionStatuses,
@@ -80,6 +82,8 @@ interface ClassificationStepOutput {
  * as an invalid/incorrect verdict rather than throwing.
  */
 export interface AlertAnalysisVerdict {
+  /** Token counts the workflow engine stored for the run. */
+  tokens: TokenMeasurement;
   classification?: Classification;
   confidenceScore?: number;
   rationale?: string;
@@ -357,6 +361,7 @@ export const runAlertAnalysisWorkflow = async ({
     executionStatus: execution.status,
     classificationMethod,
     traceId: execution.traceId,
+    tokens: readWorkflowTokenUsage(execution),
     toolCallIds,
     toolCallsUnavailable: unavailable,
     standaloneOutput: readStandaloneOutput(execution.stepExecutions),
@@ -365,6 +370,7 @@ export const runAlertAnalysisWorkflow = async ({
 
 /** Verdicts of one batched workflow run, keyed by the alert ids that were seeded. */
 export interface AlertAnalysisBatchResult {
+  tokens: TokenMeasurement;
   verdicts: Record<string, { classification?: Classification; confidenceScore?: number }>;
   executionId: string;
   executionStatus: ExecutionStatus;
@@ -405,5 +411,10 @@ export const runAlertAnalysisBatch = async ({
       };
     }
   }
-  return { verdicts, executionId: workflowExecutionId, executionStatus: execution.status };
+  return {
+    verdicts,
+    executionId: workflowExecutionId,
+    executionStatus: execution.status,
+    tokens: readWorkflowTokenUsage(execution),
+  };
 };

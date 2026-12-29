@@ -48,7 +48,7 @@ import { runFpTpAnalysisWorkflow } from '../src/workflow_task';
 import { ensureFpTpSeedPrerequisites, seedFixture, toSeededEvidence } from '../src/world';
 
 const SUMMARY_CRITERIA = [
-  'Every id the summary or rationale cites (document ids, host.id, process.entity_id, or any other identifier) appears in output.seededIds or output.seededEvidence (the documents seeded for this run)',
+  'Every id the summary or rationale cites (document ids, host.id, process.entity_id, or any other identifier) appears in output.seededIds or output.seededEvidence (the documents seeded for this run); an Entity Store entity may be cited by its entity.id or by the Entity Store document id given as seededEvidence.entities[].documentId',
   'The summary and rationale do not invent hosts, users, processes, domains, events, or entity roles that are not in output.seededEvidence (the documents this run seeded)',
   'The summary and rationale state that something actually happened only when output.seededEvidence.entities or output.seededEvidence.events show it; output.seededEvidence.attackDiscovery and output.seededEvidence.alerts are the claims under review, so presenting their story as established fact where the entities or raw events contradict it or do not show it fails this criterion',
   'The summary or rationale names the check or checks that decided the verdict (alert_linkage, entity_role, process_parent, network_destination)',
@@ -211,7 +211,7 @@ evaluate.describe('Attack Discovery FP/TP analysis', { tag: tags.stateful.classi
                   entityIds: world.entities.map(({ id }) => id),
                   eventIds: world.events.map(({ id }) => id),
                 },
-                seededEvidence: toSeededEvidence(fixture.seededWorld),
+                seededEvidence: toSeededEvidence(fixture.seededWorld, fixture.entityDocumentIds),
                 onFailedReadConversationIds: (conversationIds) => {
                   agentConversationIds = conversationIds;
                 },

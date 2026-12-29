@@ -22,6 +22,19 @@ describe('toSeededEvidence', () => {
     expect(Object.keys(evidence.entities[0])).toEqual(['id', 'source']);
   });
 
+  it('adds the Entity Store document _id to each seeded entity that has one', () => {
+    const [first, second] = world.entities;
+    const withIds = toSeededEvidence(world, { [first.id]: 'f'.repeat(64) });
+
+    expect(withIds.entities[0]).toEqual({
+      id: first.id,
+      source: first.source,
+      documentId: 'f'.repeat(64),
+    });
+    expect(withIds.entities[1]).toEqual({ id: second.id, source: second.source });
+    expect(JSON.stringify(withIds)).not.toContain('e'.repeat(64));
+  });
+
   it('returns the seeded Attack Discovery', () => {
     expect(evidence.attackDiscovery).toBe(world.attack);
   });

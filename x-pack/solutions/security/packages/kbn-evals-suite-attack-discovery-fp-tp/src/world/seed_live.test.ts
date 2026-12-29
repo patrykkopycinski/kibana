@@ -118,6 +118,100 @@ describe('ensureFpTpSeedPrerequisites', () => {
     );
   });
 
+  describe('when the Entity Store is not installed', () => {
+    const installPath = '/api/security/entity_store/install';
+    // One status read before the install, then up to five reads after a 5xx install.
+    const notInstalledAfterError = Array<string>(6).fill('not_installed');
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const runPrerequisites = async (kbnRequest: FpTpLiveKbnRequest) => {
+      const outcome = ensureFpTpSeedPrerequisites(kbnRequest).then(
+        () => undefined,
+        (error: Error) => error
+      );
+      await jest.runAllTimersAsync();
+      return outcome;
+    };
+
+    // Statuses are returned in order, one per status call; the last one repeats.
+    const createKbnRequest = (installCodes: number[], statuses: string[]) => {
+      const codes = [...installCodes];
+      const queue = [...statuses];
+      return jest.fn(async ({ path }: { path: string }) => {
+        if (path === installPath) {
+          const statusCode = codes.shift() ?? 201;
+          return { statusCode, body: statusCode >= 400 ? { message: 'install failed' } : {} };
+        }
+        if (path.endsWith('/status')) {
+          const status = queue.length > 1 ? queue.shift() : queue[0];
+          return { statusCode: 200, body: { status } };
+        }
+        return { statusCode: 200, body: {} };
+      });
+    };
+
+    const installCalls = (kbnRequest: jest.Mock) =>
+      kbnRequest.mock.calls.filter(([{ path }]) => path === installPath).length;
+
+    it('returns without a second install when a 500 install is still coming up', async () => {
+      const kbnRequest = createKbnRequest([500], ['not_installed', 'installing', 'running']);
+
+      expect(await runPrerequisites(kbnRequest)).toBeUndefined();
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+
+    it('returns without a second install when the store shows up a few reads after a 500', async () => {
+      const kbnRequest = createKbnRequest(
+        [500],
+        ['not_installed', 'not_installed', 'not_installed', 'installing', 'running']
+      );
+
+      expect(await runPrerequisites(kbnRequest)).toBeUndefined();
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+
+    it('returns without waiting for "running" when a 500 install left the store stopped', async () => {
+      const kbnRequest = createKbnRequest([500], ['not_installed', 'stopped']);
+
+      expect(await runPrerequisites(kbnRequest)).toBeUndefined();
+
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+
+    it('returns after retrying an install that failed with 500', async () => {
+      const kbnRequest = createKbnRequest([500, 201], [...notInstalledAfterError, 'running']);
+
+      expect(await runPrerequisites(kbnRequest)).toBeUndefined();
+
+      expect(installCalls(kbnRequest)).toBe(2);
+    });
+
+    it('throws when the retried install fails too', async () => {
+      const kbnRequest = createKbnRequest([500, 503], ['not_installed']);
+
+      expect((await runPrerequisites(kbnRequest))?.message).toContain(
+        'Entity Store is not installed (503): install failed'
+      );
+      expect(installCalls(kbnRequest)).toBe(2);
+    });
+
+    it('throws without a retry when the install is rejected with 4xx', async () => {
+      const kbnRequest = createKbnRequest([403], ['not_installed']);
+
+      expect((await runPrerequisites(kbnRequest))?.message).toContain(
+        'Entity Store is not installed (403): install failed'
+      );
+      expect(installCalls(kbnRequest)).toBe(1);
+    });
+  });
+
   describe('the returned restore function', () => {
     const startCall = expect.objectContaining({
       method: 'PUT',
@@ -217,6 +311,16 @@ describe('seedFixture', () => {
     expect(kbnRequest.mock.calls.map(([options]) => options.body)).toEqual([
       { entityId: extractedId },
     ]);
+  });
+
+  it('returns after giving every refresh-waiting seed write a 120s request timeout', async () => {
+    await seedFixture({ esClient: esClient as unknown as EsClient, kbnRequest, world });
+
+    const writeOptions = [...esClient.bulk.mock.calls, ...esClient.index.mock.calls].map(
+      ([, options]) => options
+    );
+    expect(writeOptions.length).toBeGreaterThan(0);
+    expect(writeOptions).toEqual(writeOptions.map(() => ({ requestTimeout: 120_000 })));
   });
 
   it('returns the seeded world with timestamps shifted to the seed time', async () => {

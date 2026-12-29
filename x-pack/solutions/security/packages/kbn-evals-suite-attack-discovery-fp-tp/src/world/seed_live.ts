@@ -73,6 +73,9 @@ const ENTITY_API_VERSION = '2023-10-31';
 const DETECTION_ENGINE_API_VERSION = '2023-10-31';
 const ENTITY_STORE_READY_TIMEOUT_MS = 120_000;
 const ENTITY_STORE_POLL_INTERVAL_MS = 2_000;
+const ENTITY_STORE_INSTALL_SETTLE_READS = 5;
+// Seed writes wait for a refresh; on a busy stack that can outlast the client's 30s default.
+const SEED_WRITE_OPTIONS = { requestTimeout: 120_000 } as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -175,6 +178,54 @@ const readEntityStoreStatus = async (
   return (status.body as { status?: string } | undefined)?.status;
 };
 
+const waitForInstallAfterError = async (kbnRequest: FpTpLiveKbnRequest): Promise<boolean> => {
+  for (let read = 0; read < ENTITY_STORE_INSTALL_SETTLE_READS; read++) {
+    await sleep(ENTITY_STORE_POLL_INTERVAL_MS);
+    const status = await readEntityStoreStatus(kbnRequest);
+    if (status === 'installing' || status === 'running' || status === 'stopped') {
+      return true;
+    }
+  }
+  return false;
+};
+
+const requestEntityStoreInstall = (kbnRequest: FpTpLiveKbnRequest) =>
+  kbnRequest({
+    method: 'POST',
+    path: '/api/security/entity_store/install',
+    version: ENTITY_API_VERSION,
+    body: {},
+  });
+
+/**
+ * The first install on a freshly booted stack can return 500 while the stack is still
+ * warming up, even though the install goes on and the store comes up. On a 5xx, poll the
+ * status for a few seconds and retry the install once only if it never shows up.
+ */
+const installEntityStore = async (kbnRequest: FpTpLiveKbnRequest): Promise<void> => {
+  const first = await requestEntityStoreInstall(kbnRequest);
+  if (first.statusCode < 400) {
+    return;
+  }
+
+  let failed = first;
+  if (first.statusCode >= 500) {
+    if (await waitForInstallAfterError(kbnRequest)) {
+      return;
+    }
+    failed = await requestEntityStoreInstall(kbnRequest);
+    if (failed.statusCode < 400) {
+      return;
+    }
+  }
+
+  throw new Error(
+    `Entity Store is not installed (${failed.statusCode}): ${kbnErrorMessage(
+      failed.body
+    )}. Enable Entity Store v2, then retry.`
+  );
+};
+
 /** Installs the Entity Store if needed and returns its status from before this call. */
 const waitForEntityStoreInstalled = async (
   kbnRequest: FpTpLiveKbnRequest
@@ -185,24 +236,13 @@ const waitForEntityStoreInstalled = async (
   }
 
   if (initial !== 'installing') {
-    const install = await kbnRequest({
-      method: 'POST',
-      path: '/api/security/entity_store/install',
-      version: ENTITY_API_VERSION,
-      body: {},
-    });
-    if (install.statusCode >= 400) {
-      throw new Error(
-        `Entity Store is not installed (${install.statusCode}): ${kbnErrorMessage(
-          install.body
-        )}. Enable Entity Store v2, then retry.`
-      );
-    }
+    await installEntityStore(kbnRequest);
   }
 
   const deadline = Date.now() + ENTITY_STORE_READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if ((await readEntityStoreStatus(kbnRequest)) === 'running') {
+    const status = await readEntityStoreStatus(kbnRequest);
+    if (status === 'running' || status === 'stopped') {
       return initial;
     }
     await sleep(ENTITY_STORE_POLL_INTERVAL_MS);
@@ -509,22 +549,31 @@ export const seedFixture = async ({
     if (plan.alertOperations.length > 0) {
       assertBulkOk(
         'alerts',
-        await esClient.bulk({ refresh: 'wait_for', operations: plan.alertOperations })
+        await esClient.bulk(
+          { refresh: 'wait_for', operations: plan.alertOperations },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
     if (plan.eventOperations.length > 0) {
       assertBulkOk(
         'events',
-        await esClient.bulk({ refresh: 'wait_for', operations: plan.eventOperations })
+        await esClient.bulk(
+          { refresh: 'wait_for', operations: plan.eventOperations },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
     if (plan.attackDocument) {
-      await esClient.index({
-        index: plan.attackIndex,
-        id: plan.attackId,
-        document: plan.attackDocument,
-        refresh: 'wait_for',
-      });
+      await esClient.index(
+        {
+          index: plan.attackIndex,
+          id: plan.attackId,
+          document: plan.attackDocument,
+          refresh: 'wait_for',
+        },
+        SEED_WRITE_OPTIONS
+      );
     }
     for (const entity of plan.entities) {
       await createEntity(kbnRequest, entity);
@@ -1078,17 +1127,23 @@ export const seedTwinLiveServerless = async ({
     // real date and event.ingested reflects ingest time.
     assertBulkOk(
       'alerts',
-      await esClient.bulk({ refresh: 'wait_for', operations: plan.alertOperations })
+      await esClient.bulk(
+        { refresh: 'wait_for', operations: plan.alertOperations },
+        SEED_WRITE_OPTIONS
+      )
     );
     if (plan.eventOperations.length > 0) {
       await ensureFpTpRawEventStore(esClient, rawEventIndexNames(plan.serverlessEvents));
       assertBulkOk(
         'events',
-        await esClient.bulk({
-          refresh: 'wait_for',
-          operations: plan.eventOperations,
-          pipeline: FP_TP_RAW_EVENT_INGEST_PIPELINE,
-        })
+        await esClient.bulk(
+          {
+            refresh: 'wait_for',
+            operations: plan.eventOperations,
+            pipeline: FP_TP_RAW_EVENT_INGEST_PIPELINE,
+          },
+          SEED_WRITE_OPTIONS
+        )
       );
     }
 

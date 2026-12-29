@@ -5,7 +5,14 @@
  * 2.0.
  */
 
-import { BEDROCK_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, GEMINI_SYSTEM_PROMPT } from './prompts';
+import {
+  ATTACK_DISCOVERY_CONDITIONAL_RESPONSE,
+  ATTACK_DISCOVERY_DEFAULT,
+  ATTACK_DISCOVERY_REFINE,
+  BEDROCK_SYSTEM_PROMPT,
+  DEFAULT_SYSTEM_PROMPT,
+  GEMINI_SYSTEM_PROMPT,
+} from './prompts';
 
 describe('prompts', () => {
   it.each([
@@ -25,4 +32,16 @@ describe('prompts', () => {
       expect((prompt.match(regex) || []).length).toBe(expectedCount);
     }
   );
+
+  it('asks for containment advice that waits on confirming the activity is malicious', () => {
+    expect(ATTACK_DISCOVERY_CONDITIONAL_RESPONSE).toMatch(/conditional on first confirming/);
+    expect(ATTACK_DISCOVERY_CONDITIONAL_RESPONSE).toMatch(/never state a containment action/);
+  });
+
+  it.each([
+    ['default', ATTACK_DISCOVERY_DEFAULT],
+    ['refine', ATTACK_DISCOVERY_REFINE],
+  ])('includes the conditional-response rule in the %s prompt', (_, text) => {
+    expect(text).toContain(ATTACK_DISCOVERY_CONDITIONAL_RESPONSE);
+  });
 });

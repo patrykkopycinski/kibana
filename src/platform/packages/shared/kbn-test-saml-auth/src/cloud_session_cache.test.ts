@@ -43,7 +43,7 @@ describe('cloud_session_cache', () => {
 
   afterEach(() => {
     delete process.env[CLOUD_SESSION_CACHE_TTL_ENV_VAR];
-    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 5 });
   });
 
   describe('getCloudSessionCacheTtlMs', () => {

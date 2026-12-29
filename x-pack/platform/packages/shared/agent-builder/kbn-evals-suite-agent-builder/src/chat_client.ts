@@ -45,6 +45,7 @@ type ConverseFunction = (params: ConverseFunctionParams) => Promise<{
   errors: any[];
   steps?: any[];
   traceId?: string;
+  confirmationPromptIdsSeen?: string[];
 }>;
 
 interface ExecuteToolParams {
@@ -96,12 +97,20 @@ export class AgentBuilderEvaluationChatClient {
     });
   }
 
-  private getConfirmationPrompts = (responseMsg: { prompts?: any[] }): Record<string, unknown> => {
-    const autoPrompts: Record<string, unknown> = {};
+  private collectConfirmationPromptIds = (responseMsg: { prompts?: any[] }): string[] => {
+    const ids: string[] = [];
     for (const prompt of responseMsg?.prompts ?? []) {
       if (prompt?.id && prompt.type === 'confirmation') {
-        autoPrompts[prompt.id] = { allow: true };
+        ids.push(String(prompt.id));
       }
+    }
+    return ids;
+  };
+
+  private getConfirmationPrompts = (responseMsg: { prompts?: any[] }): Record<string, unknown> => {
+    const autoPrompts: Record<string, unknown> = {};
+    for (const id of this.collectConfirmationPromptIds(responseMsg)) {
+      autoPrompts[id] = { allow: true };
     }
     return autoPrompts;
   };
@@ -117,6 +126,7 @@ export class AgentBuilderEvaluationChatClient {
       errors: any[];
       steps?: any[];
       traceId?: string;
+      confirmationPromptIdsSeen: string[];
     }> => {
       const chatResponseRaw = await this.fetch(`${this.apiBase}/agent_builder/converse`, {
         method: 'POST',
@@ -140,6 +150,7 @@ export class AgentBuilderEvaluationChatClient {
       let allSteps: any[] = steps ?? [];
       let lastResponse = latestResponse;
       let currentConversationId = conversationIdFromResponse;
+      const confirmationPromptIdsSeen = [...this.collectConfirmationPromptIds(lastResponse)];
 
       if (autoConfirm) {
         let autoConfirmPrompts = this.getConfirmationPrompts(lastResponse);
@@ -170,6 +181,7 @@ export class AgentBuilderEvaluationChatClient {
           lastResponse = continuation.response ?? lastResponse;
           currentConversationId = continuation.conversation_id ?? currentConversationId;
           rounds++;
+          confirmationPromptIdsSeen.push(...this.collectConfirmationPromptIds(continuation.response));
 
           autoConfirmPrompts = this.getConfirmationPrompts(continuation.response);
         }
@@ -180,6 +192,7 @@ export class AgentBuilderEvaluationChatClient {
         messages: [...messages, lastResponse],
         steps: allSteps,
         traceId,
+        confirmationPromptIdsSeen: [...new Set(confirmationPromptIdsSeen)],
         errors: [],
       };
     };
@@ -191,6 +204,7 @@ export class AgentBuilderEvaluationChatClient {
       return {
         conversationId,
         steps: [],
+        confirmationPromptIdsSeen: [],
         messages: [
           ...messages,
           {

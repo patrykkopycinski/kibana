@@ -638,6 +638,19 @@
       ]
     },
     {
+      "id": "alertzero-investigation-summary",
+      "name": "AlertZero Investigation Summary",
+      "slackChannel": "#security-generative-ai-evals",
+      "configPath": "x-pack/solutions/security/packages/kbn-evals-suite-alert-analysis-workflow/investigation_summary.playwright.config.ts",
+      "tags": [
+        "security",
+        "alertzero"
+      ],
+      "ciLabels": [
+        "evals:alertzero-investigation-summary"
+      ]
+    },
+    {
       "id": "security-alert-analysis-workflow-batch",
       "name": "Alert Analysis Workflow (batch reliability)",
       "slackChannel": "#security-generative-ai-evals",

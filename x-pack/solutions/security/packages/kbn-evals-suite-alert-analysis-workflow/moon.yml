@@ -24,6 +24,7 @@ dependsOn:
   - '@kbn/agent-builder-common'
   - '@kbn/workflows'
   - '@kbn/core'
+  - '@kbn/alertzero-common'
 tags:
   - functional-tests
   - package

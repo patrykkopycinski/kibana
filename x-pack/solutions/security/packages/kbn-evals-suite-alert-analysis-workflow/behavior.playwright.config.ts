@@ -10,6 +10,10 @@ import { createPlaywrightEvalsConfig } from '@kbn/evals';
 /** The standalone behavior baseline only; it is long, so it runs on request. */
 export default createPlaywrightEvalsConfig({
   testDir: `${__dirname}/evals`,
-  testIgnore: ['**/alert_analysis_classification.spec.ts', '**/alert_analysis_batch.spec.ts'],
+  testIgnore: [
+    '**/alert_analysis_classification.spec.ts',
+    '**/alert_analysis_batch.spec.ts',
+    '**/alert_analysis_investigation_summary.spec.ts',
+  ],
   timeout: 60 * 60_000,
 });

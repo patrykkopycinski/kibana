@@ -13,6 +13,7 @@
     "@kbn/tooling-log",
     "@kbn/agent-builder-common",
     "@kbn/workflows",
-    "@kbn/core"
+    "@kbn/core",
+    "@kbn/alertzero-common"
   ]
 }

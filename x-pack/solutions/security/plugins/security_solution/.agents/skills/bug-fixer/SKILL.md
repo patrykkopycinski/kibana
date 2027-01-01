@@ -42,9 +42,9 @@ Step 2 (after reviewing the reproduction report): `/bug-fix`
   - **Claude Code — install:**
     ```bash
     SKILL_ROOT="$(pwd)/x-pack/solutions/security/plugins/security_solution/.agents/skills"
-    ln -sf "$SKILL_ROOT/bug-fixer"    ~/.claude/skills/bug-fixer
-    ln -sf "$SKILL_ROOT/bug-reproduce" ~/.claude/skills/bug-reproduce
-    ln -sf "$SKILL_ROOT/bug-fix"      ~/.claude/skills/bug-fix
+    ln -sfn "$SKILL_ROOT/bug-fixer"    ~/.claude/skills/bug-fixer
+    ln -sfn "$SKILL_ROOT/bug-reproduce" ~/.claude/skills/bug-reproduce
+    ln -sfn "$SKILL_ROOT/bug-fix"      ~/.claude/skills/bug-fix
     shasum -a 256 "$SKILL_ROOT"/bug-fixer/SKILL.md "$SKILL_ROOT"/bug-reproduce/SKILL.md "$SKILL_ROOT"/bug-fix/SKILL.md \
       > ~/.claude/skills/.bug-fixer.sha256
     ```

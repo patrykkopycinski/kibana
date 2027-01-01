@@ -83,14 +83,14 @@ Each entry documents: what the agent did, what rationalization it used, and whic
 
 ### Failure 6 — Imperative event listener never ran in the Jest test
 
-**What the agent did:** Implemented the fix using `addEventListener('input', ...)` inside a `useEffect`. The listener worked in the browser but the test passed silently in JSDOM — `fireEvent.input` was dispatching events that the listener never received.
+**What the agent did:** Implemented the fix using `addEventListener('input', ...)` inside a `useEffect`. The listener worked in the browser, but it never ran in the Jest test, and the test passed anyway.
 
-**Rationalization used:** The listener worked correctly in the live browser session; JSDOM behaviour was assumed to match.
+**Rationalization used:** The listener worked correctly in the live browser session, so the Jest test was assumed to run it too.
 
 **Why it was wrong:** The test appeared to pass, but was not actually exercising the code path. Why the listener never ran was not established. It is not a JSDOM limit: native listeners do receive `fireEvent.input` there.
 
 **Rules added:**
-- `classification-guide.md` Testing Footguns: "JSDOM + imperative event listeners — check that the listener is attached and that the test fires the event type it listens for; prefer React `onInput`/`onChange` props where they fit."
+- `classification-guide.md` Testing Footguns: "Imperative event listeners in Jest — check that the listener is attached and that the test fires the event type it listens for; prefer React `onInput`/`onChange` props where they fit."
 - `bug-fix` Phase 4 Step 2: state machine and synthetic event guidance added.
 
 ---

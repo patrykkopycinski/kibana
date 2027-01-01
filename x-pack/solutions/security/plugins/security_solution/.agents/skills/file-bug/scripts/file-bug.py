@@ -133,7 +133,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate_labels(args: argparse.Namespace) -> int:
-    requested = [name.strip() for name in args.labels.split(",") if name.strip()]
+    requested = [name.strip() for name in ",".join(args.labels).split(",") if name.strip()]
     if args.catalog:
         catalog = catalog_from_search_results([_read_json(args.catalog)])
     elif args.repo:
@@ -563,7 +563,12 @@ def _build_parser() -> argparse.ArgumentParser:
     prepare.set_defaults(handler=_cmd_prepare)
 
     labels = subparsers.add_parser("validate-labels", help="Keep only labels that exist")
-    labels.add_argument("--labels", required=True, help="Comma-separated label names")
+    labels.add_argument(
+        "--labels",
+        action="append",
+        required=True,
+        help="Label names, comma-separated; repeat the option (--labels or --label) to add more",
+    )
     labels.add_argument(
         "--catalog",
         default=None,

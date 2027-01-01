@@ -2072,6 +2072,41 @@ class FileBugCliTest(unittest.TestCase):
         self.assertIn("sensitive:case_id", json.loads(blocked.stdout)["gaps"])
         self.assertEqual(allowed.returncode, 0)
 
+    def test_validate_labels_cli_checks_every_label(self):
+        with TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "labels.json"
+            catalog.write_text(
+                json.dumps([{"name": "bug"}, {"name": "Team:One"}]), encoding="utf-8"
+            )
+            for options in (
+                ("--labels", "missing,bug,Team:One"),
+                ("--label", "missing", "--label", "bug", "--label", "Team:One"),
+                ("--labels", "missing", "--labels", "bug,Team:One"),
+                ("--label", "missing", "--labels", "bug", "--label", "Team:One"),
+                ("--lab", "missing", "--lab", "bug", "--lab", "Team:One"),
+            ):
+                with self.subTest(options=options):
+                    result = run_cli("validate-labels", *options, "--catalog", str(catalog))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["keep"], ["bug", "Team:One"])
+                    self.assertEqual([d["label"] for d in payload["dropped"]], ["missing"])
+
+    def test_validate_labels_cli_ignores_empty_names(self):
+        with TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "labels.json"
+            catalog.write_text(json.dumps([{"name": "bug"}]), encoding="utf-8")
+            for options, keep in (
+                (("--labels", ""), []),
+                (("--labels", "", "--label", " bug , "), ["bug"]),
+            ):
+                with self.subTest(options=options):
+                    result = run_cli("validate-labels", *options, "--catalog", str(catalog))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["keep"], keep)
+                    self.assertEqual(payload["dropped"], [])
+
     def test_file_bug_library_is_not_a_cli(self):
         result = subprocess.run(
             [sys.executable, str(CLI.parent / "file_bug.py")],

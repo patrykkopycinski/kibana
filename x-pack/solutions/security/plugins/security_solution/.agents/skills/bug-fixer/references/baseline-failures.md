@@ -81,16 +81,16 @@ Each entry documents: what the agent did, what rationalization it used, and whic
 
 ## Session: SharedLists backspace bug (Issue: general, Date: 2026-05-22)
 
-### Failure 6 — JSDOM + imperative event listener silently ignored
+### Failure 6 — Imperative event listener never ran in the Jest test
 
-**What the agent did:** Implemented the fix using `addEventListener('input', ...)` inside a `useEffect`. The listener worked in the browser but the test passed silently in JSDOM — `fireEvent.input` was dispatching events that the listener never received.
+**What the agent did:** Implemented the fix using `addEventListener('input', ...)` inside a `useEffect`. The listener worked in the browser, but it never ran in the Jest test, and the test passed anyway.
 
-**Rationalization used:** The listener worked correctly in the live browser session; JSDOM behaviour was assumed to match.
+**Rationalization used:** The listener worked correctly in the live browser session, so the Jest test was assumed to run it too.
 
-**Why it was wrong:** `fireEvent.input` dispatches a native DOM event that bypasses React's synthetic event system. Imperative listeners registered via `addEventListener` inside `useEffect` are not invoked by native DOM events in JSDOM. The test appeared to pass, but was not actually exercising the code path.
+**Why it was wrong:** The test appeared to pass, but was not actually exercising the code path. Why the listener never ran was not established. It is not a JSDOM limit: native listeners do receive `fireEvent.input` there.
 
 **Rules added:**
-- `classification-guide.md` Testing Footguns: "JSDOM + imperative event listeners — use React `onInput`/`onChange` props instead of `addEventListener` for any event that must be testable with `fireEvent`."
+- `classification-guide.md` Testing Footguns: "Imperative event listeners in Jest — check that the listener is attached and that the test fires the event type it listens for; prefer React `onInput`/`onChange` props where they fit."
 - `bug-fix` Phase 4 Step 2: state machine and synthetic event guidance added.
 
 ---

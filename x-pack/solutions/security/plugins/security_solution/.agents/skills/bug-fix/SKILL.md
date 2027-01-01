@@ -277,15 +277,16 @@ EOF
 if [ -f .bug-fixer-session/before.png ] && [ -f .bug-fixer-session/after.png ]; then
   PR_NUMBER=$(gh pr view --json number -q '.number')
   REPO=$(gh repo view --json nameWithOwner -q '.nameWithOwner')
-  upload_screenshot() {
-    curl -sf -X POST \
-      -H "Authorization: Bearer $(gh auth token)" \
-      -F "file=@.bug-fixer-session/$1.png;type=image/png" \
-      "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=$1.png" \
-      | jq -r '.browser_download_url // empty'
-  }
-  BEFORE_URL=$(upload_screenshot before)
-  AFTER_URL=$(upload_screenshot after)
+  BEFORE_URL=$(curl -sf -X POST \
+    -H "Authorization: Bearer $(gh auth token)" \
+    -F "file=@.bug-fixer-session/before.png;type=image/png" \
+    "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=before.png" \
+    | jq -r '.browser_download_url // empty')
+  AFTER_URL=$(curl -sf -X POST \
+    -H "Authorization: Bearer $(gh auth token)" \
+    -F "file=@.bug-fixer-session/after.png;type=image/png" \
+    "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=after.png" \
+    | jq -r '.browser_download_url // empty')
   if [ -n "$BEFORE_URL" ] && [ -n "$AFTER_URL" ]; then
     gh pr comment "$PR_NUMBER" --body "$(cat <<EOF
 ## Screenshots

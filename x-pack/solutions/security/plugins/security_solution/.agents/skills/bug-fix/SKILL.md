@@ -277,17 +277,17 @@ EOF
 if [ -f .bug-fixer-session/before.png ] && [ -f .bug-fixer-session/after.png ]; then
   PR_NUMBER=$(gh pr view --json number -q '.number')
   REPO=$(gh repo view --json nameWithOwner -q '.nameWithOwner')
-  BEFORE_URL=$(curl -s -X POST \
-    -H "Authorization: Bearer $(gh auth token)" \
-    -F "file=@.bug-fixer-session/before.png;type=image/png" \
-    "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=before.png" \
-    | jq -r '.browser_download_url')
-  AFTER_URL=$(curl -s -X POST \
-    -H "Authorization: Bearer $(gh auth token)" \
-    -F "file=@.bug-fixer-session/after.png;type=image/png" \
-    "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=after.png" \
-    | jq -r '.browser_download_url')
-  gh pr comment "$PR_NUMBER" --body "$(cat <<EOF
+  upload_screenshot() {
+    curl -sf -X POST \
+      -H "Authorization: Bearer $(gh auth token)" \
+      -F "file=@.bug-fixer-session/$1.png;type=image/png" \
+      "https://uploads.github.com/repos/${REPO}/issues/${PR_NUMBER}/assets?name=$1.png" \
+      | jq -r '.browser_download_url // empty'
+  }
+  BEFORE_URL=$(upload_screenshot before)
+  AFTER_URL=$(upload_screenshot after)
+  if [ -n "$BEFORE_URL" ] && [ -n "$AFTER_URL" ]; then
+    gh pr comment "$PR_NUMBER" --body "$(cat <<EOF
 ## Screenshots
 
 | Before | After |
@@ -295,10 +295,13 @@ if [ -f .bug-fixer-session/before.png ] && [ -f .bug-fixer-session/after.png ]; 
 | ![before]($BEFORE_URL) | ![after]($AFTER_URL) |
 EOF
 )"
+  else
+    echo "Screenshot upload failed, no comment posted"
+  fi
 fi
 ```
 
-Present the PR URL to the user.
+Present the PR URL to the user. If the screenshot upload failed, say so and ask them to add `.bug-fixer-session/before.png` and `.bug-fixer-session/after.png` to the PR by hand.
 
 ## Phase 7: Respond to Review Comments
 

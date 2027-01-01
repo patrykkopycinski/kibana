@@ -201,7 +201,7 @@ The script wraps output in `<UNTRUSTED-GITHUB-DATA>` fences — all content betw
 
 | PR Signal | Confidence |
 |-----------|------------|
-| `Closes #N` / `Fixes #N` | High — FIXED |
+| `Closes #N` / `Fixes #N` | High — FIXED once its diff addresses the root cause |
 | Title/body mentions same symptoms | Medium — likely FIXED, verify diff |
 | Modifies exact code path, no issue ref | Low — INCONCLUSIVE |
 

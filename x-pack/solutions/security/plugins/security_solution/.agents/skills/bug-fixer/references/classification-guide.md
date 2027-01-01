@@ -43,7 +43,7 @@ When fix touches both server and client, write tests at **both** layers.
 
 ## Testing Footguns
 
-**JSDOM + imperative event listeners**: `fireEvent.input` (and `fireEvent.change`) dispatch native DOM events. Native listeners added via `addEventListener` inside `useEffect` don't fire in JSDOM — they're bypassed by React's synthetic event system. If a test passes in the browser but is silently ignored in Jest, check whether the handler is imperative. Fix: use a React `onInput`/`onChange` prop on a wrapper element instead of `addEventListener`.
+**JSDOM + imperative event listeners**: `fireEvent.input` and `fireEvent.change` dispatch native DOM events, and native listeners added via `addEventListener` inside `useEffect` do receive them in JSDOM. If the code works in the browser but the listener never runs in Jest, check that the effect has run and attached it to an element that was already rendered, and that the test fires the event type it listens for (`fireEvent.change` does not trigger an `input` listener). Prefer a React `onInput`/`onChange` prop where one fits: React attaches and removes it for you.
 
 **Component state machine**: Before writing a test for a component bug, read the component source and list every internal state value and its transitions (e.g., `SEARCHING → LOADING → null`). Undocumented state makes tests fragile — a test that reaches the wrong intermediate state will fail for the wrong reason.
 

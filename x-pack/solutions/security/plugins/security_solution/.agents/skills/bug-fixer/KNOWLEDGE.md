@@ -33,7 +33,7 @@ Generic rules extracted from these incidents live in `SKILL.md` (Phase 3 self-ch
 
 ### SharedLists backspace bug — JSDOM + imperative event listener silently ignored
 - **Date**: 2026-05-22
-- **Incident**: First implementation used `addEventListener('input', ...)` inside a `useEffect`. It worked in the browser but the test was silently ignored in JSDOM — `fireEvent.input` dispatches a native DOM event that bypasses React's synthetic event system, so imperative listeners don't fire. Fix: replace `addEventListener` with a React `onInput` prop on a wrapper `<div>`. The browser and JSDOM behave identically with the React prop form.
+- **Incident**: First implementation used `addEventListener('input', ...)` inside a `useEffect`. It worked in the browser, but the listener never ran in the Jest test. Fix: replace `addEventListener` with a React `onInput` prop on a wrapper `<div>`. The original cause was not established; native listeners do receive `fireEvent.input` in JSDOM.
 - **Generic rule**: → classification-guide.md Testing Footguns (JSDOM + imperative event listeners)
 
 ### SharedLists backspace bug — test not re-run after fix

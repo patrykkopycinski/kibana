@@ -55,11 +55,11 @@ Step 2 (after reviewing the reproduction report): `/bug-fix`
   - **Cursor — install:**
     ```bash
     SKILL_ROOT="x-pack/solutions/security/plugins/security_solution/.agents/skills"
-    ln -sf "$SKILL_ROOT/bug-fixer"    .agents/skills/bug-fixer
-    ln -sf "$SKILL_ROOT/bug-reproduce" .agents/skills/bug-reproduce
-    ln -sf "$SKILL_ROOT/bug-fix"      .agents/skills/bug-fix
+    ln -sfn "../../$SKILL_ROOT/bug-fixer"    .agents/skills/bug-fixer
+    ln -sfn "../../$SKILL_ROOT/bug-reproduce" .agents/skills/bug-reproduce
+    ln -sfn "../../$SKILL_ROOT/bug-fix"      .agents/skills/bug-fix
     ```
-    After each `git pull`: `git diff HEAD@{1} .agents/skills/` before restarting.
+    After each `git pull`: `git diff HEAD@{1} -- 'x-pack/solutions/security/plugins/security_solution/.agents/skills/bug-*'` before restarting.
 
 ## Red Flags — Stop and Re-read the Agent Instruction
 

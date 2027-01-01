@@ -81,7 +81,7 @@ Each entry documents: what the agent did, what rationalization it used, and whic
 
 ## Session: SharedLists backspace bug (Issue: general, Date: 2026-05-22)
 
-### Failure 6 — JSDOM + imperative event listener silently ignored
+### Failure 6 — Imperative event listener never ran in the Jest test
 
 **What the agent did:** Implemented the fix using `addEventListener('input', ...)` inside a `useEffect`. The listener worked in the browser but the test passed silently in JSDOM — `fireEvent.input` was dispatching events that the listener never received.
 

@@ -31,7 +31,7 @@ Generic rules extracted from these incidents live in `SKILL.md` (Phase 3 self-ch
 - **Incident**: The agent added an initialization function as a direct import into a route handler owned by a different plugin. The team replaced it with a dedicated endpoint called from the owning plugin's install flow. The agent also placed the logic in a generic enable route (covers both install and re-enable) when it should only run during first-time install.
 - **Generic rule**: → SKILL.md Phase 4, SELF-CHECK #3 items 3–4; classification-guide.md Pre-Fix Checklist items 3–4
 
-### SharedLists backspace bug — JSDOM + imperative event listener silently ignored
+### SharedLists backspace bug — imperative event listener never ran in the Jest test
 - **Date**: 2026-05-22
 - **Incident**: First implementation used `addEventListener('input', ...)` inside a `useEffect`. It worked in the browser, but the listener never ran in the Jest test. Fix: replace `addEventListener` with a React `onInput` prop on a wrapper `<div>`. The original cause was not established; native listeners do receive `fireEvent.input` in JSDOM.
 - **Generic rule**: → classification-guide.md Testing Footguns (JSDOM + imperative event listeners)
